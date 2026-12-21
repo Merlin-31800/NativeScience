@@ -1,0 +1,174 @@
+{
+  "name": "nexus-agent",
+  "version": "0.1.0",
+  "description": "NEXUS AGENT - Desktop AI Coding Agent powered by Bun, Electron, and React",
+  "type": "module",
+  "main": "./out/main/index.js",
+  "author": "Antigravity Pair",
+  "scripts": {
+    "postinstall": "node scripts/ensure-electron-native.mjs",
+    "prestart": "node scripts/ensure-electron-native.mjs",
+    "predev": "node scripts/ensure-electron-native.mjs",
+    "prebuild": "node scripts/ensure-electron-native.mjs",
+    "prepackage": "node scripts/ensure-electron-native.mjs && npm run stage:sidecar-runtime && npm run stage:cats-runtime",
+    "prepackage:portable": "node scripts/ensure-electron-native.mjs && npm run stage:sidecar-runtime && npm run stage:cats-runtime",
+    "stage:sidecar-runtime": "node scripts/stage-sidecar-runtime.mjs",
+    "stage:cats-runtime": "node scripts/stage-cats-runtime.mjs",
+    "build:sidecar": "cd sidecar && uv run --with pyinstaller pyinstaller --noconfirm --onedir --name nexus-browser-service --paths src --hidden-import nexus_browser_service.secret_redaction --copy-metadata genai_prices --copy-metadata browser-use --copy-metadata browser-harness --copy-metadata pydantic-ai-slim --copy-metadata pydantic-graph --copy-metadata pydantic --copy-metadata openai --copy-metadata anthropic --copy-metadata mcp --copy-metadata google-genai src/nexus_browser_service/__main__.py",
+    "native:check": "node scripts/ensure-electron-native.mjs --check",
+    "native:repair": "node scripts/ensure-electron-native.mjs",
+    "native:test": "node scripts/test-native-repair.mjs",
+    "mobile:start": "npm --prefix apps/mobile start",
+    "mobile:check": "npm --prefix apps/mobile run typecheck",
+    "control:start": "npm --prefix apps/control start",
+    "test:remote": "vitest run --config vitest.remote.config.ts",
+    "format": "prettier --write .",
+    "lint": "node --max-old-space-size=8192 ./node_modules/eslint/bin/eslint.js . --ext .js,.jsx,.ts,.tsx",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "start": "electron-vite preview",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "cli": "bun run ./bin/agent-cli",
+    "native-science": "bun --no-env-file ./bin/native-science.mjs",
+    "host:background": "electron ./out/main/index.js --native-science-background",
+    "server": "bun run ./src/server/index.ts",
+    "test:bun": "bun test tests/",
+    "test": "bun test tests/",
+    "test:lockproto": "bun build src/main/automation/lock-primitive/pidLockDir.ts --target=node --format=esm --outfile=tests/lockproto/.build/pidLockDir.mjs && node tests/lockproto/runPhase0.mjs node",
+    "test:ui-e2e": "playwright test --config e2e/playwright.config.ts",
+    "test:vitest": "vitest run",
+    "test:watch": "vitest",
+    "deploy": "python scripts/deploy.py",
+    "package": "electron-vite build && electron-builder --win dir",
+    "package:portable": "electron-vite build && electron-builder --win portable"
+  },
+  "dependencies": {
+    "@dnd-kit/core": "6.3.1",
+    "@getpaseo/highlight": "0.21.4",
+    "@getpaseo/relay": "0.12.0",
+    "@larksuiteoapi/node-sdk": "^1.78.0",
+    "@modelcontextprotocol/sdk": "^1.6.1",
+    "@tiptap/core": "^3.31.0",
+    "@tiptap/extensions": "^3.31.0",
+    "@tiptap/pm": "^3.31.0",
+    "@tiptap/react": "^3.31.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-serialize": "0.13.0",
+    "@xterm/headless": "5.5.0",
+    "@xterm/xterm": "^5.5.0",
+    "better-sqlite3": "11.10.0",
+    "clsx": "^2.1.1",
+    "croner": "^11.0.0",
+    "diff": "^7.0.0",
+    "dompurify": "^3.4.15",
+    "fast-xml-parser": "^5.11.1",
+    "image-size": "2.0.4",
+    "jsdom": "26.1.0",
+    "jszip": "^3.10.2",
+    "lucide-react": "^1.16.0",
+    "marked": "^18.0.13",
+    "node-pty": "1.1.0",
+    "nodemailer": "^10.3.1",
+    "officecrypto-tool": "^0.0.19",
+    "opentype.js": "^2.0.0",
+    "parse5": "^8.0.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
+    "tailwind-merge": "^3.0.2",
+    "tree-kill": "1.2.2",
+    "tweetnacl": "1.0.3",
+    "utif2": "^4.1.0",
+    "ws": "8.22.0",
+    "zod": "^3.24.2",
+    "zod-to-json-schema": "^3.25.2",
+    "zustand": "^5.0.15"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.14",
+    "@electron/rebuild": "4.2.0",
+    "@playwright/test": "^1.64.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/diff": "^7.0.0",
+    "@types/dompurify": "^3.0.5",
+    "@types/jsdom": "21.1.7",
+    "@types/node": "^22.13.9",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@types/ws": "8.18.1",
+    "@typescript-eslint/eslint-plugin": "^8.72.1",
+    "@typescript-eslint/parser": "^8.72.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "34.5.8",
+    "electron-builder": "^26.15.3",
+    "electron-vite": "^3.1.0",
+    "eslint": "^8.57.1",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "happy-dom": "^20.14.5",
+    "postcss": "^8.5.3",
+    "prettier": "3.6.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  },
+  "build": {
+    "npmRebuild": false,
+    "afterPack": "scripts/verify-packaged-native.cjs",
+    "asarUnpack": [
+      "node_modules/node-pty/**",
+      "**/*.node"
+    ],
+    "appId": "com.nexus.agent",
+    "productName": "NEXUS-AGENT",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "sidecar/dist/nexus-browser-service",
+        "to": "sidecar"
+      },
+      {
+        "from": "sidecar/runtime",
+        "to": "sidecar/runtime"
+      },
+      {
+        "from": "sidecar/cats_host.py",
+        "to": "sidecar/cats_host.py"
+      },
+      {
+        "from": "sidecar/cats-runtime",
+        "to": "cats-runtime"
+      },
+      {
+        "from": "sidecar/src",
+        "to": "sidecar/src"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  }
+}

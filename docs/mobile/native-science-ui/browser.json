@@ -1,0 +1,78 @@
+{
+  "passed": true,
+  "environment": "Local Chromium: production preview and App; intercepted account HTTP and locally encrypted RPC peer, not public service/real Host",
+  "checks": {
+    "viewport-320x568": true,
+    "viewport-390x430": true,
+    "viewport-844x390": true,
+    "viewport-390x844": true,
+    "scrollDetachAndReturn": true,
+    "modelSearchAndEmptyState": true,
+    "modelPickerShortViewport": true,
+    "modelSheet": true,
+    "previewClearlySimulated": true,
+    "approvalAction": true,
+    "boundedLongOutput": true,
+    "streamingStop": true,
+    "floatingChatControls": true,
+    "consistentFontWeights": true,
+    "smallPhoneTargets": true,
+    "progressiveGlass": true,
+    "interAndYahei": true,
+    "voiceConsentAndDraft": true,
+    "noInterimOnFailure": true,
+    "voiceRequiresExplicitInsert": true,
+    "toolsAndModelOverlay": true,
+    "longHistoryWindowAnchorLiveAndCompact": true,
+    "userMessagesRemainLiteral": true,
+    "glassDrawer": true,
+    "themePreservesDraft": true,
+    "sessionDateGroupsAndDraftIndicator": true,
+    "actualAppDraftIsolation": true,
+    "approvalAndStopIndependentOfSend": true,
+    "sessionSearch": true,
+    "actualAppNetworkRecoveryAndNoReplay": true,
+    "filesNavigationMarkdownSourceAndResponsive": true,
+    "filesImageActualDecode": true,
+    "filesHiddenFilterEmptyLimitsAndPagination": true,
+    "filesStaleResponseAndReconnect": true,
+    "filesOldHostFallbackAndChatDraftPreserved": true,
+    "gitGroupsStagedWorkingSearchLineNumbersAndLayout": true,
+    "gitDeletedUntrackedAndBinary": true,
+    "gitStaleSelectionLateResponseAndReconnect": true,
+    "gitOldHostNonRepoCleanAndChatPreserved": true,
+    "revokedWorkspaceRestoresChat": true
+  },
+  "consoleErrors": [],
+  "glass": {
+    "button": {
+      "filter": "blur(22px) saturate(1.8)",
+      "shadow": "rgba(0, 0, 0, 0.08) 0px 6px 20px 0px, rgba(0, 0, 0, 0.05) 0px 1px 3px 0px, rgba(255, 255, 255, 0.96) 0px 1px 1.5px 0px inset",
+      "background": "rgba(255, 255, 255, 0.72)"
+    },
+    "composer": {
+      "filter": "blur(26px) saturate(1.9)",
+      "shadow": "rgba(0, 0, 0, 0.08) 0px 8px 28px 0px, rgba(0, 0, 0, 0.04) 0px 1.5px 4px 0px, rgba(255, 255, 255, 0.95) 0px 1px 1.5px 0px inset",
+      "background": "rgba(255, 255, 255, 0.72)"
+    },
+    "panel": {
+      "filter": "blur(28px) saturate(1.9)",
+      "shadow": "rgba(0, 0, 0, 0.08) 0px 8px 28px 0px, rgba(0, 0, 0, 0.04) 0px 1.5px 4px 0px, rgba(255, 255, 255, 0.95) 0px 1px 1.5px 0px inset",
+      "background": "rgba(255, 255, 255, 0.84)"
+    },
+    "drawer": {
+      "filter": "blur(28px) saturate(1.8)",
+      "shadow": "rgba(0, 0, 0, 0.14) 12px 0px 40px 0px, rgba(255, 255, 255, 0.95) 0px 1px 1.5px 0px inset",
+      "background": "rgba(255, 255, 255, 0.84)"
+    }
+  },
+  "fontFamily": "\"Inter Variable\", \"Microsoft YaHei UI\", \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans SC\", MiSans, sans-serif",
+  "historySample": {
+    "sourceMessages": 200,
+    "initialMounted": 40,
+    "expandedMounted": 80,
+    "appendedMounted": 82,
+    "compactMounted": 40,
+    "readingShiftPixels": 0
+  }
+}

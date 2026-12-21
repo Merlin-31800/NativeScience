@@ -1,0 +1,34 @@
+{
+  "passed": true,
+  "environment": "Local Chromium: production preview and App; intercepted account HTTP and locally encrypted RPC peer, not public service/real Host",
+  "checks": {
+    "viewport-320x568": true,
+    "viewport-390x430": true,
+    "viewport-844x390": true,
+    "viewport-390x844": true,
+    "scrollDetachAndReturn": true,
+    "modelSearchAndEmptyState": true,
+    "modelPickerShortViewport": true,
+    "modelSheet": true,
+    "previewClearlySimulated": true,
+    "approvalAction": true,
+    "boundedLongOutput": true,
+    "streamingStop": true,
+    "longHistoryWindowAnchorLiveAndCompact": true,
+    "userMessagesRemainLiteral": true,
+    "sessionDateGroupsAndDraftIndicator": true,
+    "actualAppDraftIsolation": true,
+    "approvalAndStopIndependentOfSend": true,
+    "sessionSearch": true,
+    "actualAppNetworkRecoveryAndNoReplay": true
+  },
+  "consoleErrors": [],
+  "historySample": {
+    "sourceMessages": 200,
+    "initialMounted": 40,
+    "expandedMounted": 80,
+    "appendedMounted": 82,
+    "compactMounted": 40,
+    "readingShiftPixels": 0
+  }
+}

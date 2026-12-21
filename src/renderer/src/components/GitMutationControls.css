@@ -1,0 +1,42 @@
+.ns-git-actions {
+  display:flex; align-items:center; gap:4px; flex-wrap:wrap;
+  padding:4px 8px; border-bottom:1px solid var(--border-subtle);
+}
+.ns-git-actions button, .ns-git-confirm button, .ns-git-confirm textarea {
+  font:inherit; color:inherit; background:transparent; border-radius:7px;
+}
+.ns-git-actions button, .ns-git-confirm button, .ns-git-confirm .ns-git-branch {
+  display:flex; align-items:center; gap:5px; padding:4px 8px; cursor:pointer;
+}
+.ns-git-actions button:hover:enabled,.ns-git-confirm button:hover:enabled {background:var(--ns-git-hover)}
+.ns-git-actions button:disabled, .ns-git-confirm button:disabled {opacity:.5; cursor:default}
+.ns-git-actions svg, .ns-git-confirm svg {width:14px; height:14px; flex:none}
+.ns-git-actions button[data-testid=git-commit] {margin-left:auto; border:1px solid var(--border-subtle)}
+.ns-git-actions button[data-testid=git-restore]:hover:enabled {color:#c04b3b}
+.ns-git-notice {flex-basis:100%;display:flex;align-items:center;font-size:12px;overflow-wrap:anywhere}
+.ns-git-notice button {margin-left:auto}
+.ns-git-confirm {
+  margin:auto; padding:20px; width:min(420px,92vw); max-height:92vh; overflow:auto;
+  border-radius:16px; border:1px solid var(--border-subtle); color:var(--text-main);
+  background:var(--ns-paper,Canvas); box-shadow:0 10px 50px #15131b24;
+}
+.ns-git-confirm::backdrop {background:#19192142;backdrop-filter:blur(2px)}
+.ns-git-confirm form {display:flex; flex-direction:column; gap:12px}
+.ns-git-confirm h2 {font-size:16px; font-weight:600; line-height:1.4; margin:0}
+.ns-git-confirm p {opacity:.85; margin:0; padding:0}
+.ns-git-confirm .ns-git-branch {font-weight:500; cursor:default; padding:0; overflow-wrap:anywhere}
+.ns-git-confirm ul {
+  padding:6px 10px; margin:0; max-height:26vh; overflow:auto; list-style:none;
+  background:var(--ns-git-hover); border-radius:9px; user-select:text;
+}
+.ns-git-confirm li {display:flex;gap:9px;padding:3px 0;overflow-wrap:anywhere}
+.ns-git-confirm li span {opacity:.65; font-family:monospace}
+.ns-git-confirm textarea {border:1px solid var(--border-subtle);width:100%;resize:vertical;min-height:62px;max-height:28vh; padding:9px;user-select:text}
+.ns-git-confirm textarea:focus {outline:1px solid var(--ns-secondary, #787878);outline-offset:0}
+.ns-git-confirm footer {display:flex;justify-content:flex-end;gap:8px;margin-top:3px}
+.ns-git-confirm footer button {padding:6px 14px}
+.ns-git-confirm footer button[type=submit] {background:var(--text-main);color:var(--ns-paper,white)}
+.ns-git-confirm footer button[type=submit][data-danger=true] {background:#b73a31;color:white}
+.ns-git-confirm footer button[type=submit]:hover:enabled {filter:brightness(1.14)}
+.ns-git-notice[role=alert], .ns-git-confirm p[role=alert] {color:light-dark(#973927,#ffaf98);opacity:1}
+

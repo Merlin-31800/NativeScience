@@ -1,0 +1,10 @@
+{
+  "publishedAt": "20261020T132819Z",
+  "url": "https://117.72.101.76/",
+  "sha256": "98d9f6e01facd71d53bf7b5cc9dba1dbbd86538d1e2505a1d3ec4a78aad19599",
+  "assets": [
+    "/_expo/static/js/web/index-e209e0add2060af8901acc6f9e975093.js"
+  ],
+  "backup": "/opt/nexus-mobile-test/mobile-index-before-20261020T132819Z.html",
+  "automaticChatReload": false
+}

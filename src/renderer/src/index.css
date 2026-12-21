@@ -1,0 +1,1080 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Project card detail drawer. The host can override --detail-drawer-top when
+   the app has a fixed title bar or toolbar above the content viewport. */
+.project-browser-grid {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 780px);
+}
+
+.project-card {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 14px;
+  width: 100%;
+  padding: 18px 0 20px;
+  color: var(--text-main, #1f1d19);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle, #e5e7eb);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.project-card:hover,
+.project-card:focus-visible {
+  background: color-mix(in srgb, var(--bg-subtle, #f3f4f6) 45%, transparent);
+  outline: none;
+}
+
+.project-card-image {
+  width: 112px;
+  height: 90px;
+  flex: 0 0 112px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: var(--bg-subtle, #f3f4f6);
+}
+
+.project-card-content {
+  min-width: 0;
+}
+
+.project-card-title,
+.project-card-meta,
+.project-card-summary {
+  margin: 0;
+}
+
+.project-card-title {
+  display: inline-block;
+  margin-bottom: 4px;
+  color: var(--text-main, #1f1d19);
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 4px;
+}
+
+.project-card-meta {
+  margin-top: 5px;
+  color: var(--text-muted, #6b7280);
+  font-size: 13px;
+}
+
+.project-card-repository {
+  display: inline-block;
+  margin-top: 5px;
+  color: var(--text-main, #1f1d19);
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.project-card-repository:hover {
+  color: var(--accent, #d97757);
+}
+
+.project-card-summary {
+  margin-top: 7px;
+  color: var(--text-muted, #6b7280);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.project-card-badge {
+  display: inline-flex;
+  margin: 0 0 3px;
+  padding: 2px 7px;
+  color: #16803c;
+  font-size: 11px;
+  line-height: 1.2;
+  background: #d9f8e4;
+  border-radius: 999px;
+}
+
+.project-card-features {
+  margin: 7px 0 0;
+  padding-left: 18px;
+  color: var(--text-main, #1f1d19);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.project-detail-drawer {
+  position: fixed;
+  top: var(--detail-drawer-top, 12px);
+  right: 12px;
+  bottom: 12px;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  width: min(380px, calc(100vw - 24px));
+  overflow: hidden;
+  isolation: isolate;
+  opacity: 1;
+  color: var(--text-main, #1f1d19);
+  background-color: #fff;
+  border: 1px solid var(--border-subtle, #e5e7eb);
+  border-radius: 16px;
+  box-shadow: 0 12px 36px rgb(0 0 0 / 18%);
+  animation: project-detail-drawer-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.project-detail-hero {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.project-detail-drawer-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 21px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-detail-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: #fff;
+  background: rgb(0 0 0 / 45%);
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.project-detail-close:hover,
+.project-detail-close:focus-visible {
+  color: #fff;
+  background: rgb(0 0 0 / 65%);
+  outline: none;
+}
+
+.project-detail-drawer-content {
+  min-height: 0;
+  overflow-y: auto;
+  background-color: #fff;
+}
+
+html.dark .project-detail-drawer,
+html.dark .project-detail-drawer-content {
+  background-color: #1e1b15;
+}
+
+.project-detail-image {
+  display: block;
+  width: 100%;
+  height: 210px;
+  object-fit: cover;
+  border-radius: 16px 16px 0 0;
+  background: var(--bg-subtle, #f3f4f6);
+}
+
+.project-detail-copy {
+  padding: 18px 18px 28px;
+}
+
+.project-detail-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.project-detail-tag {
+  padding: 3px 8px;
+  color: var(--text-muted, #4b5563);
+  font-size: 12px;
+  line-height: 1.3;
+  background: var(--bg-subtle, #f3f4f6);
+  border: 1px solid var(--border-subtle, #e5e7eb);
+  border-radius: 999px;
+}
+
+.project-detail-repository {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 14px;
+  color: var(--accent, #4f46e5);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.project-detail-repository:hover {
+  text-decoration: underline;
+}
+
+.project-detail-summary,
+.project-detail-body {
+  margin: 16px 0 0;
+  color: var(--text-muted, #4b5563);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.project-detail-section {
+  margin-top: 20px;
+}
+
+.project-detail-section-heading {
+  margin: 0 0 6px;
+  color: var(--text-main, #1f1d19);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.project-detail-section-paragraph {
+  margin: 0 0 9px;
+  color: var(--text-muted, #4b5563);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.project-detail-features {
+  margin: 16px 0 0;
+  padding-left: 20px;
+  color: var(--text-main, #1f1d19);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+@keyframes project-detail-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (max-width: 640px) {
+  .project-detail-drawer {
+    inset: 0;
+    width: 100vw;
+    border-radius: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-card,
+  .project-detail-drawer {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* Typography — NN Scholar 设计规范(默认字体选项 "Anthropic Sans + PingFang SC")
+   Anthropic Sans 可变字体(300-800)覆盖拉丁;中文由 PingFang SC 三档字重覆盖:
+   优先用系统已装苹方(local),没有则用内置 woff2。GeistMono 覆盖等宽。 */
+@font-face {
+  font-family: "anthropic-sans";
+  src: url("./assets/fonts/AnthropicSans-Roman-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+  font-feature-settings: "dlig" 0;
+}
+@font-face {
+  font-family: "Anthropic Sans";
+  src: url("./assets/fonts/AnthropicSans-Roman-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+  font-feature-settings: "dlig" 0;
+}
+@font-face {
+  font-family: "anthropic-sans";
+  src: url("./assets/fonts/AnthropicSans-Italic-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+  font-feature-settings: "dlig" 0;
+}
+@font-face {
+  font-family: "Anthropic Sans";
+  src: url("./assets/fonts/AnthropicSans-Italic-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+  font-feature-settings: "dlig" 0;
+}
+@font-face {
+  font-family: "anthropic-serif";
+  src: url("./assets/fonts/AnthropicSerif-Roman-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Anthropic Serif";
+  src: url("./assets/fonts/AnthropicSerif-Roman-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "anthropic-serif";
+  src: url("./assets/fonts/AnthropicSerif-Italic-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Anthropic Serif";
+  src: url("./assets/fonts/AnthropicSerif-Italic-Variable.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+/* Anthropic 官方微调衬线回退 (精确锁定 x-height / ascent / descent，消除字体加载抖动与基线偏离) */
+@font-face {
+  font-family: "Anthropic Serif Fallback Georgia";
+  src: local(Georgia);
+  size-adjust: 104.79%;
+  ascent-override: 94.71%;
+  descent-override: 24.57%;
+  line-gap-override: 0%;
+  unicode-range: U+20-7E, U+A0-B4, U+B6-17F, U+2012-2015, U+2018-2022, U+2026, U+2030, U+2032-2034, U+2039-203A, U+2044;
+}
+@font-face {
+  font-family: "Anthropic Serif Fallback Times";
+  src: local("Times New Roman"), local(TimesNewRomanPSMT), local("Liberation Serif"), local(LiberationSerif);
+  size-adjust: 114.99%;
+  ascent-override: 86.31%;
+  descent-override: 22.39%;
+  line-gap-override: 0%;
+  unicode-range: U+20-7E, U+A0-B4, U+B6-17F, U+2012-2015, U+2018-2022, U+2026, U+2030, U+2032-2034, U+2039-203A, U+2044;
+}
+@font-face {
+  font-family: "Anthropic Serif Fallback DejaVu";
+  src: local("DejaVu Serif"), local(DejaVuSerif);
+  size-adjust: 90.15%;
+  ascent-override: 110.1%;
+  descent-override: 28.56%;
+  line-gap-override: 0%;
+  unicode-range: U+20-7E, U+A0-B4, U+B6-17F, U+2012-2015, U+2018-2022, U+2026, U+2030, U+2032-2034, U+2039-203A, U+2044;
+}
+@font-face {
+  font-family: "Anthropic Serif Fallback Noto";
+  src: local("Noto Serif"), local(NotoSerif), local(NotoSerif-Regular);
+  size-adjust: 97.12%;
+  ascent-override: 102.19%;
+  descent-override: 26.51%;
+  line-gap-override: 0%;
+  unicode-range: U+20-7E, U+A0-B4, U+B6-17F, U+2012-2015, U+2018-2022, U+2026, U+2030, U+2032-2034, U+2039-203A, U+2044;
+}
+@font-face {
+  font-family: "Preview PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Preview PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Preview PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Semibold.woff2") format("woff2");
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "PingFang SC";
+  src: url("./assets/fonts/PingFangSC-Semibold.woff2") format("woff2");
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "GeistMono";
+  src: url("./assets/fonts/GeistMono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "GeistSans";
+  src: url("./assets/fonts/GeistSans.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+/* 设置-字体选项:MiSans 轻中文(350 静态实例,仅 CJK 码位;拉丁仍走 Anthropic Sans) */
+@font-face {
+  font-family: "Preview MiSans Chinese";
+  src: url("./assets/fonts/MiSansChinese350.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+@font-face {
+  font-family: "Preview MiSans Chinese";
+  src: local("MiSans VF"), local("MiSansVF"), url("./assets/fonts/MiSansVF.ttf") format("truetype");
+  font-weight: 500 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+}
+/* 设置-字体选项:纯 MiSans(可变 150-700,含拉丁) */
+@font-face {
+  font-family: "Preview MiSans";
+  src: local("MiSans VF"), local("MiSansVF"), url("./assets/fonts/MiSansVF.ttf") format("truetype");
+  font-weight: 150 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --cds-rem-scale: calc(16 / 17);
+  --cds-font-size-body--textlg: 1rem;
+  --cds-font-size-body--own: calc(0.875rem * var(--cds-rem-scale, 1));
+  --cds-font-size-body: calc(0.875rem * var(--cds-rem-scale, 1));
+
+  /* 1:1 对齐 Anthropic 官方 Font Stacks */
+  --font-script-fallbacks: "Kohinoor Devanagari", "Kohinoor Bangla", "Kohinoor Telugu", "Tamil Sangam MN", "Kohinoor Gujarati", "Malayalam Sangam MN", "Nirmala UI", "Noto Sans Devanagari UI", "Noto Sans Devanagari", "Noto Sans Bengali UI", "Noto Sans Bengali", "Noto Sans Telugu UI", "Noto Sans Telugu", "Noto Sans Tamil UI", "Noto Sans Tamil", "Noto Sans Gujarati UI", "Noto Sans Gujarati", "Noto Sans Kannada UI", "Noto Sans Kannada", "Noto Sans Malayalam UI", "Noto Sans Malayalam", Thonburi, "Leelawadee UI", "Noto Sans Thai UI", "Noto Sans Thai", Kefa, Ebrima, "Noto Sans Ethiopic", "Abyssinica SIL";
+  --font-cjk-sans-sc: "Preview PingFang SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC";
+  --font-cjk-sans-tc: "PingFang TC", "Microsoft JhengHei";
+  --font-cjk-sans-jp: "Hiragino Sans", "Yu Gothic", Meiryo;
+  --font-cjk-sans-kr: "Apple SD Gothic Neo", "Malgun Gothic";
+  --font-cjk-sans-fallback: var(--font-cjk-sans-sc), var(--font-cjk-sans-tc), var(--font-cjk-sans-jp), var(--font-cjk-sans-kr);
+  /* 关键修复: CJK 苹方必须排在 system-ui 之前，防止 Windows 优先加载 Segoe UI 链接的粗糙黑体或宋体 */
+  --font-sans-fallbacks: var(--font-cjk-sans-fallback), system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, var(--font-script-fallbacks), sans-serif;
+  --font-anthropic-sans: "anthropic-sans", "Anthropic Sans", var(--font-sans-fallbacks);
+
+  --font-cjk-serif-sc: "Songti SC", "Noto Serif CJK SC", "STSong", "Preview PingFang SC", "PingFang SC", serif;
+  --font-cjk-serif-tc: "MingLiU", "PMingLiU", "PingFang TC", "Microsoft JhengHei", serif;
+  --font-cjk-serif-jp: "Yu Mincho", "MS Mincho", "Hiragino Mincho ProN", serif;
+  --font-cjk-serif-kr: "Batang", "Apple SD Gothic Neo", serif;
+  --font-cjk-serif-fallback: var(--font-cjk-serif-sc), var(--font-cjk-serif-tc), var(--font-cjk-serif-jp), var(--font-cjk-serif-kr);
+  --font-anthropic-serif: "anthropic-serif", "Anthropic Serif", "Anthropic Serif Fallback Georgia", "Anthropic Serif Fallback Times", "Anthropic Serif Fallback DejaVu", "Anthropic Serif Fallback Noto", Georgia, "Times New Roman", Times, var(--font-cjk-serif-fallback), var(--font-script-fallbacks), serif;
+
+  --font-native-science: "Inter Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "MiSans", sans-serif;
+  --font-sans: var(--font-native-science);
+  --font-ui: var(--font-sans);
+  --font-ui-serif: var(--font-sans);
+  --font-serif: var(--font-sans);
+  --font-claude-response: var(--font-sans);
+  --font-user-message: var(--font-sans);
+  --font-mono: "GeistMono", "SFMono-Regular", Consolas, monospace;
+  /* Markdown 文字色(浅色) — 暖纸墨色规范 (对齐 Anthropic 矿物黑墨与石陶色) */
+  --md-text-primary: #0b0b0b;
+  --md-text-body: #0b0b0b;
+  --md-text-muted: #6f6e6c;
+  --md-code-bg: #f0f0ef;
+  --md-code-color: #973939;
+  --md-code-border: rgba(0, 0, 0, 0.05);
+  --md-quote-border: #d8ceb8;
+  --md-border: #eae3d2;
+  --md-th-bg: #f5f1e8;
+  --md-row-alt: rgba(180, 150, 100, 0.02);
+  --md-row-hover: rgba(180, 150, 100, 0.05);
+  --md-link: #d97757;
+  --md-link-hover: #c26546;
+
+  /* NN Scholar / Anthropic 暖纸底色设计 Token */
+  --nn-canvas: #ffffff;            /* 应用画布 */
+  --nn-surface-1: #ffffff;         /* 纯白卡片 */
+  --nn-surface-2: #f5f0e6;         /* 菜单/hover 暖灰 */
+  --nn-surface-3: #ede7db;         /* 深层纸面 */
+  --nn-surface-4: #e2dad0;
+  --nn-hairline: rgba(216, 206, 184, 0.45); /* 发丝微边框 */
+  --nn-hairline-strong: #d8ceb8;
+  --nn-ink: #141413;               /* 石墨暖黑 */
+  --nn-ink-muted: #6f6e6c;         /* 次要暖灰 */
+  --nn-ink-subtle: #8c8a84;        /* 矿物石灰 */
+  --nn-ink-tertiary: #c4beaf;
+  --nn-ink-950: #0b0b0b;
+  --nn-primary: #0b0b0b;
+  --nn-hover-row: rgba(235, 227, 212, 0.5); /* 列表行 hover */
+  --nn-sidebar-muted: #565553;     /* 侧栏弱文字 */
+  --nn-sidebar-project: #565553;   /* 侧栏项目名 */
+  --nn-sidebar-current: rgba(235, 227, 212, 0.7); /* 侧栏选中 */
+  --nn-sidebar-hover: rgba(235, 227, 212, 0.35);
+  --nn-page-bg: #ffffff;           /* 中间区页面底 */
+  --nn-shadow-composer: 0 4px 20px -2px rgba(138, 92, 10, 0.08), 0 0 0 1px rgba(138, 92, 10, 0.04);
+
+  /* NEXUS 语义化设计 Token (温润暖纸 / 暖黄色系) */
+  --bg-base: #ffffff;
+  --bg-sidebar: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-elevated: #fcfbf8;
+  --border-subtle: #eae3d2;
+  --border-strong: #d8ceb8;
+  --text-main: #141413;
+  --text-muted: #565553;
+  --text-faint: #8c8a84;
+  --accent: #d97757;
+  --accent-soft: rgba(217, 119, 87, 0.12);
+  --clay-shadow: 0 16px 36px -10px rgba(138, 92, 10, 0.12), 0 0 0 1px rgba(138, 92, 10, 0.06);
+  --clay-card-shadow: 0 4px 20px -2px rgba(138, 92, 10, 0.08), 0 0 0 1px rgba(138, 92, 10, 0.04);
+}
+
+html.dark {
+  --md-text-primary: #f2f2f0;
+  --md-text-body: rgba(232, 232, 230, 0.9);
+  --md-text-muted: #98968f;
+  --md-code-bg: rgba(255, 255, 255, 0.09);
+  --md-code-color: #fca5a5;
+  --md-code-border: rgba(255, 255, 255, 0.08);
+  --md-quote-border: rgba(255, 255, 255, 0.14);
+  --md-border: #38383e;
+  --md-th-bg: rgba(255, 255, 255, 0.04);
+  --md-row-alt: rgba(255, 255, 255, 0.02);
+  --md-row-hover: rgba(255, 255, 255, 0.05);
+  --md-link: #f59e0b;
+  --md-link-hover: #fbbf24;
+
+  /* NN Scholar 设计 token(深色) — 对应 :root 深色原值 */
+  --nn-canvas: hsl(38 12% 7%);
+  --nn-surface-1: hsl(38 10% 11%);
+  --nn-surface-2: hsl(38 9% 15%);
+  --nn-surface-3: hsl(38 8% 19%);
+  --nn-surface-4: hsl(38 8% 23%);
+  --nn-hairline: hsl(38 8% 17%);
+  --nn-hairline-strong: hsl(38 8% 23%);
+  --nn-ink: hsl(38 15% 96%);
+  --nn-ink-muted: hsl(38 10% 78%);
+  --nn-ink-subtle: hsl(38 8% 60%);
+  --nn-ink-tertiary: hsl(38 6% 45%);
+  --nn-ink-950: #ede8df;
+  --nn-primary: hsl(38 15% 10%);
+  --nn-hover-row: rgba(255, 240, 200, 0.06);
+  --nn-sidebar-muted: #8c8577;
+  --nn-sidebar-project: #a8a090;
+  --nn-sidebar-current: rgba(255, 220, 150, 0.12);
+  --nn-sidebar-hover: rgba(255, 220, 150, 0.05);
+  --nn-page-bg: #141310;
+  --nn-shadow-composer: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 5px rgba(0, 0, 0, 0.2), 0 14px 34px rgba(0, 0, 0, 0.35);
+
+  /* NEXUS 2.0 语义化设计 Token (深黑琥珀金 / 暖深色) */
+  --bg-base: #11100d;
+  --bg-sidebar: #171511;
+  --bg-surface: #1e1b15;
+  --bg-elevated: #26231c;
+  --border-subtle: #302c23;
+  --border-strong: #453e32;
+  --text-main: #f8f6f0;
+  --text-muted: #a69f92;
+  --text-faint: #6e675b;
+  --accent: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --clay-shadow: 0 20px 45px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(245, 158, 11, 0.12);
+  --clay-card-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(245, 158, 11, 0.08);
+}
+
+.clay-card {
+  box-shadow: var(--clay-card-shadow);
+}
+
+html,
+body,
+#root,
+button,
+input,
+textarea,
+select {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: auto;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+html,
+body,
+#root {
+  background-color: var(--bg-base);
+}
+
+/* composer clay 阴影 — Tailwind 对 shadow-[var()] 类型推断不可靠,用实体类承载 */
+.nn-clay-shadow {
+  box-shadow: var(--nn-shadow-composer);
+}
+
+.nn-clay-shadow:focus-within {
+  border-color: rgba(28, 32, 37, 0.72);
+  box-shadow: 0 0 0 2px rgba(28, 32, 37, 0.12), var(--nn-shadow-composer);
+}
+
+html.dark .nn-clay-shadow:focus-within {
+  border-color: rgba(220, 226, 232, 0.6);
+  box-shadow: 0 0 0 2px rgba(220, 226, 232, 0.18), var(--nn-shadow-composer);
+}
+
+/* Custom scrollbars - Light & Minimalist */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.12);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.draggable-area {
+  -webkit-app-region: drag;
+}
+
+.non-draggable {
+  -webkit-app-region: no-drag;
+}
+
+/* Claude.ai / Nexus Markdown 排版: 对齐 Claude.ai 的字阶体系与垂直节奏，随外层容器继承 Serif(对话) 或 Sans(画板) */
+.font-claude-response {
+  font-family: var(--font-claude-response);
+}
+
+.nexus-markdown {
+  font-family: inherit;
+  color: var(--md-text-primary);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.65;
+  letter-spacing: 0.005em;
+  text-wrap: pretty;
+  word-break: break-word;
+}
+
+/* 链接:蓝色 + 下划线(对齐 ZCode markup.link:暗 #7dd3fc / 亮 #0369a1) */
+.nexus-markdown .md-link {
+  color: #0369a1;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+  cursor: pointer;
+}
+html.dark .nexus-markdown .md-link {
+  color: #7dd3fc;
+}
+.nexus-markdown .md-link:hover {
+  opacity: 0.85;
+}
+
+/* 行内代码芯片(对齐 ZCode markup.raw.inline:面板底 + 代码色) */
+.nexus-markdown .md-code-chip {
+  background: #f1f5f9;
+  color: #15803d;
+  border-radius: 0.375rem;
+  padding: 0.1em 0.4em;
+  font-size: 0.9em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* 允许长行内代码/长路径折行:nowrap 会让窄 pane 出现横向溢出(审查 P3) */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+html.dark .nexus-markdown .md-code-chip {
+  background: #161b22;
+  color: #86efac;
+}
+
+/* 无障碍:用户要求减少动效时关掉任务卡片的脉动与旋转(对齐 word/styles.css 既有做法) */
+@media (prefers-reduced-motion: reduce) {
+  /* 只关任务卡片的动效:裸写 .animate-pulse/.animate-spin 是全应用通用类,会连
+     loading spinner 一起冻结(第二轮审查:曾误杀约 20 处,用户会以为界面卡死) */
+  [data-testid="todo-card"] .animate-pulse,
+  [data-testid="todo-card"] .animate-spin {
+    animation: none !important;
+  }
+}
+
+/* 文件引用芯片(path/to/file.ts:42):可点击定位 */
+.nexus-markdown .md-file-cite {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+.nexus-markdown .md-file-cite:hover {
+  filter: brightness(1.15);
+}
+
+.nexus-markdown > *:first-child {
+  margin-top: 0;
+}
+.nexus-markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.nexus-markdown :is(p, li, td) {
+  line-height: 1.625;
+}
+
+.nexus-markdown p {
+  margin-top: 1em;
+  margin-bottom: 0;
+  color: inherit;
+}
+
+/* Claude.ai 官方模块化字阶: H1(24px) > H2(20px) > H3(17px) > H4(15px), 配合 600 真字重 */
+.nexus-markdown :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--md-text-primary);
+  font-family: inherit;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.nexus-markdown h1 {
+  font-size: 1.5rem;
+  line-height: 1.3;
+  margin-top: 1.75em;
+  margin-bottom: 0.5em;
+}
+
+.nexus-markdown h2 {
+  font-size: 1.25rem;
+  line-height: 1.35;
+  margin-top: 1.5em;
+  margin-bottom: 0.45em;
+}
+
+.nexus-markdown h3 {
+  font-size: 1.0625rem;
+  line-height: 1.4;
+  margin-top: 1.25em;
+  margin-bottom: 0.35em;
+}
+
+.nexus-markdown :is(h4, h5, h6) {
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  margin-top: 1em;
+  margin-bottom: 0.25em;
+}
+
+.nexus-markdown :is(strong, b) {
+  font-weight: 600;
+  color: var(--md-text-primary);
+}
+
+.nexus-markdown :is(a, th) {
+  font-weight: 600;
+}
+
+.nexus-markdown ul {
+  list-style-type: disc;
+  padding-left: 2rem;
+  margin-top: 0.6em;
+  margin-bottom: 0.6em;
+  color: inherit;
+}
+
+.nexus-markdown ol {
+  list-style-type: decimal;
+  padding-left: 1.75rem;
+  margin-top: 0.6em;
+  margin-bottom: 0.6em;
+  color: inherit;
+}
+
+.nexus-markdown li {
+  margin-top: 0.4em;
+  margin-bottom: 0.4em;
+  line-height: 1.625;
+}
+
+.nexus-markdown li::marker {
+  color: inherit;
+}
+
+.nexus-markdown li > p {
+  margin: 0;
+  display: inline;
+}
+
+.nexus-markdown blockquote {
+  border-left: 3px solid var(--md-quote-border);
+  padding: 0.35rem 0 0.35rem 1rem;
+  margin-top: 16px;
+  margin-bottom: 16px;
+  color: var(--md-text-muted);
+  font-style: italic;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.nexus-markdown code:not(pre code) {
+  background-color: var(--md-code-bg);
+  color: var(--md-code-color);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  padding: 0.15rem 0.38rem;
+  border-radius: 4px;
+  font-size: 0.85em;
+  font-weight: 400;
+  font-family: var(--font-mono);
+  margin: 0 0.15rem;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  word-break: break-word;
+}
+
+html.dark .nexus-markdown code:not(pre code) {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nexus-markdown pre {
+  font-family: var(--font-mono);
+  margin-top: 14px;
+  margin-bottom: 14px;
+}
+
+/* 表格外置复制工具条:收紧表格上边距,让按钮贴近表格 */
+.nexus-markdown .nexus-table-block table {
+  margin-top: 6px;
+}
+
+/* 表格预览弹窗:独立于 .nexus-markdown 的完整表格样式 + 粘性表头(对齐 ZCode 预览) */
+.nexus-table-preview table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.nexus-table-preview th,
+.nexus-table-preview td {
+  padding: 8px 12px;
+  border: 1px solid var(--md-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.nexus-table-preview th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: var(--md-th-bg);
+  color: var(--md-text-primary);
+  font-weight: 400;
+}
+
+.nexus-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 14px 0;
+  font-size: 14px;
+  line-height: 1.5;
+  border: 1px solid var(--md-border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.nexus-markdown th,
+.nexus-markdown td {
+  padding: 8px 12px;
+  border: 1px solid var(--md-border);
+  text-align: left;
+}
+
+.nexus-markdown th {
+  background-color: var(--md-th-bg);
+  font-weight: 600;
+  color: var(--md-text-primary);
+}
+
+.nexus-markdown tr:nth-child(even) {
+  background-color: var(--md-row-alt);
+}
+
+.nexus-markdown tr:hover {
+  background-color: var(--md-row-hover);
+}
+
+.nexus-markdown a {
+  color: var(--md-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nexus-markdown a:hover {
+  color: var(--md-link-hover);
+}
+
+.nexus-markdown hr {
+  border: none;
+  border-top: 1px solid var(--md-border);
+  margin: 16px 0;
+}
+
+/* ChatGPT-style Thinking Shimmer & Pulse Animations */
+@keyframes thinking-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.thinking-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    #525252 0%,
+    #737373 25%,
+    #171717 50%,
+    #737373 75%,
+    #525252 100%
+  );
+  background-size: 200% auto;
+  color: transparent;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: thinking-shimmer 3s ease-in-out infinite;
+}
+
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-slow {
+  animation: spin-slow 3s linear infinite;
+}
+
+/* 抽屉式分屏推拉动画 (Drawer Push-Pull Animation) */
+@keyframes drawerSlideInHorizontal {
+  0% {
+    opacity: 0.5;
+    transform: translateX(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawerSlideInVertical {
+  0% {
+    opacity: 0.5;
+    transform: translateY(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-drawer-horizontal {
+  animation: drawerSlideInHorizontal 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-drawer-vertical {
+  animation: drawerSlideInVertical 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+
+
+
+/* 长时间线窗口化(计划 §8.2):屏外消息跳过 layout/paint;
+   必须配 contain-intrinsic-size,否则 scrollHeight 低估导致滚动跟随误判 */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
+}
+
+/* ── 聊天内容宽度体系 ──────────────────────────────────────────────
+   消息、交互卡片、输入框共用同一宽度基准，全部相对「所在面板容器」
+   计算，不读窗口宽度：侧边栏开关、右侧面板、双会话分屏拖动时，
+   父容器变窄则内容自动收缩并重新居中。
+   写在 tailwind 图层之外，因此可覆盖组件上的 px-* 等工具类。 */
+:root {
+  --chat-content-max: 84rem;      /* 内容上限 1344px：宽屏充分利用，超宽屏仍收敛 */
+  --chat-content-min: 20rem;      /* 可读下限；见下方 min() 兜底 */
+  --chat-gutter: 1.5rem;
+  --chat-gutter-compact: 0.75rem;
+}
+
+/* 面板级容器查询上下文：查询的是面板宽度，不是窗口宽度 */
+.chat-pane-container {
+  container-type: inline-size;
+  container-name: chat-pane;
+}
+
+.chat-content {
+  width: 100%;
+  max-width: var(--chat-content-max);
+  /* 下限取 min(可读宽度, 父容器)：父容器更窄时退化为 100%，永不横向溢出 */
+  min-width: min(var(--chat-content-min), 100%);
+  margin-inline: auto;
+  padding-inline: var(--chat-gutter);
+}
+
+/* 面板较窄（侧栏展开/右面板打开/分屏挤压）：收紧留白与卡片内边距 */
+@container chat-pane (max-width: 640px) {
+  .chat-content {
+    padding-inline: var(--chat-gutter-compact);
+  }
+  .chat-card-pad {
+    padding-inline: 0.75rem;
+  }
+}
+
+/* 更窄：卡片底部操作区允许换行，避免提示文字与按钮互相挤压 */
+@container chat-pane (max-width: 480px) {
+  .chat-card-footer {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+  }
+  .chat-card-footer .chat-card-hint {
+    max-width: 100%;
+  }
+}
+
+/* 滚动条出现/消失时不再让消息列相对输入框、卡片偏移
+   （both-edges 两侧对称预留，居中基准与无滚动条时一致） */
+.chat-pane-container .chat-scroll {
+  scrollbar-gutter: stable both-edges;
+}

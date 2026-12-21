@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "isolatedUserData": "C:\\Users\\Administrator\\AppData\\Local\\Temp\\nexus-host-gui-CtuWBS",
+  "executable": "D:\\Agent\\node_modules\\electron\\dist\\electron.exe",
+  "checks": {
+    "unmountedRendererRejected": true,
+    "liveRendererEdited": true,
+    "diskSaveConfirmed": true,
+    "mutationAppearsOnce": true,
+    "wrongPathRejected": true,
+    "memoryUiSaved": true,
+    "memoryConflict409": true,
+    "memoryConflictRetainsDraft": true
+  },
+  "mainPid": 35100,
+  "hostPid": 38924,
+  "documentPath": "C:\\Users\\Administrator\\AppData\\Local\\Temp\\nexus-host-gui-CtuWBS\\session-index\\host-smoke.docx"
+}

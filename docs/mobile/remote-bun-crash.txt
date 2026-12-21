@@ -1,0 +1,38 @@
+
+> nexus-agent@0.1.0 test:remote
+> bun test tests/remote.test.ts tests/remote_auth.test.ts
+
+bun test v1.4.2 (744846f84)
+
+tests\remote.test.ts:
+(pass) Remote Host boundary > does not dispatch a queued mutation after the device connection is revoked [1.57ms]
+(pass) Remote Host boundary > denies arbitrary RPC, global abort, unexposed workspaces and provider injection [1.64ms]
+(pass) Remote Host boundary > sends the snapshot before live events and discards deltas already represented by its barrier [0.82ms]
+(pass) Remote Host boundary > persists command identity through interrupted-turn recovery without starting another turn [29.05ms]
+(pass) Device proofs and tickets > binds signed challenges to both device IDs and the fresh nonce [20.93ms]
+(pass) Device proofs and tickets > rejects replay and body tampering of signed account requests [5.89ms]
+(pass) Device proofs and tickets > rejects altered and expired relay tickets [0.24ms]
+{"event":"control_request_failed","requestId":"4fa10a33-41cd-47ba-a182-8f279ef45326","status":404}
+{"event":"control_request_failed","requestId":"5ff7d84d-92be-4d41-abdd-72c1e8e16bab","status":403}
+{"event":"control_request_failed","requestId":"afff5cc9-271a-4a6a-be28-4b2dea91cb6b","status":403}
+{"event":"relay_connected","connectionId":"fab9d071-7cc6-437b-a1c0-4da6494992fb"}
+{"event":"control_request_failed","requestId":"deb69523-9cff-439a-9b65-53c91e176e27","status":403}
+============================================================
+Bun v1.4.2 (744846f84) Windows x64
+Windows v10.19045
+CPU: sse42 popcnt avx avx2
+Args: "bun" "test" "tests/remote.test.ts" "tests/remote_auth.test.ts"
+Features: WebSocket(3) dotenv fetch(14) http_server(2) jsc transpiler_cache(90) tsconfig(2) tsconfig_paths 
+Builtins: "bun:test" "node:crypto" "node:fs" "node:fs/promises" "node:http" "node:module" "node:os" "node:path" "node:readline" "node:url" "ws" 
+
+Elapsed: 839ms | User: 1625ms | Sys: 281ms
+RSS: 0.46 GB | Peak: 0.53 GB | Commit: 0.95 GB | Faults: 194580 | Machine: 34.16 GB
+
+panic(main thread): Segmentation fault at address 0xFFFFFFFFFFFFFFFF
+oh no: Bun has crashed. This indicates a bug in Bun, not your code.
+
+To send a redacted crash report to Bun's team,
+please file a GitHub issue using the link below:
+
+ https://bun.report/1.4.2/wt1744846fgHwwooCwx21Gsty1Gmjx1Gu+m1G8qk1G260tfgy+1H+1w1Hgzv1Hsj/zH2pvEw8lEu0zBothm0DCYKERNEL32.DLLo35FCSntdll.dllipmTA2DD
+

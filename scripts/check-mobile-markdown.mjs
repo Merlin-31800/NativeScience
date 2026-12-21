@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { performance } from 'node:perf_hooks';
+const mobile = createRequire(new URL('../apps/mobile/package.json', import.meta.url));
+const renderer = createRequire(mobile.resolve('react-native-markdown-display/package.json'));
+const MarkdownIt = renderer('markdown-it');
+assert.equal(renderer('markdown-it/package.json').version, '14.3.1');
+const md = new MarkdownIt({ html: false, linkify: true, typographer: true });
+const tokens = md.parse('# Heading\n\n**bold** [safe](https://example.com) [unsafe](javascript:alert(1))\n\n```js\nconst value = 1\n```\n\n- item', {});
+const flattened = tokens.flatMap(t => [t, ...(t.children ?? [])]);
+for (const type of ['heading_open', 'strong_open', 'link_open', 'fence', 'bullet_list_open']) assert.ok(flattened.some(t => t.type === type), type);
+assert.ok(flattened.filter(t => t.type === 'link_open').every(t => t.attrGet('href').startsWith('https://')));
+assert.equal(md.parse('<script>alert(1)</script>', {})[0].type, 'paragraph_open');
+const started = performance.now();
+for (const input of ['"a" '.repeat(100000), 'mailto:'.repeat(50000), 'user@'.repeat(50000)]) md.parse(input, {});
+const elapsed = performance.now() - started;
+assert.ok(elapsed < 5000, 'Adversarial text must not stall parsing for seconds');
+console.log(JSON.stringify({ passed: true, rendererParser: '14.3.1', escapedHtml: true, unsafeLinksRejected: true, commonMarkdownTokens: true, adversarialParsingMs: Math.round(elapsed) }));

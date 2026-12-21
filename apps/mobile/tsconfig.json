@@ -1,0 +1,1 @@
+{ "extends": "expo/tsconfig.base", "compilerOptions": { "strict": true, "skipLibCheck": true }, "include": ["**/*.ts", "**/*.tsx", "../../src/shared/remote*.ts", "../../src/shared/chatReducer.ts", "../../src/shared/types.ts"] }

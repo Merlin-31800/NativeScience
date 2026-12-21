@@ -1,0 +1,5 @@
+{
+  "passed": false,
+  "error": "AssertionError [ERR_ASSERTION]: Host did not restart",
+  "stack": "AssertionError [ERR_ASSERTION]: Host did not restart\n    at runRemoteModelSmoke (file:///D:/Agent/out/main/chunks/remoteModelSmoke-0Htko-nz.js:66:14)\n    at async runHostSmoke (file:///D:/Agent/out/main/chunks/smoke-CvbJ4-CB.js:134:24)\n    at async file:///D:/Agent/out/main/index.js:2059:22"
+}

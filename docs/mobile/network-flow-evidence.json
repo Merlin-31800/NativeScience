@@ -1,0 +1,234 @@
+{
+  "recordedAt": "2026-10-20T11:50:06.722087+00:00",
+  "purpose": "Compare public listener packet timing with and without domain SNI; diagnostics only",
+  "flows": [
+    {
+      "id": 1,
+      "start": 1792496251.467857,
+      "packets": [
+        {
+          "after": 0.0,
+          "direction": "in",
+          "flags": "S",
+          "bytes": 0
+        },
+        {
+          "after": 0.0,
+          "direction": "out",
+          "flags": "S.",
+          "bytes": 0
+        },
+        {
+          "after": 0.021,
+          "direction": "in",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 0.021,
+          "direction": "in",
+          "flags": "P.",
+          "bytes": 517
+        },
+        {
+          "after": 0.021,
+          "direction": "out",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 0.022,
+          "direction": "out",
+          "flags": ".",
+          "bytes": 1400
+        },
+        {
+          "after": 0.022,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 1400
+        },
+        {
+          "after": 0.022,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 980
+        },
+        {
+          "after": 0.042,
+          "direction": "in",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 0.045,
+          "direction": "in",
+          "flags": "P.",
+          "bytes": 80
+        },
+        {
+          "after": 0.045,
+          "direction": "in",
+          "flags": "P.",
+          "bytes": 90
+        },
+        {
+          "after": 0.046,
+          "direction": "out",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 0.046,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 271
+        },
+        {
+          "after": 0.046,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 271
+        },
+        {
+          "after": 0.047,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 257
+        },
+        {
+          "after": 0.047,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 24
+        },
+        {
+          "after": 0.047,
+          "direction": "out",
+          "flags": "F.",
+          "bytes": 0
+        },
+        {
+          "after": 0.066,
+          "direction": "in",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 0.068,
+          "direction": "in",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 0.068,
+          "direction": "in",
+          "flags": "F.",
+          "bytes": 0
+        },
+        {
+          "after": 0.068,
+          "direction": "out",
+          "flags": ".",
+          "bytes": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "start": 1792496251.582244,
+      "packets": [
+        {
+          "after": 0.0,
+          "direction": "in",
+          "flags": "S",
+          "bytes": 0
+        },
+        {
+          "after": 0.0,
+          "direction": "out",
+          "flags": "S.",
+          "bytes": 0
+        },
+        {
+          "after": 0.02,
+          "direction": "in",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 5.996,
+          "direction": "in",
+          "flags": "F.",
+          "bytes": 0
+        },
+        {
+          "after": 5.997,
+          "direction": "out",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 9.6,
+          "direction": "in",
+          "flags": "FP.",
+          "bytes": 517
+        },
+        {
+          "after": 9.601,
+          "direction": "out",
+          "flags": ".",
+          "bytes": 1400
+        },
+        {
+          "after": 9.601,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 1400
+        },
+        {
+          "after": 9.601,
+          "direction": "out",
+          "flags": "P.",
+          "bytes": 984
+        },
+        {
+          "after": 9.601,
+          "direction": "out",
+          "flags": "F.",
+          "bytes": 0
+        },
+        {
+          "after": 9.62,
+          "direction": "in",
+          "flags": ".",
+          "bytes": 0
+        },
+        {
+          "after": 9.62,
+          "direction": "in",
+          "flags": ".",
+          "bytes": 0
+        }
+      ]
+    }
+  ],
+  "observations": [
+    "Without SNI: ClientHello reached server in 0.021s and handshake/health request succeeded",
+    "With remote.soulboy.cn SNI: TCP established, ClientHello first captured only after 9.6s, after 6s client timeout",
+    "On late ClientHello arrival Nginx emitted handshake response immediately",
+    "Longer public probes ended with EOF at approximately 19.28s",
+    "This trace does not identify which intermediary delays or filters domain-bearing traffic"
+  ],
+  "consoleChecks": {
+    "instancePublicIpMatches": true,
+    "cloudFirewall80And443Allowed": true,
+    "ipState": "normal",
+    "currentJdFilingList": "No data",
+    "domainRegistrar": "RainYun",
+    "rainyunRemoteDnsRecord": "A 117.72.101.76",
+    "filingStatus": "Verified in Huawei Cloud: 蜀ICP备2025142673号-1, soulboy.cn, 已备案; original access IP 1.95.55.148 differs from JD test IP 117.72.101.76",
+    "jdAccessApplicationStage": "无主体新增接入 / 上传资料; not submitted or approved",
+    "laterVerificationAt": "2026-10-20T12:06:36.802321+00:00"
+  }
+}

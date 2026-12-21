@@ -1,0 +1,25 @@
+{
+  "date": "2026-10-21",
+  "head": "97f41d3059821c7626320ea9ac3cf70cb5966e7e",
+  "dirtyWorkspace": true,
+  "remoteTests": 28,
+  "finalTargetedTests": 13,
+  "browserChecks": 14,
+  "actualElectronHostPassed": true,
+  "guardMutationDetected": true,
+  "guardsRestored": true,
+  "publicDeployment": false,
+  "nativeDeviceAcceptance": false,
+  "sourceSHA256": {
+    "src/shared/RemoteClient.ts": "ddd663dee1dad73801818573119337a57e1dade23e9440d9f60c2b61c4f09a7f",
+    "src/main/remote/RemoteBridge.ts": "c8de6e2ab6006cf9263c7482d59e22f562100d2faf159b7a4d4a1f72fccb9d1f",
+    "apps/mobile/src/App.tsx": "a7b1208a406c141fbfa126699d489f7071d90c93490a1a0f0ab3ac5d6b41ce96",
+    "apps/mobile/src/Conversation.tsx": "0bdef5c887200bd336dc7ee59b64df3f1cfec23ba697396902c1995c2f08e55e",
+    "apps/mobile/src/MobileDraftStore.ts": "14229d8c44984fce794575a3c51ef86772f9479518c2507c6a7ba5dcbb9c8ee5",
+    "apps/mobile/src/mobileLifecycle.ts": "140e3895fd34952dae46b8157d6fdbf26bc03a9b7c39ea1c1eda3ce93d42892d",
+    "apps/mobile/src/MessageContent.tsx": "71f9c7cb72fe864b717198805576c4a77359db6b856dd3476eefdc06bd26ec66",
+    "apps/mobile/src/ModelSelector.tsx": "c4e64e0393e7d1504106634fb1d3d5e6e1d443651236000f781d5572f3d10941",
+    "apps/mobile/src/Preview.tsx": "c4d316428b013bb37fb66d88a0d1d4d724dc6a0951bfdec00199fc667f88b897",
+    "apps/mobile/src/StreamingPreview.tsx": "bffd1b5f296d06ecfd240633419405b9b9826db00b5cf7d1e56e0d5fadae36e1"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "passed": false,
+  "environment": "Local Chromium, simulated preview using production Conversation",
+  "checks": {
+    "viewport-320x568": true,
+    "viewport-390x430": true,
+    "viewport-844x390": true,
+    "viewport-390x844": true,
+    "scrollDetachAndReturn": true,
+    "modelSheet": true,
+    "previewClearlySimulated": true,
+    "approvalAction": true,
+    "boundedLongOutput": true,
+    "streamingStop": true,
+    "actualAppDraftIsolation": true,
+    "approvalAndStopIndependentOfSend": true,
+    "sessionSearch": true
+  },
+  "consoleErrors": [],
+  "error": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 0\n\n    at file:///D:/Agent/scripts/test-mobile-ui.mjs:120:10"
+}

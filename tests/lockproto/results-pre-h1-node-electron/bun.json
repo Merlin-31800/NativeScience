@@ -1,0 +1,295 @@
+{
+  "runtime": "bun",
+  "cmd": "C:\\Users\\Administrator\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe",
+  "rounds": 50,
+  "scenarios": [
+    {
+      "id": "A1-dual-race-composed",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "A1b-dual-race-mixed-mode",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "A2-quad-race",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "A3-fail-then-retry",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "A4-budget-exhausted-mutating-holder",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "A5-self-reject",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "A6-fresh-dir-failsafe",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B1-multi-takeover-dead",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B2-desync-a-rv-blocked",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B3-desync-b-restore-ok",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B4-restore-vs-owner-release",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B5-holderless-phase-c",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B6-admission-gates",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B7-rs1-eexist-injected-branch",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B8-gate-fail",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "B9-obs-rate-limit",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "C1-dup-release-cross-acquire",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "C2-forged-tokens",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "C3-cross-lockpath-token",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "C4-legacy-migration",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "C5-release-reacquire-interleave",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "C6-rl3-fail-residue-selfheal",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "C7-second-release-noop",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D1-kill-after-publish",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D2-kill-after-staged",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D3-kill-after-mkdir",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D4-kill-after-r1",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D5-link-persistent-fail",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D6-rename-persistent-fail",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D7-r3-rmdir-fail",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "D8-rs3-fail-ghost-reaping",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "G1-gate-session-clean-once-eperm",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "G2-gate-session-clean-ebusy-once",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "G3-gate-session-persistent-eperm-gc",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "G4-gate-readfail-identity-clean",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "G5-gate-readfail-unlink-fail-residue",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "G6-gate-readfail-identity-mismatch-notours",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "G7-gate-holder-gone-renamed",
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "T14-fs-matrix",
+      "pass": true,
+      "failures": []
+    }
+  ],
+  "race": {
+    "mkdir": {
+      "a": {
+        "ev": "raceSummary",
+        "role": "a",
+        "group": "mkdir",
+        "rounds": 50,
+        "ok": 25,
+        "eexist": 25,
+        "enoent": 0,
+        "other": 0
+      },
+      "b": {
+        "ev": "raceSummary",
+        "role": "b",
+        "group": "mkdir",
+        "rounds": 50,
+        "ok": 25,
+        "eexist": 25,
+        "enoent": 0,
+        "other": 0
+      },
+      "singleWinner": true
+    },
+    "link": {
+      "a": {
+        "ev": "raceSummary",
+        "role": "a",
+        "group": "link",
+        "rounds": 50,
+        "ok": 25,
+        "eexist": 25,
+        "enoent": 0,
+        "other": 0
+      },
+      "b": {
+        "ev": "raceSummary",
+        "role": "b",
+        "group": "link",
+        "rounds": 50,
+        "ok": 25,
+        "eexist": 25,
+        "enoent": 0,
+        "other": 0
+      },
+      "singleWinner": true
+    },
+    "rename": {
+      "a": {
+        "ev": "raceSummary",
+        "role": "a",
+        "group": "rename",
+        "rounds": 50,
+        "ok": 25,
+        "eexist": 0,
+        "enoent": 25,
+        "other": 0
+      },
+      "b": {
+        "ev": "raceSummary",
+        "role": "b",
+        "group": "rename",
+        "rounds": 50,
+        "ok": 25,
+        "eexist": 0,
+        "enoent": 25,
+        "other": 0
+      },
+      "singleWinner": true
+    }
+  },
+  "matrix": {
+    "ev": "matrix",
+    "runtime": {
+      "node": "v26.3.0",
+      "electron": null,
+      "platform": "win32",
+      "execPath": "C:\\Users\\Administrator\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe"
+    },
+    "checks": {
+      "mkdirEexist": "ok",
+      "rmdirNonEmpty": "ok",
+      "rmdirEmpty": "ok",
+      "unlinkDirRefused": "ok",
+      "linkCreate": "ok",
+      "linkSameInode": "ok",
+      "linkOntoExisting": "ok",
+      "renameToAbsent": "ok",
+      "renameOntoExisting": "ok:replaced",
+      "writeIntoReplacedSession": "ok"
+    },
+    "ok": true
+  }
+}

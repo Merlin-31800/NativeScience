@@ -1,0 +1,3 @@
+# Reuse the already verified official runtime; upgrade only the pinned ACME client.
+FROM certbot/certbot:v5.1.0@sha256:bb72eb98a32ecc5dcef8eeeb8fb6a2a8c50d4d93e2a2c3542f8cb679840c990c
+RUN python -m pip install --no-cache-dir --timeout 30 --retries 1 certbot==5.4.0 acme==5.4.0

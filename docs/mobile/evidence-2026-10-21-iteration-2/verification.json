@@ -1,0 +1,32 @@
+{
+  "date": "2026-10-21",
+  "iteration": 2,
+  "head": "97f41d3059821c7626320ea9ac3cf70cb5966e7e",
+  "dirtyWorkspace": true,
+  "remoteTests": 33,
+  "browserChecks": 19,
+  "webExport": true,
+  "nativeJsExport": [
+    "ios",
+    "android"
+  ],
+  "publicDeployment": false,
+  "nativeDeviceAcceptance": false,
+  "historySample": {
+    "sourceMessages": 200,
+    "initialMounted": 40,
+    "expandedMounted": 80,
+    "appendedMounted": 82,
+    "compactMounted": 40,
+    "readingShiftPixels": 0
+  },
+  "sourceSHA256": {
+    "apps/mobile/src/App.tsx": "3060ffe463ce2234e37cecce21418f342815fb818eae764345ad2b0dff68b238",
+    "apps/mobile/src/Conversation.tsx": "0167fcf6f4cd035c49d948d921e7bdcd82d6c32b17a39225c057a40fb8f021c9",
+    "apps/mobile/src/historyWindow.ts": "f7c81ba8c61dcc82bb67bcc35fa7cf0fa665514cc57ee2de4827e071b0b0b589",
+    "apps/mobile/src/SessionList.tsx": "b6dbb02565159f1ad0b2c006d4eedbd2b6529a6d493fd68182d4a7af680d8bc7",
+    "apps/mobile/src/sessionPresentation.ts": "7cbbf05ea0b70be24b87e2da692f6fe87d13d868a565c189eec4d75347345c7f",
+    "apps/mobile/src/ModelSelector.tsx": "8ab5b1a745d8ab3605c0b4e05efe406c617af6ae4f4935f00b11af3487c68eee",
+    "apps/mobile/src/Preview.tsx": "0d040a682721955669253f9349d1fec896d12eb1915fe0495b1dba24e2ce7523"
+  }
+}

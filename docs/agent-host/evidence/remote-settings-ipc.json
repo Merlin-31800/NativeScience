@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "actualPreload": true,
+  "contextIsolation": true,
+  "mainStatusBeforeInitialization": true,
+  "mainStatusAfterInitialization": true,
+  "loginValidationReachesMain": true,
+  "workspaceMutationReachesMain": true
+}

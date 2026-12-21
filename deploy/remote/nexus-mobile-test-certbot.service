@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew NEXUS remote test TLS certificate
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=PATH=/www/server/nginx/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/nexus-mobile-test/deploy/remote/certbot.sh renew
+TimeoutStartSec=600
+Nice=10

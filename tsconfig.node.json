@@ -1,0 +1,57 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
+    "skipLibCheck": true,
+    "module": "ESNext",
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "moduleResolution": "bundler",
+    "allowSyntheticDefaultImports": true,
+    "strict": true,
+    "jsx": "react-jsx",
+    "types": ["node", "vitest/globals"],
+    "paths": {
+      "@shared/*": ["./src/shared/*"],
+      "@main/*": ["./src/main/*"],
+      "@preload/*": ["./src/preload/*"],
+      "@agent/*": ["./src/main/agent/*"],
+      "@genoffice/docx-engine": ["./src/packages/docx-engine/index.ts"],
+      "@genoffice/docx-engine/*": ["./src/packages/docx-engine/*"],
+      "@genoffice/font-metrics": ["./src/packages/font-metrics/index.ts"],
+      "@genoffice/font-metrics/*": ["./src/packages/font-metrics/*"],
+      "@genoffice/i18n": ["./src/packages/i18n/index.ts"],
+      "@genoffice/i18n/*": ["./src/packages/i18n/*"],
+      "@genoffice/ui": ["./src/packages/ui/index.ts"],
+      "@genoffice/ui/*": ["./src/packages/ui/*"],
+      "@genoffice/electron-utils": ["./src/packages/electron-utils/index.ts"],
+      "@genoffice/electron-utils/*": ["./src/packages/electron-utils/*"],
+      "@genoffice/agent-core": ["./src/packages/agent-core/index.ts"],
+      "@genoffice/agent-core/*": ["./src/packages/agent-core/*"],
+      "@genoffice/ai-provider": ["./src/packages/ai-provider/index.ts"],
+      "@genoffice/ai-provider/*": ["./src/packages/ai-provider/*"]
+    }
+  },
+  "include": [
+    "electron.vite.config.ts",
+    "vitest.config.ts",
+    "src/main/**/*",
+    "src/preload/**/*",
+    "src/shared/**/*",
+    "src/agent/**/*",
+    "src/packages/**/*",
+    "test/**/*",
+    "src/renderer/src/components/word/ai/**/*.ts",
+    "src/renderer/src/utils/format.ts",
+    "src/renderer/src/components/word/env.d.ts",
+    "src/renderer/src/components/word/editor/**/*.ts",
+    "src/renderer/src/components/word/i18n/**/*",
+    "src/renderer/src/components/word/*.ts",
+    "src/renderer/src/components/shared/**/*"
+  ],
+  "exclude": [
+    "src/renderer/src/components/word/editor/image-drop.ts",
+    "src/renderer/src/components/word/file-actions.ts",
+    "src/renderer/src/components/word/mcp-bridge.ts"
+  ]
+}

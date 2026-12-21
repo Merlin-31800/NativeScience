@@ -1,0 +1,8 @@
+{$CONTROL_DOMAIN} {
+  encode gzip
+  request_body {
+    max_size 1MB
+  }
+  # Do not enable access logs: relay ticket query strings are credentials.
+  reverse_proxy control:8080
+}

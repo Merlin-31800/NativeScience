@@ -1,0 +1,7 @@
+Design font sources
+PingFang SC Windows-converted archive: https://github.com/ZWolken/PingFang
+Noto Sans SC and OFL: https://github.com/google/fonts/tree/main/ofl/notosanssc
+MiSans official package: https://hyperos.mi.com/font/zh/download/
+The original MiSans variable font is stored unchanged. MiSansChinese350.woff2 is a design-only static instance at wght=350 generated from MiSansVF.ttf. It is matched to regular Chinese text; English keeps Anthropic Sans.
+
+Anthropic Sans and Serif: font files served by https://yila.ai/fonts/anthropic/ (design preview only).

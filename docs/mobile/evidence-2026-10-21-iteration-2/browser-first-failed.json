@@ -1,0 +1,19 @@
+{
+  "passed": false,
+  "environment": "Local Chromium: production preview and App; intercepted account HTTP and locally encrypted RPC peer, not public service/real Host",
+  "checks": {
+    "viewport-320x568": true,
+    "viewport-390x430": true,
+    "viewport-844x390": true,
+    "viewport-390x844": true,
+    "scrollDetachAndReturn": true,
+    "modelSearchAndEmptyState": true,
+    "modelSheet": true,
+    "previewClearlySimulated": true,
+    "approvalAction": true,
+    "boundedLongOutput": true,
+    "streamingStop": true
+  },
+  "consoleErrors": [],
+  "error": "page.waitForFunction: Timeout 30000ms exceeded.\n    at D:\\Agent\\scripts\\test-mobile-ui.mjs:206:14"
+}

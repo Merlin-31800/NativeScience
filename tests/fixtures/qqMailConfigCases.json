@@ -1,0 +1,756 @@
+{
+  "version": 1,
+  "description": "F11 QQ Mail config validation fixtures shared by TS (src/shared/qqMailConfig.ts) and Python (sidecar/cats_host.py).",
+  "nativeCases": [
+    {
+      "id": "native-valid-full",
+      "config": {
+        "host": "smtp.qq.com",
+        "port": 465,
+        "secure": true,
+        "user": "sender@qq.com",
+        "authCode": "auth-code-1234",
+        "from": "Sender <sender@qq.com>",
+        "to": "receiver@qq.com",
+        "enabled": true
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "host": "smtp.qq.com",
+          "port": 465,
+          "secure": true,
+          "user": "sender@qq.com",
+          "authCode": "auth-code-1234",
+          "from": "Sender <sender@qq.com>",
+          "to": "receiver@qq.com",
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": "native-valid-without-from",
+      "config": {
+        "host": "smtp.qq.com",
+        "port": 465,
+        "secure": true,
+        "user": "sender@qq.com",
+        "authCode": "auth-code-1234",
+        "to": "receiver@qq.com",
+        "enabled": true
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "host": "smtp.qq.com",
+          "port": 465,
+          "secure": true,
+          "user": "sender@qq.com",
+          "authCode": "auth-code-1234",
+          "to": "receiver@qq.com",
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": "native-disabled-complete",
+      "config": {
+        "host": "smtp.qq.com",
+        "port": 465,
+        "secure": true,
+        "user": "sender@qq.com",
+        "authCode": "auth-code-1234",
+        "to": "receiver@qq.com",
+        "enabled": false
+      },
+      "expected": {
+        "status": "disabled",
+        "ok": false,
+        "disabledReason": "disabled",
+        "errors": [],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-disabled-missing-fields",
+      "config": {
+        "host": "",
+        "port": 465,
+        "secure": true,
+        "user": "",
+        "authCode": "",
+        "to": "",
+        "enabled": false
+      },
+      "expected": {
+        "status": "disabled",
+        "ok": false,
+        "disabledReason": "disabled",
+        "errors": [],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-null-config",
+      "config": null,
+      "expected": {
+        "status": "disabled",
+        "ok": false,
+        "disabledReason": "missing",
+        "errors": [],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-missing-host",
+      "config": {
+        "host": "",
+        "port": 465,
+        "secure": true,
+        "user": "sender@qq.com",
+        "authCode": "auth-code-1234",
+        "to": "receiver@qq.com",
+        "enabled": true
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "host", "code": "missing_host", "message": "host is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-missing-user",
+      "config": {
+        "host": "smtp.qq.com",
+        "port": 465,
+        "secure": true,
+        "user": "",
+        "authCode": "auth-code-1234",
+        "to": "receiver@qq.com",
+        "enabled": true
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "user", "code": "missing_user", "message": "user is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-missing-auth-code",
+      "config": {
+        "host": "smtp.qq.com",
+        "port": 465,
+        "secure": true,
+        "user": "sender@qq.com",
+        "authCode": "",
+        "to": "receiver@qq.com",
+        "enabled": true
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "authCode", "code": "missing_auth_code", "message": "auth_code is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-missing-recipient",
+      "config": {
+        "host": "smtp.qq.com",
+        "port": 465,
+        "secure": true,
+        "user": "sender@qq.com",
+        "authCode": "auth-code-1234",
+        "to": "",
+        "enabled": true
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "to", "code": "missing_recipient", "message": "to is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-all-required-empty",
+      "config": {
+        "host": "",
+        "port": 465,
+        "secure": true,
+        "user": "",
+        "authCode": "",
+        "to": "",
+        "enabled": true
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "host", "code": "missing_host", "message": "host is required" },
+          { "field": "user", "code": "missing_user", "message": "user is required" },
+          { "field": "authCode", "code": "missing_auth_code", "message": "auth_code is required" },
+          { "field": "to", "code": "missing_recipient", "message": "to is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-two-missing-host-and-to",
+      "config": {
+        "host": "",
+        "port": 465,
+        "secure": true,
+        "user": "sender@qq.com",
+        "authCode": "auth-code-1234",
+        "to": "",
+        "enabled": true
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "host", "code": "missing_host", "message": "host is required" },
+          { "field": "to", "code": "missing_recipient", "message": "to is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "native-truthy-whitespace-fields-still-accepted",
+      "config": {
+        "host": "   ",
+        "port": 465,
+        "secure": true,
+        "user": " ",
+        "authCode": "  ",
+        "to": " \t ",
+        "enabled": true
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "host": "   ",
+          "port": 465,
+          "secure": true,
+          "user": " ",
+          "authCode": "  ",
+          "to": " \t ",
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": "native-loose-format-fields-still-accepted",
+      "config": {
+        "host": "not a host",
+        "port": 0,
+        "secure": false,
+        "user": "not-an-email",
+        "authCode": "x",
+        "to": "also-not-an-email",
+        "enabled": true
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "host": "not a host",
+          "port": 0,
+          "secure": false,
+          "user": "not-an-email",
+          "authCode": "x",
+          "to": "also-not-an-email",
+          "enabled": true
+        }
+      }
+    }
+  ],
+  "catsCases": [
+    {
+      "id": "cats-valid-defaults",
+      "config": { "email": "user@qq.com", "auth_code": "authcode1234" },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp.qq.com",
+          "smtp_port": 465,
+          "imap_host": "imap.qq.com",
+          "imap_port": 993
+        }
+      }
+    },
+    {
+      "id": "cats-valid-trim-and-string-ports",
+      "config": {
+        "email": "  user@qq.com  ",
+        "auth_code": "  authcode1234  ",
+        "smtp_host": "  smtp.exmail.qq.com  ",
+        "smtp_port": " 465 ",
+        "imap_host": "  imap.exmail.qq.com  ",
+        "imap_port": "993 "
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp.exmail.qq.com",
+          "smtp_port": 465,
+          "imap_host": "imap.exmail.qq.com",
+          "imap_port": 993
+        }
+      }
+    },
+    {
+      "id": "cats-valid-uppercase-host-preserved",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_host": "SMTP.QQ.COM",
+        "imap_host": "IMAP.QQ.COM"
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "SMTP.QQ.COM",
+          "smtp_port": 465,
+          "imap_host": "IMAP.QQ.COM",
+          "imap_port": 993
+        }
+      }
+    },
+    {
+      "id": "cats-valid-host-symbols",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_host": "smtp-1_qq.com",
+        "imap_host": "imap-1_qq.com"
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp-1_qq.com",
+          "smtp_port": 465,
+          "imap_host": "imap-1_qq.com",
+          "imap_port": 993
+        }
+      }
+    },
+    {
+      "id": "cats-missing-email",
+      "config": { "auth_code": "authcode1234" },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "email", "code": "invalid_email", "message": "email must be a valid mailbox address" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-invalid-email-and-secret-not-leaked",
+      "config": { "email": "not-an-email", "auth_code": "super-secret-4321" },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "email", "code": "invalid_email", "message": "email must be a valid mailbox address" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-email-without-dot",
+      "config": { "email": "user@qq", "auth_code": "authcode1234" },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "email", "code": "invalid_email", "message": "email must be a valid mailbox address" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-email-internal-space",
+      "config": { "email": "user @qq.com", "auth_code": "authcode1234" },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "email", "code": "invalid_email", "message": "email must be a valid mailbox address" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-missing-auth-code",
+      "config": { "email": "user@qq.com" },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "auth_code", "code": "missing_auth_code", "message": "auth_code is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-blank-auth-code",
+      "config": { "email": "user@qq.com", "auth_code": "   " },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "auth_code", "code": "missing_auth_code", "message": "auth_code is required" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-email-and-auth-both-missing-first-error-email",
+      "config": {},
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "email", "code": "invalid_email", "message": "email must be a valid mailbox address" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-invalid-smtp-host",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_host": "smtp qq.com"
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_host", "code": "invalid_smtp_host", "message": "smtp_host must be a hostname" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-blank-and-empty-hosts-fall-back-defaults",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_host": "   ",
+        "imap_host": ""
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp.qq.com",
+          "smtp_port": 465,
+          "imap_host": "imap.qq.com",
+          "imap_port": 993
+        }
+      }
+    },
+    {
+      "id": "cats-non-string-imap-host-falls-back-default",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "imap_host": 123
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp.qq.com",
+          "smtp_port": 465,
+          "imap_host": "imap.qq.com",
+          "imap_port": 993
+        }
+      }
+    },
+    {
+      "id": "cats-invalid-imap-host",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "imap_host": "imap:qq.com"
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "imap_host", "code": "invalid_imap_host", "message": "imap_host must be a hostname" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-smtp-port-zero",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": 0
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_port", "code": "invalid_smtp_port", "message": "smtp_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-smtp-port-65536",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": 65536
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_port", "code": "invalid_smtp_port", "message": "smtp_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-smtp-port-non-numeric-and-no-secret-leak",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "super-secret-4321",
+        "smtp_port": "abc"
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_port", "code": "invalid_smtp_port", "message": "smtp_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-smtp-port-negative",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": -1
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_port", "code": "invalid_smtp_port", "message": "smtp_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-smtp-port-fraction",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": 465.5
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_port", "code": "invalid_smtp_port", "message": "smtp_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-smtp-port-boolean",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": true
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_port", "code": "invalid_smtp_port", "message": "smtp_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-imap-port-zero",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "imap_port": 0
+      },
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "imap_port", "code": "invalid_imap_port", "message": "imap_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-config-array-not-object",
+      "config": [],
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "config", "code": "config_not_object", "message": "config must be an object" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-config-null-not-object",
+      "config": null,
+      "expected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "config", "code": "config_not_object", "message": "config must be an object" }
+        ],
+        "normalized": null
+      }
+    },
+    {
+      "id": "cats-explicit-ports-valid",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": 587,
+        "imap_port": 143
+      },
+      "expected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp.qq.com",
+          "smtp_port": 587,
+          "imap_host": "imap.qq.com",
+          "imap_port": 143
+        }
+      }
+    }
+  ],
+  "redactionCases": [
+    { "secret": "", "expectedMasked": "" },
+    { "secret": "abc", "expectedMasked": "***" },
+    { "secret": "12345678", "expectedMasked": "***" },
+    { "secret": "123456789", "expectedMasked": "***6789" },
+    { "secret": "auth-code-9876", "expectedMasked": "***9876" }
+  ],
+  "knownDivergences": [
+    {
+      "id": "diff-json-integral-float-port",
+      "description": "JSON 465.0 is IEEE-754 number 465 in JS (Number.isInteger true) but float in Python (isinstance(raw, int) false).",
+      "kind": "cats",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": 465.0
+      },
+      "tsExpected": {
+        "status": "valid",
+        "ok": true,
+        "errors": [],
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp.qq.com",
+          "smtp_port": 465,
+          "imap_host": "imap.qq.com",
+          "imap_port": 993
+        }
+      },
+      "pythonExpected": {
+        "status": "invalid",
+        "normalized": null,
+        "error": "smtp_port must be an integer between 1 and 65535"
+      }
+    },
+    {
+      "id": "diff-unicode-digit-port-string",
+      "description": "Python str.isdigit()/int() accepts full-width decimal digits; TS validator intentionally accepts ASCII digits only.",
+      "kind": "cats",
+      "config": {
+        "email": "user@qq.com",
+        "auth_code": "authcode1234",
+        "smtp_port": "４６５"
+      },
+      "tsExpected": {
+        "status": "invalid",
+        "ok": false,
+        "errors": [
+          { "field": "smtp_port", "code": "invalid_smtp_port", "message": "smtp_port must be an integer between 1 and 65535" }
+        ],
+        "normalized": null
+      },
+      "pythonExpected": {
+        "status": "valid",
+        "normalized": {
+          "email": "user@qq.com",
+          "auth_code": "authcode1234",
+          "smtp_host": "smtp.qq.com",
+          "smtp_port": 465,
+          "imap_host": "imap.qq.com",
+          "imap_port": 993
+        },
+        "error": null
+      }
+    }
+  ]
+}

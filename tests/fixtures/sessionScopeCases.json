@@ -1,0 +1,466 @@
+{
+  "description": "F07 shared session-scope parity vectors between TS normalizeSessionScope and Python _normalize_session_scope. Every case asserts the single identical expectedScope output required from both languages; J2Z closed the 7 former trim/strip divergences.",
+  "knownDivergences": [],
+  "cases": [
+    {
+      "id": "private-basic",
+      "raw": "private",
+      "expectedScope": "private",
+      "note": "exact private literal"
+    },
+    {
+      "id": "mail-basic",
+      "raw": "mail",
+      "expectedScope": "mail",
+      "note": "exact mail literal"
+    },
+    {
+      "id": "connector-basic",
+      "raw": "connector",
+      "expectedScope": "connector",
+      "note": "exact connector literal"
+    },
+    {
+      "id": "connector-padded-ascii",
+      "raw": "  connector  ",
+      "expectedScope": "connector",
+      "note": "ASCII space padding trimmed"
+    },
+    {
+      "id": "connector-with-id",
+      "raw": "connector:x",
+      "expectedScope": "private",
+      "note": "connector:<id> is not a legal scope"
+    },
+    {
+      "id": "connector-trailing-colon",
+      "raw": "connector:",
+      "expectedScope": "private",
+      "note": "empty id after colon"
+    },
+    {
+      "id": "mail-with-extra",
+      "raw": "mail:extra",
+      "expectedScope": "private",
+      "note": "mail cannot carry a suffix"
+    },
+    {
+      "id": "private-with-extra",
+      "raw": "private:extra",
+      "expectedScope": "private",
+      "note": "private cannot carry a suffix"
+    },
+    {
+      "id": "connector-uppercase",
+      "raw": "CONNECTOR",
+      "expectedScope": "private",
+      "note": "scope kinds are case-sensitive"
+    },
+    {
+      "id": "unknown-kind",
+      "raw": "unknown:x",
+      "expectedScope": "private",
+      "note": "unknown kind fails closed"
+    },
+    {
+      "id": "group-missing-id",
+      "raw": "group:",
+      "expectedScope": "private",
+      "note": "empty group id"
+    },
+    {
+      "id": "auto-missing-id",
+      "raw": "auto:",
+      "expectedScope": "private",
+      "note": "empty auto id"
+    },
+    {
+      "id": "group-no-colon",
+      "raw": "group",
+      "expectedScope": "private",
+      "note": "missing colon separator"
+    },
+    {
+      "id": "empty-kind",
+      "raw": ":g1",
+      "expectedScope": "private",
+      "note": "empty kind before colon"
+    },
+    {
+      "id": "empty-string",
+      "raw": "",
+      "expectedScope": "private",
+      "note": "empty input"
+    },
+    {
+      "id": "whitespace-only-ascii",
+      "raw": " \t\n ",
+      "expectedScope": "private",
+      "note": "ASCII whitespace only"
+    },
+    {
+      "id": "whitespace-only-nbsp",
+      "raw": "\u00a0",
+      "expectedScope": "private",
+      "note": "NBSP-only trims to empty on both sides"
+    },
+    {
+      "id": "whitespace-only-ideographic",
+      "raw": "\u3000",
+      "expectedScope": "private",
+      "note": "full-width space only trims to empty"
+    },
+    {
+      "id": "null-input",
+      "raw": null,
+      "expectedScope": "private",
+      "note": "non-string null"
+    },
+    {
+      "id": "number-input",
+      "raw": 42,
+      "expectedScope": "private",
+      "note": "non-string number"
+    },
+    {
+      "id": "boolean-input",
+      "raw": true,
+      "expectedScope": "private",
+      "note": "non-string boolean"
+    },
+    {
+      "id": "array-input",
+      "raw": [
+        "group:g1"
+      ],
+      "expectedScope": "private",
+      "note": "non-string array"
+    },
+    {
+      "id": "object-input",
+      "raw": {
+        "raw": "group:g1"
+      },
+      "expectedScope": "private",
+      "note": "non-string object"
+    },
+    {
+      "id": "group-safe-basic",
+      "raw": "group:g1",
+      "expectedScope": "group:g1",
+      "note": "safe ASCII id preserved"
+    },
+    {
+      "id": "group-safe-nested",
+      "raw": "group:g1.nested",
+      "expectedScope": "group:g1.nested",
+      "note": "dot allowed in safe id"
+    },
+    {
+      "id": "auto-safe-basic",
+      "raw": "auto:a1",
+      "expectedScope": "auto:a1",
+      "note": "safe ASCII auto id preserved"
+    },
+    {
+      "id": "auto-safe-chars",
+      "raw": "auto:automation_123.part-1",
+      "expectedScope": "auto:automation_123.part-1",
+      "note": "letters digits underscore dot dash"
+    },
+    {
+      "id": "group-case-preserved",
+      "raw": "group:AbC.d-1_2",
+      "expectedScope": "group:AbC.d-1_2",
+      "note": "case is preserved"
+    },
+    {
+      "id": "group-leading-digit",
+      "raw": "group:0_cat",
+      "expectedScope": "group:0_cat",
+      "note": "first char digit allowed"
+    },
+    {
+      "id": "group-padded-ascii",
+      "raw": "  group:g1  ",
+      "expectedScope": "group:g1",
+      "note": "ASCII space padding trimmed"
+    },
+    {
+      "id": "group-padded-tab-newline",
+      "raw": "\tgroup:g1\n",
+      "expectedScope": "group:g1",
+      "note": "tab/LF trimmed"
+    },
+    {
+      "id": "auto-padded-crlf",
+      "raw": "\r\nauto:a1\r\n",
+      "expectedScope": "auto:a1",
+      "note": "CRLF trimmed"
+    },
+    {
+      "id": "group-padded-nbsp",
+      "raw": " \u00a0group:g2\u00a0 ",
+      "expectedScope": "group:g2",
+      "note": "NBSP trimmed by both trim() and strip()"
+    },
+    {
+      "id": "auto-padded-ideographic",
+      "raw": "\u3000auto:a2\u3000",
+      "expectedScope": "auto:a2",
+      "note": "full-width space trimmed by both"
+    },
+    {
+      "id": "group-space-id",
+      "raw": "group:g 1",
+      "expectedScope": "group:h_136c8832aa05975f",
+      "note": "space in id -> hash"
+    },
+    {
+      "id": "group-chinese-space-id",
+      "raw": "group:\u7814\u53d1 1\u53f7",
+      "expectedScope": "group:h_4990afc1f9a81394",
+      "note": "non-ASCII + space -> hash"
+    },
+    {
+      "id": "group-padded-chinese-space",
+      "raw": "  group:\u7814\u53d1 1\u53f7  ",
+      "expectedScope": "group:h_4990afc1f9a81394",
+      "note": "outer padding ignored before hash"
+    },
+    {
+      "id": "auto-mixed-space",
+      "raw": "auto:auto \u4e2d\u6587",
+      "expectedScope": "auto:h_7c1d729274617d9b",
+      "note": "auto id with non-ASCII + space -> hash"
+    },
+    {
+      "id": "group-colon-in-id",
+      "raw": "group:g1:extra",
+      "expectedScope": "group:h_48f89c13cfc8be70",
+      "note": "colon not allowed by safe regex, but hashable"
+    },
+    {
+      "id": "group-leading-colon-id",
+      "raw": "group::g1",
+      "expectedScope": "group:h_c75fbd750fea9abd",
+      "note": "second colon starts hashable id"
+    },
+    {
+      "id": "group-leading-dot-id",
+      "raw": "group:.g1",
+      "expectedScope": "group:h_910849d87d026ca3",
+      "note": "leading dot fails safe regex but is hashable"
+    },
+    {
+      "id": "group-percent-id",
+      "raw": "group:g%20x",
+      "expectedScope": "group:h_b75cdd76a8b8ef7a",
+      "note": "percent is hashable (not traversal/control)"
+    },
+    {
+      "id": "group-nonascii-cn",
+      "raw": "group:\u7814\u53d11\u53f7",
+      "expectedScope": "group:h_9dc5c2c281c851c4",
+      "note": "non-ASCII legal id hashed"
+    },
+    {
+      "id": "group-emoji",
+      "raw": "group:\ud83d\ude3acat",
+      "expectedScope": "group:h_b4a2eb98993052ed",
+      "note": "astral emoji hashed as UTF-8"
+    },
+    {
+      "id": "auto-emoji",
+      "raw": "auto:\ud83d\ude80",
+      "expectedScope": "auto:h_ebbc0b2870eb323f",
+      "note": "emoji-only auto id hashed"
+    },
+    {
+      "id": "group-inner-nbsp",
+      "raw": "group:a\u00a0b",
+      "expectedScope": "group:h_9507017c6d887511",
+      "note": "inner NBSP is hashable, UTF-8 digest"
+    },
+    {
+      "id": "group-inner-ideographic",
+      "raw": "group:a\u3000b",
+      "expectedScope": "group:h_a59e41483057a662",
+      "note": "inner full-width space is hashable"
+    },
+    {
+      "id": "group-mixed-unicode",
+      "raw": "group:\u732b-\u03b1_1.\u03b2",
+      "expectedScope": "group:h_ca1d7d7559853133",
+      "note": "mixed scripts + legal punctuation hashed"
+    },
+    {
+      "id": "group-id-len-120",
+      "raw": "group:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectedScope": "group:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "note": "120-char safe id is max allowed unchanged"
+    },
+    {
+      "id": "group-id-len-121",
+      "raw": "group:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectedScope": "group:h_e9615320128cc7a3",
+      "note": "121-char id exceeds safe regex -> hash"
+    },
+    {
+      "id": "group-id-len-128",
+      "raw": "group:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expectedScope": "group:h_24da1b81d0b16df6",
+      "note": "128-char id -> hash"
+    },
+    {
+      "id": "group-id-len-129",
+      "raw": "group:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expectedScope": "group:h_0ec9eb33e74510bc",
+      "note": "129-char id -> hash"
+    },
+    {
+      "id": "group-id-len-256",
+      "raw": "group:yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "expectedScope": "group:h_80fa903654ca03d1",
+      "note": "256-char id -> hash"
+    },
+    {
+      "id": "group-existing-200",
+      "raw": "group:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expectedScope": "group:h_aa20c23e32018340",
+      "note": "existing frozen hash"
+    },
+    {
+      "id": "auto-existing-200",
+      "raw": "auto:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectedScope": "auto:h_c2a908d98f5df987",
+      "note": "existing frozen hash"
+    },
+    {
+      "id": "raw-too-long-no-kind",
+      "raw": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expectedScope": "private",
+      "note": "over-long value without kind fails closed"
+    },
+    {
+      "id": "group-traversal-dotdot",
+      "raw": "group:../etc/passwd",
+      "expectedScope": "private",
+      "note": "dotdot traversal fails closed"
+    },
+    {
+      "id": "group-traversal-path",
+      "raw": "group:g1/../../x",
+      "expectedScope": "private",
+      "note": "slash + traversal fails closed"
+    },
+    {
+      "id": "group-dotdot-substring",
+      "raw": "group:..x",
+      "expectedScope": "private",
+      "note": "any .. substring rejects hashing"
+    },
+    {
+      "id": "group-backslash-path",
+      "raw": "group:g1\\..\\x",
+      "expectedScope": "private",
+      "note": "backslash traversal fails closed"
+    },
+    {
+      "id": "group-slash-id",
+      "raw": "group:g1/x",
+      "expectedScope": "private",
+      "note": "slash in id fails closed"
+    },
+    {
+      "id": "group-backslash-id",
+      "raw": "group:g1\\x",
+      "expectedScope": "private",
+      "note": "backslash in id fails closed"
+    },
+    {
+      "id": "group-semicolon",
+      "raw": "group:g1;rm -rf",
+      "expectedScope": "private",
+      "note": "semicolon shell meta fails closed"
+    },
+    {
+      "id": "group-nul-inner",
+      "raw": "group:g1\u0000mail",
+      "expectedScope": "private",
+      "note": "NUL fails closed"
+    },
+    {
+      "id": "group-newline-inner",
+      "raw": "group:g1\nmail",
+      "expectedScope": "private",
+      "note": "inner newline control fails closed"
+    },
+    {
+      "id": "group-tab-inner",
+      "raw": "group:g1\tmail",
+      "expectedScope": "private",
+      "note": "inner tab control fails closed"
+    },
+    {
+      "id": "group-c1-nel-inner",
+      "raw": "group:g1\u0085x",
+      "expectedScope": "private",
+      "note": "C1 control U+0085 inside id fails closed"
+    },
+    {
+      "id": "group-del-inner",
+      "raw": "group:g1x",
+      "expectedScope": "private",
+      "note": "DEL U+007F inside id fails closed"
+    },
+    {
+      "id": "auto-traversal-dotdot",
+      "raw": "auto:../x",
+      "expectedScope": "private",
+      "note": "auto traversal fails closed"
+    },
+    {
+      "id": "div-leading-bom",
+      "raw": "\ufeffgroup:g1",
+      "expectedScope": "group:g1",
+      "note": "Former F07 divergence (closed J2Z): leading U+FEFF BOM is trimmed by both JS trim() and Python _JS_TRIM_CHARS."
+    },
+    {
+      "id": "div-trailing-bom",
+      "raw": "group:g1\ufeff",
+      "expectedScope": "group:g1",
+      "note": "Former F07 divergence (closed J2Z): trailing U+FEFF BOM is trimmed by both."
+    },
+    {
+      "id": "div-leading-file-separator",
+      "raw": "\u001cgroup:g1",
+      "expectedScope": "private",
+      "note": "Former F07 divergence (closed J2Z): U+001C is not trimmed by JS or Python; kind becomes invalid -> private."
+    },
+    {
+      "id": "div-trailing-file-separator",
+      "raw": "group:g1\u001c",
+      "expectedScope": "private",
+      "note": "Former F07 divergence (closed J2Z): trailing U+001C is not trimmed; control char in id fails closed."
+    },
+    {
+      "id": "div-trailing-unit-separator",
+      "raw": "group:g1\u001f",
+      "expectedScope": "private",
+      "note": "Former F07 divergence (closed J2Z): trailing U+001F is not trimmed; control char in id fails closed."
+    },
+    {
+      "id": "div-leading-trailing-nel",
+      "raw": "\u0085group:g1\u0085",
+      "expectedScope": "private",
+      "note": "Former F07 divergence (closed J2Z): U+0085 NEL is not trimmed by JS or Python; invalid kind -> private."
+    },
+    {
+      "id": "div-trailing-nel",
+      "raw": "group:g1\u0085",
+      "expectedScope": "private",
+      "note": "Former F07 divergence (closed J2Z): trailing U+0085 NEL is not trimmed; C1 control in id fails closed."
+    }
+  ]
+}

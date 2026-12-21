@@ -1,0 +1,92 @@
+{
+  "origin": "https://117.72.101.76",
+  "publicHttpsReady": true,
+  "publicWssReady": true,
+  "services": {
+    "controlIp": "127.0.0.1:18081",
+    "relay": "shared isolated Paseo relay",
+    "database": "shared isolated test PostgreSQL"
+  },
+  "certificate": {
+    "san": "IP Address:117.72.101.76",
+    "notBefore": "2026-10-20T11:28:27Z",
+    "notAfter": "2026-10-27T03:28:26Z",
+    "sha256Fingerprint": "6B:C4:75:03:FF:E5:71:FE:3D:A1:51:65:B0:47:FA:04:5C:AC:53:BD:1F:2A:88:CA:1D:D4:64:62:C3:45:64:25",
+    "certbot": "5.4.0",
+    "renewalDryRunPassed": true,
+    "timer": "nexus-mobile-ip-certbot.timer active every four hours",
+    "immutableImageId": "sha256:c1fd14e00e071b77761cd531678b049b73f40707e7c3283810b2302553310bd5"
+  },
+  "publicSmoke": {
+    "started": "2026-10-20T12:28:56.138Z",
+    "scope": "full-relay",
+    "environment": "public HTTPS/WSS; SMTP capture accessed via SSH",
+    "base": "https://117.72.101.76",
+    "checks": [
+      "database readiness",
+      "real PostgreSQL registration, SMTP capture, verification and bearer login",
+      "signed registration, discovery, approval required and computer-only decision",
+      "cross-account access rejected",
+      "real Paseo v2 discovery, two data sockets and bidirectional end-to-end encryption",
+      "revocation rejects new tickets and closes an existing relay connection",
+      "test computer disabled after smoke"
+    ],
+    "status": "passed",
+    "finished": "2026-10-20T12:29:19.345Z"
+  },
+  "publicHostSmoke": {
+    "passed": true,
+    "started": "2026-10-20T12:30:27.322Z",
+    "finished": "2026-10-20T12:30:41.820Z",
+    "environment": "Real Electron UtilityProcess Host + public HTTPS/WSS; not phone acceptance",
+    "checks": [
+      "production RemoteService/RemoteClient, signed phone challenge, OS-encrypted identity and real deployed E2EE relay",
+      "desktop-started session discovered, snapshotted, streamed and stopped through deployed relay",
+      "phone-started task visible on desktop; concurrent duplicate send runs once; busy rejection; suspended client leaves task running and reconnects",
+      "desktop and phone approval race settles once and reconnect snapshot removes resolved approval",
+      "shipping Host restart recovers interrupted task, changes epoch and preserves remote send idempotency",
+      "local permission revocation closes live client and denies a new relay ticket"
+    ]
+  },
+  "browser": {
+    "loginPassed": true,
+    "computerListPassed": true,
+    "testedViewport": {
+      "width": 390,
+      "height": 844
+    },
+    "engine": "Chrome; actual iPhone Safari still pending",
+    "deviceSecrets": "page memory only; not written to web storage",
+    "staticRoot": "/var/www/nexus-mobile-ip-web",
+    "finalLoginPageVerified": true,
+    "screenshot": "ip-browser-login-final.jpg"
+  },
+  "testAccount": {
+    "created": true,
+    "verification": "real private Mailpit capture",
+    "credentialsInRepository": false,
+    "desktopGuidePrepared": true
+  },
+  "oldApplicationHealth": {
+    "status": "ok",
+    "version": "1.4.2",
+    "timestamp": "2026-10-20T12:35:22.934Z"
+  },
+  "limits": [
+    "Actual iPhone acceptance pending",
+    "Native iOS signing/TestFlight pending",
+    "SMTP is test capture only",
+    "Original domain access filing and connectivity still pending"
+  ],
+  "markdownDependencyCheck": {
+    "markdownIt": "14.3.1",
+    "linkifyIt": "5.0.2",
+    "checksPassed": true,
+    "adversarialParsingMs": 139,
+    "auditRemaining": {
+      "moderate": 11,
+      "high": 21
+    },
+    "productionSecurityGatePassed": false
+  }
+}

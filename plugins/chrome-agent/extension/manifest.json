@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "NEXUS Chrome Agent",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxwHA4nNCzXPmzIjlQYVDMlpYJsNF2QfPSgm0n1iHMBgfCNXHG+3MyqnwVDP/xkLLEDm4LFUKJ6gQ3OFiJJEgdxNPVAmsgKpy9p33rd/BG7hhTYTaLKPMQKmKMxU+F/2YhrCe8qwkwSQQYe2vva7p9SFbL7IKQuFEvavKG/0bk4isWf5ytwqsFHTQuWBPXcQFDxnJMlib4JaEBO8h5HWHNSTEC9XLZa8e96FRqTTF0wFLMnOYOs7Jk8DZnHjjOyoheHc55KbYErOuGq5MJ/ejj6xErRGhyPpQ26NurUWLSOry/iPTaEY0K7BCW1CAeZCSP4ZalMwDSwNNYbyRCAXiEQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting", "debugger"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "pair.html" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src ws://127.0.0.1:17361"
+  }
+}

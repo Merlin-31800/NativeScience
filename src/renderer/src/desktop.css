@@ -1,0 +1,423 @@
+@font-face {
+  font-family: "Inter Variable";
+  src: url("./assets/fonts/inter-latin-wght-normal-Dx4kXJAl.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Google Sans Flex Variable";
+  src: url("./assets/fonts/google-sans-flex-latin-wght-normal-CRMKv9uI.woff2") format("woff2");
+  font-weight: 1 1000;
+  font-display: swap;
+}
+/* Desktop shell. The title bar and side navigation share one backdrop. */
+.ns-shell {
+  --ns-ink: #1a1c1f;
+  --ns-nav-ink: #171c20;
+  --ns-secondary: #464749;
+  --ns-muted: #848589;
+  --ns-paper: white;
+  --ns-subtle: #f4f4f4;
+  --ns-rule: rgb(30 32 36 / 7%);
+  --ns-hover: rgb(30 32 36 / 4.5%);
+  --ns-accent: #b9420e;
+  --ns-glass: linear-gradient(102deg, transparent, #f2e8ff2b 17%, transparent 47%, #f9f9fc),
+    linear-gradient(#fcf8fa, #fcf7fa 16%, #fbf9f6 36%, #f9fbf2 56%, #f8faf3 69%, #f8f8f8);
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--ns-glass);
+  color: var(--ns-ink);
+  font-size: 14px;
+}
+.dark .ns-shell {
+  --ns-ink: #eeeef0;
+  --ns-nav-ink: #eeeef0;
+  --ns-secondary: #d1d1d4;
+  --ns-muted: #a3a4aa;
+  --ns-paper: #202123;
+  --ns-subtle: #303134;
+  --ns-rule: rgb(255 255 255 / 9%);
+  --ns-hover: rgb(255 255 255 / 6%);
+  --ns-accent: #ff9866;
+  --ns-glass: linear-gradient(158deg,#252328,#171a1e 50%,#1c1e1a);
+  color-scheme: dark;
+}
+.ns-titlebar, .ns-menus, .ns-brand-row, .ns-profile, .ns-browser-head, .ns-web-tools, .ns-tabs, .ns-pill {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  user-select: none;
+}
+.ns-titlebar {
+  height: 36px;
+  padding: 0 142px 2px 4px;
+  color: var(--ns-muted);
+  position: relative;
+  z-index: 45;
+}
+.ns-titlebar button { -webkit-app-region: no-drag }
+.ns-icon, .ns-profile button, .ns-titlebar button, .ns-new, .ns-folder, .ns-nav > button, .ns-web-tools button, .ns-browser-tab button, .ns-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  height: 30px;
+}
+.ns-icon, .ns-web-tools button { width: 30px; justify-content: center; flex: none }
+.ns-icon svg, .ns-web-tools svg, .ns-sidebar svg, .ns-tab-tools svg { stroke-width: 1.55; flex: none }
+.ns-icon svg, .ns-web-tools svg { width: 16px; height: 16px }
+.ns-icon:hover, .ns-titlebar button:hover, .ns-titlebar [aria-expanded=true]:not(.ns-icon), .ns-profile button:hover, .ns-new:hover, .ns-folder:hover,
+.ns-brand:hover, .ns-web-tools button:hover, .ns-browser-tab:not([data-active=true]):hover { background: var(--ns-hover); color: var(--ns-ink) }
+/* Older feature panels use numeric font utilities. Keep native document content intact. */
+.ns-shell :is([class~="font-[430]"], [class~="font-[450]"]) { font-weight: 400 }
+.ns-shell :is(h1,h2,h3,h4,h5,h6):not([contenteditable] *) { font-weight: 600 }
+.ns-shell button:focus-visible { outline: 2px solid #658ebf; outline-offset: -2px }
+.ns-titlebar button:disabled, .ns-web-tools button:disabled { opacity: .35; pointer-events: none }
+.ns-menus { margin-left: 7px; font-size: 13px }
+.ns-menus > div > button { padding: 0 13px; height: 26px }
+.ns-menu {
+  position: absolute;
+  top: 30px;
+  left: 0;
+  background: var(--ns-paper);
+  border: 1px solid var(--ns-rule);
+  border-radius: 13px;
+  padding: 5px;
+  min-width: 180px;
+  color: var(--ns-ink);
+  box-shadow: 0 6px 30px #0001, 0 2px 5px #0001;
+}
+.ns-menu button { width: 100%; padding: 0 10px; white-space: nowrap }
+.ns-sidebar :is(button,input) { font-family:inherit }
+.ns-settings > div:first-child, .ns-sidebar {
+  font-family: var(--font-sans);
+  font-size:14px;
+  font-weight:400;
+  line-height:20px;
+}
+.ns-sidebar {
+  --ns-nav-ink: #0d0d0d;
+  --ns-group-ink: #68696d;
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  color: var(--ns-nav-ink);
+  max-width: 45vw;
+  min-width: 200px;
+}
+.dark .ns-sidebar {
+  --ns-nav-ink: var(--ns-ink);
+  --ns-group-ink: var(--ns-muted);
+}
+.ns-brand-row { container-type:inline-size; height:44px; padding:0 12px 0 20px; gap:2px; color:var(--ns-secondary) }
+.ns-brand { min-width:0; gap:4px; white-space:nowrap }
+.ns-brand b {
+  overflow:hidden;
+  text-overflow:ellipsis;
+  font:500 clamp(13px, (100cqi - 84px) / 6.8, 20px)/1 var(--ns-brand-font, var(--font-sans));
+  color:var(--ns-nav-ink);
+  letter-spacing:-.02em;
+}
+@container (max-width: 210px) {
+  .ns-brand { gap:3px }
+  .ns-brand-row .ns-icon { width:25px }
+}
+
+/* Primary actions share the same baseline, including the separate New chat button. */
+.ns-new { flex:none; margin:10px 10px 0 }
+/* Compensate for lighter grayscale antialiasing over the translucent Windows sidebar at 100%. */
+@media (resolution: 1dppx) {
+  :root[data-default-yahei]:not(.dark) :is(.ns-new,.ns-nav > button,.ns-session,.ns-folder) {
+    text-shadow:0 0 rgb(13 13 13 / 46%);
+  }
+}
+.ns-new, .ns-nav > button {
+  padding-inline:10px;
+  height:34px;
+  border-radius:8px;
+  font-size:14px;
+  line-height:20px;
+  font-weight:400;
+  color:var(--ns-nav-ink);
+}
+.ns-new, .ns-nav > button, .ns-nav > button > div { gap:10px }
+.ns-nav > button svg, .ns-new svg { width:18px; height:18px; stroke-width:1.5; color:currentColor }
+.ns-session:not(:hover,:focus-within) .ns-pin { opacity:0 }
+.ns-pin:focus-visible { opacity:1 }
+.ns-nav > button[hidden] { display:none }
+.ns-nav > button:is([aria-expanded],:has(> svg)) { justify-content:flex-start }
+.ns-nav > button[aria-current=page] { background:var(--ns-rule) }
+.ns-section {
+  display:flex;
+  align-items:center;
+  height:30px;
+  width:100%;
+  padding-left:14px;
+  font-size:13px;
+  line-height:18px;
+  font-weight:400;
+  color:var(--ns-group-ink);
+}
+.ns-sessions [data-pinned=true] { margin-bottom:16px }
+.ns-sessions [data-pinned=true] :is(.ns-section,.ns-session) { padding-left:8px }
+.ns-new-pane { display:flex; align-items:safe center; justify-content:center; height:100%; padding:18px; overflow:auto; color:var(--ns-ink) }
+.ns-new-pane section { width:min(100%,460px) }
+.ns-new-pane section > div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr)); gap:8px }
+.ns-new-pane h2 { font-size:18px; font-weight:600; margin-bottom:20px; text-align:center }
+.ns-new-pane button { display:flex; gap:8px; height:80px; align-items:center; flex-direction:column; justify-content:center; border:1px solid var(--ns-rule); border-radius:14px; font-size:13px }
+.ns-new-pane button svg { stroke-width:1.55; color:var(--ns-secondary) }
+.ns-new-pane button:hover { background:var(--ns-hover) }
+.ns-nav, .ns-sessions { scrollbar-width:thin; overflow-y:auto }
+.ns-nav { padding-inline:10px; flex:0 1 auto; max-height:48%; min-height:34px }
+.ns-nav:empty { display:none }
+.ns-nav > button:hover, .ns-session:hover { background:var(--ns-hover) }
+.ns-sessions { flex:1; min-height:0; margin-top:16px; padding-inline:12px }
+.ns-session, .ns-folder {
+  height:32px;
+  border-radius:8px;
+  padding:0 8px;
+  font-size:14px;
+  font-weight:400;
+  line-height:20px;
+  color:var(--ns-nav-ink);
+}
+.ns-folder { width:100%; gap:10px }
+.ns-folder svg { width:18px; height:18px; stroke-width:1.5 }
+.ns-session { padding-left:36px }
+.ns-session[data-current=true] { background:var(--ns-rule) }
+.ns-profile { height:60px; padding:8px 12px; gap:8px; color:var(--ns-ink) }
+.ns-profile > button:first-child { flex:1; min-width:0; height:44px; padding:0 8px; gap:8px; font:400 14px/20px var(--font-sans) }
+.ns-avatar { border-radius:50%; width:24px; height:24px; background:var(--ns-hover); color:var(--ns-ink); font:600 10px/24px var(--font-sans) }
+.ns-profile .ns-icon { width:32px; height:32px; color:var(--ns-secondary) }
+
+/* Keep one continuous surface around all panes, including split views. */
+.ns-surface, .ns-settings > div:nth-child(2) {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--ns-paper);
+  box-shadow: -1px -1px 0 rgb(20 20 20 / 3%), -1px 0 0 rgb(20 20 20 / 3%);
+  border-radius: 12px 0 0 12px;
+}
+.ns-primary:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0 }
+.ns-primary > main, .ns-primary [data-pane-tabs], .ns-primary > main > :first-child { background-color: var(--ns-paper) }
+.ns-primary > main { min-height: 0 }
+.ns-tabbar { container-type: inline-size; height: 44px; border: none; padding-inline: 7px; align-items: center; background: var(--ns-paper); z-index: 12; position: relative; backdrop-filter: none }
+.ns-tabbar > div:first-child { scrollbar-width: none }
+.ns-tabbar [data-kind] { height: 28px; background: transparent; box-shadow: none; border: 0; font-size: 13px; font-weight: 400 }
+.ns-tabbar [data-selected=true] { color: var(--ns-ink); background: var(--ns-hover); font-weight:500 }
+[data-pane-tabs="1"] .ns-tabbar [data-kind=chat] { background: none; max-width: 65% !important; margin-left: 3px; font-weight: 600 }
+[data-pane-tabs="1"] .ns-tabbar [data-kind=chat] > span > svg { display: none }
+[data-pane-tabs="1"] .ns-tabbar [data-kind=chat] > button:not(.ns-chat-menu) { opacity: 0 }
+.ns-chat-menu { height:22px; display:grid; place-items:center; border-radius:5px; padding-inline:1px }
+.ns-chat-menu:hover { background:var(--ns-hover) }
+[data-pane-tabs="1"] .ns-tabbar [data-kind=chat]:is(:hover,:focus-within) > button { opacity: 1 }
+.ns-tab-tools { gap: 5px; padding-inline: 6px; color: var(--ns-ink) }
+.ns-tab-tools > button, .ns-tab-tools > .relative > button { color: inherit; padding: 7px; border-radius: 8px }
+.ns-tab-tools > button:is([data-testid^=split-],[data-testid=new-chat-tab]) { order:-1; opacity:0 }
+.ns-tabbar:is(:hover,:focus-within) .ns-tab-tools > button { opacity:1 }
+@container (max-width: 450px) {
+  .ns-tab-tools > button:is([data-testid=new-chat-tab],[data-testid^=split-]) { display:none }
+  [data-pane-tabs="1"] .ns-tabbar [data-kind=chat] { max-width: calc(100% - 6px) !important; padding-right: 0 }
+  [data-pane-tabs="1"] .ns-tabbar [data-kind=chat] > button:not(.ns-chat-menu) { width: 0; padding: 0; margin-left: -6px }
+  [data-pane-tabs="1"] .ns-tabbar [data-kind=chat]:is(:hover,:focus-within) > button:not(.ns-chat-menu) { width: 18px; margin-left: 0 }
+
+}
+.ns-surface[data-split=true] .ns-tabbar { box-shadow: 0 1px var(--ns-rule) }
+.ns-surface[data-split=true] .ns-tab-tools { padding-right:0 }
+.ns-surface[data-split=true] [data-testid=desktop-right] { display:none }
+.ns-settings { top: 36px; background: var(--ns-glass) }
+.ns-settings > div:first-child { width: min(260px, 24vw); background: none; border: 0 }
+.ns-settings > div:first-child > div:first-child { min-height: 0 }
+.ns-settings > div:first-child > div:first-child > div:first-child { border: 0; padding: 6px 10px }
+.ns-settings > div:first-child > div:first-child > div:first-child button { box-shadow: none; border: none; font-size: 14px; background: transparent }
+.ns-settings > div:nth-child(2) { overflow: auto; color: var(--ns-ink) }
+.ns-settings > div:nth-child(2) > div { height: auto; min-width: min(620px, 100%); padding: 28px }
+.ns-shell [data-view=subagents] main > div:first-child > div:last-child { width: min(100%, 880px); margin-inline: auto; padding: 22px }
+.ns-surface:is([data-view=library],[data-view=word],[data-view=subagents]) main > div:first-child > div:first-child { min-height: 44px; border-color: var(--ns-rule); color: var(--ns-ink) }
+.ns-surface[data-view=scheduled] main > div:first-child > div:first-child { background: var(--ns-paper); border-color: var(--ns-rule) }
+.ns-surface[data-view=artifacts] main > div:first-child { color: var(--ns-ink) }
+.ns-surface:is([data-view=artifacts],[data-view=scheduled]) main h1 {
+  font: 600 23px/32px var(--font-sans);
+  letter-spacing: -.02em;
+  color: var(--ns-ink);
+}
+.ns-surface[data-view=artifacts] main .inline-flex.rounded-xl { background:var(--ns-subtle); color:var(--ns-secondary) }
+.ns-settings > div:first-child button { font-family: inherit; line-height:20px; font-size:14px; font-weight:400 }
+.ns-settings > div:nth-child(2) :is(h1,h2,h3) { color:var(--ns-ink); font-family:var(--font-sans); font-weight:600 }
+
+.ns-appearance { width:min(100%, 768px); padding:28px; margin:0 auto; color:var(--ns-ink) }
+.ns-appearance h1 { font-size:20px; line-height:28px; letter-spacing:-.02em; margin-bottom:20px }
+.ns-appearance p { line-height:1.65; color:var(--ns-secondary) }
+.ns-appearance label { display:flex; align-items:center; justify-content:space-between; gap:12px; border-block:1px solid var(--ns-rule); padding:18px 0 }
+.ns-appearance select { background:var(--ns-subtle); color:inherit; font-size:14px; border-radius:9px; padding:8px 12px; cursor:pointer; max-width:65% }
+.ns-appearance > p { font-size:13px; margin-top:12px }
+.ns-appearance article { margin-top:26px; padding:24px; border:1px solid var(--ns-rule); border-radius:16px; line-height:23px }
+.ns-appearance h2 { font-size:18px; margin-bottom:12px }
+.ns-appearance button { margin-top:20px; padding:7px 14px; border-radius:10px; box-shadow:inset 0 0 0 1px var(--ns-rule); font-size:13px }
+.ns-appearance button:hover { background:var(--ns-hover) }
+
+/* Conversation and shared composer */
+.ns-chat {
+  --chat-content-max: calc(736px + 2 * var(--chat-gutter));
+  --chat-gutter: 16px;
+  --md-text-primary: var(--ns-ink);
+  --md-code-color: var(--ns-ink);
+  --md-code-bg: var(--ns-rule);
+  color: var(--ns-ink);
+  background: var(--ns-paper);
+}
+/* At 767px, keep 26px from the split edge to the text and 16px to the composer. */
+.ns-chat .chat-scroll::-webkit-scrollbar { width: 10px }
+.ns-chat .chat-scroll::-webkit-scrollbar-thumb { border:2px solid transparent; background-clip:padding-box }
+.ns-chat[data-empty=true] { justify-content: center; padding-bottom: 7vh }
+.ns-chat[data-empty=true] .chat-scroll { flex: none }
+.ns-welcome { text-align: center; padding: 8px 12px 22px }
+.ns-welcome h1 { font-size: clamp(22px,4.5cqi,28px); font-weight:600; line-height: 1.4; margin-bottom: 12px; letter-spacing: -.7px }
+.ns-welcome button { color: var(--ns-muted); max-width: 88%; display: inline-flex; align-items: center; gap: 7px; font-size: 14px; padding: 4px 10px; border-radius: 9px }
+.ns-welcome button:hover,.ns-suggestions button:hover { background: var(--ns-hover); color: var(--ns-ink) }
+.ns-suggestions { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; padding-inline:12px; gap:5px; color:var(--ns-muted) }
+.ns-suggestions button { font-size:13px; padding:6px 10px; border-radius:10px }
+/* Match the reference line measure with Inter and CJK glyphs at 14px. */
+.ns-timeline, .ns-composer textarea { letter-spacing: -.02em }
+.ns-timeline { padding-block: 19px 16px; font-size:14px; line-height:23px; font-weight:400 }
+.ns-timeline > [data-msg-id] + [data-msg-id] { margin-top: 24px }
+.ns-timeline > [data-role=user] + [data-role=assistant] { margin-top: 45px }
+.ns-timeline .font-claude-response { margin-block:0 }
+.ns-timeline .font-claude-response, .ns-timeline .nexus-markdown, .ns-timeline .nexus-markdown p {
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  color: var(--ns-ink);
+  text-wrap: wrap;
+}
+.ns-timeline .nexus-markdown :is(p,ul,ol):not(:first-child) { margin-top:16px }
+.ns-timeline .nexus-markdown :is(ul,ol) + p { margin-top:8px }
+.ns-timeline .nexus-markdown :is(ol,ul) { padding-left: 26px; margin-bottom: 8px }
+.ns-timeline .nexus-markdown :is(li,td) { line-height: 23px; margin-block: 0 }
+.ns-timeline .nexus-markdown li { padding-left: 2px }
+.ns-timeline .nexus-markdown li > :is(ul,ol) { margin-block: 4px }
+.ns-timeline .nexus-markdown :is(h1,h2,h3,h4,h5,h6) { font-size: 15px; font-weight:600; line-height: 1.5; margin: 20px 0 8px }
+.ns-timeline .nexus-markdown h1 { font-size:20px }
+.ns-timeline .nexus-markdown h2 { font-size:18px }
+.ns-timeline .nexus-markdown h3 { font-size:16px }
+.ns-timeline .nexus-markdown > :first-child, .ns-timeline .nexus-markdown > div:first-child > :first-child { margin-top:0 }
+.ns-timeline .nexus-markdown :is(.md-code-chip,code:not(pre code)) {
+  border: 0;
+  letter-spacing: normal;
+  font: 400 12px/17px "Cascadia Mono",Consolas,monospace;
+  border-radius: 5px;
+  background: var(--ns-rule);
+  padding: 1px 6px;
+  color: var(--ns-ink);
+}
+.ns-timeline .nexus-markdown pre { letter-spacing:normal; border: 1px solid var(--ns-rule); border-radius: 12px; font-size: 14px; line-height: 1.5 }
+.ns-timeline .ns-step { margin-block:16px; line-height: 23px }
+.ns-timeline .ns-step + .ns-step { margin-top:0 }
+.ns-timeline .ns-step > div:first-child { color:var(--ns-muted); font-weight:400; vertical-align:middle; line-height:23px; padding-block:0; gap:8px }
+.ns-timeline .ns-step > div:first-child :is(svg:not(.text-rose-500,.animate-spin),span:last-child) { color:inherit }
+.ns-user { width: fit-content; max-width: 70%; color: var(--ns-ink); background: var(--ns-subtle); padding: 9px 16px 11px; border-radius: 22px; line-height: 23px; overflow-wrap: anywhere }
+.ns-response-tools { opacity: 0; transition: opacity .15s }
+.ns-timeline [data-msg-id]:is(:hover,:focus-within) .ns-response-tools { opacity: 1 }
+.ns-dock-wrap { padding-bottom: 15px }
+.ns-composer {
+  cursor: text;
+  position: relative;
+  border-radius: 22px;
+  padding: 12px 12px 8px;
+  background: var(--ns-paper);
+  box-shadow: 0 0 0 1px var(--ns-rule), 0 2px 7px #00000009, 0 6px 75px #0000000b;
+}
+.ns-composer:focus-within { box-shadow: 0 0 0 1px #80808440, 0 3px 12px #00000008, 0 8px 60px #0000000c }
+.ns-composer.ns-drag-over { outline: 2px dashed #91b1d5 }
+.ns-composer textarea {
+  display: block; padding: 0; width: 100%; font-size: 14px; line-height: 23px; font-weight: 400; color: var(--ns-ink);
+  max-height: min(22vh,207px);
+  max-height: round(up, min(22vh,207px), 23px);
+}
+.ns-composer textarea::placeholder { color: var(--ns-muted); font-size: 14px; opacity: .65 }
+.ns-attachments { display:flex; overflow:auto; gap:10px; align-items:center; padding-bottom:8px; scrollbar-width:thin }
+.ns-attachments > div { flex:none }
+.ns-image { width: min(122px,17vh); aspect-ratio: 1; border-radius: 11px }
+.ns-actions { display:flex; justify-content:space-between; gap:8px; align-items:center; min-height:28px; margin:0 -4px; font-size:13px }
+.ns-actions > div:first-child { flex-shrink:0 }
+.ns-actions [data-testid=permission-mode-selector] span { white-space:nowrap }
+.ns-actions > div:first-child > button:first-child { padding:5px; color:var(--ns-ink) }
+.ns-actions > div:first-child > button:first-child svg { width:18px; height:18px }
+.ns-actions [data-testid=permission-mode-selector] { border:0; padding:4px 2px; background:none; box-shadow:none; font-size:13px; font-weight:400; color:var(--ns-accent) }
+.ns-actions [data-testid=permission-mode-selector] svg { display:none }
+.ns-actions .ns-model, .ns-actions [data-testid=model-selector-trigger] { min-width:0 }
+.ns-actions [data-testid=model-selector-trigger] { font-weight:400; color:var(--ns-ink); padding:4px }
+.ns-actions [data-testid=model-selector-menu] { left:auto; right:0; max-width: min(320px, 100cqi - 96px) }
+.ns-send { display:grid; place-items:center; flex:none; width:28px; height:28px; background:var(--ns-ink); color:var(--ns-paper); border-radius:50% }
+.ns-send:disabled { opacity:.45; cursor:default }
+.ns-send .lucide-arrow-up { width:18px; height:18px }
+@container chat-pane (max-width: 600px) {
+  .ns-user { max-width: 91% }
+  .ns-suggestions button { font-size:12px; padding-inline:6px }
+  .ns-actions [data-testid=artifact-pill] { max-width:70px }
+}
+@container chat-pane (max-width: 450px) {
+  .ns-actions { gap: 4px }
+  .ns-actions > div { gap: 3px }
+  .ns-actions [data-testid=artifact-pill], .ns-actions [data-testid=model-selector-trigger] > :not(:first-child) { display:none }
+}
+@media (max-height: 680px) {
+  .ns-chat[data-empty=true] { padding-bottom:0 }
+  .ns-welcome { padding-bottom:8px }
+  .ns-image { width:84px }
+}
+
+/* Docked webviews and standalone browser panes share the same controls. */
+.ns-dock:not([hidden]), .ns-web, .ns-browser-body:not([hidden]) { display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--ns-paper) }
+.ns-dock {
+  position:relative;
+  width:38.32vw;
+  flex:none;
+  max-width: max(290px, 100% - 320px);
+  border-left:1px solid var(--ns-rule);
+  container-type:inline-size;
+  font-size:13px;
+  z-index:13;
+}
+.ns-dock[data-expanded=true] { width:100% !important; max-width:none; border:0 }
+.ns-divider { position:absolute; left:-4px; top:0; bottom:0; width:8px; cursor:col-resize; touch-action:none; z-index:2 }
+.ns-divider:before { content:""; position:absolute; inset:0 auto 0 3px; width:1px; background:linear-gradient(transparent,#8887,transparent) }
+.ns-divider:hover:before { width:2px; background:#90939c }
+.ns-dock[data-resizing=true] webview { pointer-events:none }
+.ns-browser-head { height:44px; gap:6px; padding:0 14px 0 7px }
+.ns-browser-head .ns-icon { border-radius:50%; width:28px; height:28px }
+.ns-browser-head [data-testid=dock-hide] { background:var(--ns-hover) }
+.ns-browser-head [data-testid=dock-zoom] svg { width:13px; height:13px }
+.ns-tabs { min-width:0; flex-shrink:1; gap:3px; overflow:auto; scrollbar-width:none }
+.ns-browser-tab { display:flex; align-items:center; gap:4px; width:238px; min-width:92px; height:28px; border-radius:8px; padding:0 6px 0 10px }
+.ns-browser-tab[data-active=true] { background:var(--ns-rule) }
+.ns-browser-tab button { display:flex; align-items:center; gap:6px; height:23px }
+.ns-browser-tab svg { flex:none }
+.ns-browser-tab button:last-child { width:22px; justify-content:center; color:var(--ns-muted); border-radius:6px }
+.ns-browser-tab button:last-child:hover { background:var(--ns-rule) }
+.ns-browser-body, .ns-web { flex:1 }
+.ns-web-tools { height:50px; padding-inline:9px; gap:8px; border-block:1px solid var(--ns-rule); font-size:13px }
+.ns-web-tools .ns-pill { height:32px; border-radius:22px; box-shadow:0 0 0 1px var(--ns-rule),0 4px 18px #0000000c }
+.ns-web-tools button { width:32px; border-radius:50% }
+.ns-web-tools form { min-width:0; flex:1; padding-left:14px }
+.ns-web-tools form:focus-within { box-shadow:0 0 0 1px #7ba1d2 }
+.ns-web-tools input { flex:1; min-width:0; background:none; outline:none }
+.ns-web [role=alert] { padding:8px 12px; color:var(--ns-accent) }
+.ns-browser-empty { font-size:13px; flex:1; display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center; color:var(--ns-muted) }
+@container (max-width: 380px) {
+  .ns-web-tools { gap:5px; padding:5px }
+  .ns-web-tools > button { display:none }
+  .ns-browser-head { padding-right:6px }
+}
+@media(max-width:1050px) {
+  .ns-shell:has(.ns-surface[data-split=true]) .ns-sidebar { max-width:calc(100vw - 610px) }
+}
+

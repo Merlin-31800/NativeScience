@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NEXUS AGENT - 生产发布与一键下载中心</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Plus Jakarta Sans"', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    .glow-effect {
+      background: radial-gradient(circle at 50% 0%, rgba(99, 102, 241, 0.15), transparent 70%);
+    }
+    .card-glass {
+      background: rgba(18, 24, 38, 0.7);
+      backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .card-glass:hover {
+      border-color: rgba(99, 102, 241, 0.4);
+    }
+  </style>
+</head>
+<body class="bg-[#0b0f17] text-slate-200 min-h-screen font-sans selection:bg-indigo-500 selection:text-white relative overflow-x-hidden">
+
+  <!-- Background Light Glow -->
+  <div class="fixed inset-0 glow-effect pointer-events-none"></div>
+
+  <!-- Header / Navigation -->
+  <header class="border-b border-slate-800/80 sticky top-0 bg-[#0b0f17]/80 backdrop-blur-md z-50">
+    <div class="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center font-black text-white shadow-lg shadow-indigo-500/20">
+          N
+        </div>
+        <span class="font-bold text-lg tracking-tight text-white flex items-center gap-2">
+          NEXUS AGENT
+          <span class="text-xs px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">v0.1.0</span>
+        </span>
+      </div>
+
+      <div class="flex items-center gap-4">
+        <div class="flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
+          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span>云端就绪 • CI/CD 全自动流水线 (Bun 1.4.2)</span>
+        </div>
+        <a href="https://github.com/Soulboycs/nexus-agent" target="_blank" class="text-xs font-medium text-slate-400 hover:text-white transition flex items-center gap-1">
+          GitHub 仓库 →
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Hero Section -->
+  <main class="max-w-5xl mx-auto px-4 pt-16 pb-24 relative z-10">
+    <div class="text-center max-w-3xl mx-auto mb-14">
+      <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700/80 text-xs font-mono text-indigo-300 mb-6 shadow-inner">
+        <span>✨ 1:1 技术架构深度对齐 Claude Code (cc-haha)</span>
+      </div>
+      <h1 class="text-4xl sm:text-5xl font-extrabold text-white tracking-tight leading-tight mb-6">
+        自主级桌面 AI 编程工作台 <br>
+        <span class="bg-gradient-to-r from-indigo-400 via-violet-300 to-purple-400 bg-clip-text text-transparent">全自动构建与一键发布</span>
+      </h1>
+      <p class="text-slate-400 text-base sm:text-lg leading-relaxed mb-8">
+        双运行时架构：Bun 驱动高性能异步网关，Electron + React 19 桌面工作台，状态机非递归驱动，10 路读工具并发与写入严格隔离。
+      </p>
+
+      <!-- Primary Action Buttons -->
+      <div class="flex flex-col sm:flex-row items-center justify-center gap-4">
+        <!-- Main Desktop Client Download -->
+        <a href="/download/desktop" download="NEXUS-AGENT-Windows-x64.zip" class="w-full sm:w-auto px-8 py-4 rounded-xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold flex items-center justify-center gap-3 shadow-xl shadow-indigo-600/30 transition transform hover:-translate-y-0.5 active:translate-y-0 text-left">
+          <svg class="w-6 h-6 text-indigo-200 shrink-0" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M0 3.449L9.75 2.1v9.451H0m10.949-9.602L24 0v11.4H10.949M0 12.6h9.75v9.451L0 20.699M10.949 12.6H24V24l-12.901-1.8"/>
+          </svg>
+          <div>
+            <div class="text-sm font-bold flex items-center gap-2">
+              <span>下载 Windows 桌面客户端</span>
+              <span class="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-white/20 text-white">EXE 直启</span>
+            </div>
+            <div class="text-xs text-indigo-200 font-normal">免安装环境 • 双击 NEXUS-AGENT.exe 运行</div>
+          </div>
+        </a>
+
+        <!-- Source / CLI Download -->
+        <a href="/download/source" download class="w-full sm:w-auto px-6 py-4 rounded-xl card-glass hover:bg-slate-800/80 text-slate-300 hover:text-white font-medium flex items-center justify-center gap-3 transition text-left">
+          <svg class="w-5 h-5 text-slate-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+          </svg>
+          <div>
+            <div class="text-sm font-semibold">下载源码 & CLI 发行包</div>
+            <div class="text-xs text-slate-400 font-normal">轻量纯净包 (.zip)</div>
+          </div>
+        </a>
+
+        <!-- GitHub Repo -->
+        <a href="https://github.com/Soulboycs/nexus-agent" target="_blank" class="w-full sm:w-auto px-5 py-4 rounded-xl card-glass hover:bg-slate-800/80 text-slate-300 hover:text-white font-medium flex items-center justify-center gap-2 transition">
+          <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"></path>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+
+      <!-- Live Version Pill -->
+      <div id="versionPill" class="mt-4 text-xs font-mono text-slate-400 flex items-center justify-center gap-2">
+        <span>当前云端版本: <strong id="commitHash" class="text-indigo-400">加载中...</strong></span>
+        <span>•</span>
+        <span id="deployTime">同步时间: 加载中...</span>
+      </div>
+    </div>
+
+    <!-- Quick Run Modes -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-16">
+      
+      <!-- CLI Card -->
+      <div class="card-glass p-6 rounded-2xl transition group">
+        <div class="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center mb-4">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+          </svg>
+        </div>
+        <h3 class="text-white font-semibold text-lg mb-2">1. 独立终端 CLI</h3>
+        <p class="text-slate-400 text-sm mb-4">无需开启桌面窗口，直接在控制台中唤起交互式代码助手。</p>
+        <div class="bg-black/40 rounded-lg p-3 font-mono text-xs text-indigo-300 border border-slate-800">
+          bun run bin/agent-cli
+        </div>
+      </div>
+
+      <!-- Desktop Workbench -->
+      <div class="card-glass p-6 rounded-2xl transition group">
+        <div class="w-10 h-10 rounded-xl bg-violet-500/10 border border-violet-500/20 text-violet-400 flex items-center justify-center mb-4">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path>
+          </svg>
+        </div>
+        <h3 class="text-white font-semibold text-lg mb-2">2. Electron 桌面端</h3>
+        <p class="text-slate-400 text-sm mb-4">可视化面板，深度思考折叠流、Diff 审核、嵌入式终端支持。</p>
+        <div class="bg-black/40 rounded-lg p-3 font-mono text-xs text-violet-300 border border-slate-800">
+          npm run dev
+        </div>
+      </div>
+
+      <!-- Auto Push-to-Deploy -->
+      <div class="card-glass p-6 rounded-2xl transition group">
+        <div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mb-4">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+          </svg>
+        </div>
+        <h3 class="text-white font-semibold text-lg mb-2">3. CI/CD 自动同步</h3>
+        <p class="text-slate-400 text-sm mb-4">推送到 GitHub main 分支后，服务器秒级自愈拉取与热重载更新。</p>
+        <div class="bg-black/40 rounded-lg p-3 font-mono text-xs text-emerald-300 border border-slate-800">
+          git push origin main
+        </div>
+      </div>
+
+    </div>
+
+    <!-- API & Probe Entry Points -->
+    <div class="card-glass p-6 rounded-2xl">
+      <h3 class="text-white font-semibold text-sm uppercase tracking-wider text-slate-400 mb-4">云端运行时服务探针与接口</h3>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <a href="/health" target="_blank" class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 hover:border-indigo-500/40 transition flex items-center justify-between text-xs font-mono text-slate-300">
+          <span>GET /health (健康探针)</span>
+          <span class="text-indigo-400">→</span>
+        </a>
+        <a href="/api/sessions" target="_blank" class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 hover:border-indigo-500/40 transition flex items-center justify-between text-xs font-mono text-slate-300">
+          <span>GET /api/sessions (SQLite)</span>
+          <span class="text-indigo-400">→</span>
+        </a>
+        <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between text-xs font-mono text-slate-400">
+          <span>WS /ws/:sessionId</span>
+          <span class="text-emerald-400 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10">100% 就绪</span>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="border-t border-slate-800/80 py-8 text-center text-xs text-slate-500">
+    NEXUS AGENT • Powered by Bun, Electron & React • 生产部署 IP: 117.72.101.76
+  </footer>
+
+  <script>
+    // Fetch live version info
+    async function loadVersion() {
+      try {
+        const res = await fetch('/health');
+        if (res.ok) {
+          const data = await res.json();
+          document.getElementById('commitHash').textContent = data.commit || 'main';
+          if (data.timestamp) {
+            const date = new Date(data.timestamp);
+            document.getElementById('deployTime').textContent = '同步时间: ' + date.toLocaleTimeString();
+          }
+        }
+      } catch (e) {
+        document.getElementById('commitHash').textContent = '在线';
+      }
+    }
+    loadVersion();
+  </script>
+</body>
+</html>

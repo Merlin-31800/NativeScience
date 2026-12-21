@@ -1,0 +1,271 @@
+{
+  "recordedAt": "2026-10-20T11:35:49.954347+00:00",
+  "server": "117.72.101.76",
+  "path": "/opt/nexus-mobile-test",
+  "origin": "https://remote.soulboy.cn",
+  "publicTlsReady": false,
+  "dnsAtLastCheck": "117.72.101.76; authoritative and multiple public resolvers confirmed",
+  "sourceChecksums": {
+    "apps/control/package.json": "33855fcb39b5f5c5ed803362ad12c9a789b69ae6fb0a91455f0c6228ac915c14",
+    "apps/control/package-lock.json": "df49c7c8ba48d58e3ebe2e04c97e98e7df045fa5bbb0146397f558073bf09a11",
+    "apps/control/Dockerfile": "b2afe5878723288e5d8fe1ae29ed47bad4ca9f4772ce1283c0ec86aaaa07c60d",
+    "apps/control/.dockerignore": "11ad925d275cd8f7fc7be3945f9c50d1d4ec57671aa113d7c3709975b611f471",
+    "apps/control/src/auth.ts": "59cfd1b50b67bc05a479fd5e33d15b066ac19cd162956e710e98aca781c82ab6",
+    "apps/control/src/authFactory.ts": "f2742d464b9ff597e97f646ca8f2771d932916bc2ea2cc2bf88d440a69e68dee",
+    "apps/control/src/index.ts": "c24b16ea738564802a2fc933cc9ab1e9f2bef09844cfd370c0cc43bbc6a16072",
+    "apps/control/src/migrate.ts": "c3c28c0b9d460b8fdd25ddd1a138b5d10b828ce3c0125c5ab94066a1e39f237d",
+    "apps/control/src/proof.ts": "b9b0f1b7ad69b798062d1abef2e632b9b97fb025c762d4068f57c20ac87a854b",
+    "apps/control/src/repository.ts": "8baa807e6e9046643f5fbbad738f4c41ce24f677ec6a634033f13feab67ab8e2",
+    "apps/control/src/schema.sql": "a0c2a75b37b52e2fa86f3827cecba6349b8abcae5032d5d4b969dec242b59d17",
+    "apps/control/src/server.ts": "79237a61c961e6159d5e3da7839a3eda9f451a52f2d7945289be212a0021d6c2",
+    "apps/control/src/tickets.ts": "5cc98db63254046b70d12c4f885f1c110efd806b537c05aa0382632fc567f24a",
+    "deploy/remote/.env.example": "884c0230a5c6b046ee9b11f51c096f0729707b011cb4c0a0547440fd57e6e94a",
+    "deploy/remote/Caddyfile": "fddc025f4f1431f217c0a66068c54e64c874752fd98ba9bb78aca0df5131c8f7",
+    "deploy/remote/compose.test.yaml": "35b5cdaea85351f2e7a8cb6d07f651953b846c9dfa0da91fae9b6557057d70e1",
+    "deploy/remote/compose.yaml": "ddf06196b5099cb19d8624b9f54090ebb67b919cd2e94e03855d2d22d7698049",
+    "deploy/remote/Dockerfile.relay": "f7a7c479fbba3f558c16cbd9446d296cf4364f16dcc3bb0a4b85fbe5d18dd3a5",
+    "deploy/remote/nginx.conf.example": "29a9a4ce8c234ec89ddf6576249f678b0026d7ce1df7827d8d42c5f89359c450",
+    "deploy/remote/certbot.sh": "9a741f9a1f4b2195a7f94dbff187ada401ec7ba3ece5e8f5e040b5d0a0a64d44",
+    "deploy/remote/nginx.test.conf": "909fdbb45b2b17310ecc564c26dee4de91d9380dcf324d09709858e79f6d5e7f",
+    "deploy/remote/nexus-mobile-test-certbot.service": "16ec44dacfe5d88ae6671be6ee647a38937d957ee0d4bab70c9d7292a0552554",
+    "deploy/remote/nexus-mobile-test-certbot.timer": "799f78e12a8c9c95c1a02ee435ccedba30f8a60205fd99b6ba936b983f57192c"
+  },
+  "sourceChecksumsMatched": true,
+  "services": [
+    {
+      "Service": "control",
+      "Image": "nexus-mobile-test-control",
+      "State": "running",
+      "Health": "healthy",
+      "Publishers": [
+        {
+          "URL": "127.0.0.1",
+          "TargetPort": 8080,
+          "PublishedPort": 18080,
+          "Protocol": "tcp"
+        }
+      ]
+    },
+    {
+      "Service": "mailpit",
+      "Image": "axllent/mailpit:v1.27.10",
+      "State": "running",
+      "Health": "healthy",
+      "Publishers": [
+        {
+          "URL": "",
+          "TargetPort": 1025,
+          "PublishedPort": 0,
+          "Protocol": "tcp"
+        },
+        {
+          "URL": "",
+          "TargetPort": 1110,
+          "PublishedPort": 0,
+          "Protocol": "tcp"
+        },
+        {
+          "URL": "127.0.0.1",
+          "TargetPort": 8025,
+          "PublishedPort": 18025,
+          "Protocol": "tcp"
+        }
+      ]
+    },
+    {
+      "Service": "migrate",
+      "Image": "nexus-mobile-test-migrate",
+      "State": "exited",
+      "Health": "",
+      "Publishers": []
+    },
+    {
+      "Service": "postgres",
+      "Image": "postgres:17-alpine",
+      "State": "running",
+      "Health": "healthy",
+      "Publishers": [
+        {
+          "URL": "",
+          "TargetPort": 5432,
+          "PublishedPort": 0,
+          "Protocol": "tcp"
+        }
+      ]
+    },
+    {
+      "Service": "relay",
+      "Image": "nexus-mobile-test-relay",
+      "State": "running",
+      "Health": "",
+      "Publishers": [
+        {
+          "URL": "",
+          "TargetPort": 4000,
+          "PublishedPort": 0,
+          "Protocol": "tcp"
+        }
+      ]
+    }
+  ],
+  "smoke": {
+    "started": "2026-10-20T11:07:07.582Z",
+    "scope": "full-relay",
+    "environment": "real Docker services via private SSH tunnel",
+    "checks": [
+      "database readiness",
+      "real PostgreSQL registration, SMTP capture, verification and bearer login",
+      "signed registration, discovery, approval required and computer-only decision",
+      "cross-account access rejected",
+      "real Paseo v2 discovery, two data sockets and bidirectional end-to-end encryption",
+      "revocation rejects new tickets and closes an existing relay connection",
+      "test computer disabled after smoke"
+    ],
+    "status": "passed",
+    "finished": "2026-10-20T11:07:30.199Z"
+  },
+  "oldServiceHealth": {
+    "name": "NEXUS AGENT",
+    "status": "ok",
+    "runtime": "bun",
+    "version": "1.4.2",
+    "commit": "355d6db",
+    "timestamp": "2026-10-20T11:35:49.410Z"
+  },
+  "limits": [
+    "Original domain HTTPS/WSS still not accepted; temporary IP public path has passed",
+    "Certificate renewal simulation failed on public challenge retrieval",
+    "SMTP capture only",
+    "No Android/iOS native phone acceptance"
+  ],
+  "serverVendor": "JD / JCloud Iaas Jvirt",
+  "tls": {
+    "certificateInstalled": true,
+    "hostname": "remote.soulboy.cn",
+    "issuer": "Let's Encrypt YE2",
+    "notBefore": "2026-10-20T10:24:44Z",
+    "notAfter": "2027-01-18T10:24:43Z",
+    "sha256Fingerprint": "37:78:D3:C4:C1:36:C9:F7:5E:F6:00:74:2E:A6:6B:EE:C0:7A:03:CA:14:40:A7:9F:B9:FC:34:CE:6E:AF:A2:B3",
+    "renewalTimer": "active",
+    "renewalDryRunPassed": false,
+    "renewalFailure": "ACME staging could not fetch HTTP challenge from public domain",
+    "nginxReadyStatus": 200,
+    "publicMetricsStatus": 404,
+    "tlsSmoke": {
+      "started": "2026-10-20T11:34:09.231Z",
+      "scope": "full-relay",
+      "environment": "verified HTTPS/WSS through SSH; not public connectivity",
+      "base": "https://127.0.0.1:19843",
+      "checks": [
+        "database readiness",
+        "real PostgreSQL registration, SMTP capture, verification and bearer login",
+        "signed registration, discovery, approval required and computer-only decision",
+        "cross-account access rejected",
+        "real Paseo v2 discovery, two data sockets and bidirectional end-to-end encryption",
+        "revocation rejects new tickets and closes an existing relay connection",
+        "test computer disabled after smoke"
+      ],
+      "status": "passed",
+      "finished": "2026-10-20T11:34:31.707Z"
+    }
+  },
+  "publicConnectivity": {
+    "tcp22": "connected",
+    "tcp80": "connected",
+    "tlsWithoutSNI": "TLSv1.3; diagnostic only, not application acceptance",
+    "tlsWithDomainSNI": "handshake timeout",
+    "httpWithDomainHost": "timeout",
+    "httpWithIpHost": "200",
+    "localProxyDnsCacheFlushed": true,
+    "localProxyDnsNowResolvesCorrectly": true,
+    "cause": "Unconfirmed domain-bearing traffic delay before server; cloud firewall allowed, domain registrar/DNS confirmed; do not conclude no filing solely from current account list",
+    "flowEvidence": "network-flow-evidence.json"
+  },
+  "metricsAfterSmoke": {
+    "requests": 232,
+    "errors": 13,
+    "upgrades": 6,
+    "denied": 0,
+    "activeConnections": 0
+  },
+  "builds": {
+    "desktopOrigin": "https://remote.soulboy.cn",
+    "desktopBuildPassed": true,
+    "mobileExportPassed": true,
+    "nativeMobilePackagesBuilt": false,
+    "latestDesktopTestOrigin": "https://117.72.101.76",
+    "latestMobileWebOrigin": "https://117.72.101.76"
+  },
+  "domainRegistrar": "RainYun",
+  "filingVerification": {
+    "verifiedAt": "2026-10-20T12:06:36.802321+00:00",
+    "userConfirmation": true,
+    "currentJdAccountRecords": "No completed filing record before access application",
+    "originalFilingNumberVerified": true,
+    "originalProvider": "Huawei Cloud",
+    "subjectFilingNumber": "蜀ICP备2025142673号",
+    "websiteFilingNumber": "蜀ICP备2025142673号-1",
+    "domain": "soulboy.cn",
+    "originalStatus": "已备案",
+    "originalServerIp": "1.95.55.148",
+    "targetProvider": "JD Cloud",
+    "targetServerIp": "117.72.101.76",
+    "requiredProcedure": "新增接入",
+    "officialDocumentation": "https://docs.jdcloud.com/cn/icp-license-service/before",
+    "targetResourceEligible": true,
+    "targetResourceExpires": "2027-05-27 23:59:59",
+    "authorizationCodeCreated": true,
+    "authorizationCodeRecorded": false,
+    "identityAndPrivacyConsent": "Explicit user approval in this chat",
+    "smsVerification": "Completed by user; UI advanced to service information",
+    "applicationProcedureDetected": "无主体新增接入",
+    "applicationStage": "上传资料",
+    "serviceDescription": "Existing personal blog and NEXUS remote-control test subdomain described truthfully",
+    "submitted": false,
+    "approved": false,
+    "limits": [
+      "Certificate upload blocked by extension file access permission",
+      "Electronic verification and provider review pending",
+      "Public network timeout cause remains unconfirmed"
+    ],
+    "undertakingConsent": "Explicit user approval in this chat",
+    "domainCertificatePrepared": true,
+    "domainCertificateUploaded": false,
+    "uploadBlockedBy": "ChatGPT Chrome extension lacks file URL access; agent navigation to chrome://extensions rejected by browser security policy; user manual action required"
+  },
+  "deployedHostSmoke": {
+    "passed": true,
+    "started": "2026-10-20T12:13:05.474Z",
+    "finished": "2026-10-20T12:13:19.845Z",
+    "environment": "Real Electron UtilityProcess Host + deployed HTTPS/WSS over SSH with process-local DNS redirect; not public or phone acceptance",
+    "checks": [
+      "production RemoteService/RemoteClient, signed phone challenge, OS-encrypted identity and real deployed E2EE relay",
+      "desktop-started session discovered, snapshotted, streamed and stopped through deployed relay",
+      "phone-started task visible on desktop; concurrent duplicate send runs once; busy rejection; suspended client leaves task running and reconnects",
+      "desktop and phone approval race settles once and reconnect snapshot removes resolved approval",
+      "shipping Host restart recovers interrupted task, changes epoch and preserves remote send idempotency",
+      "local permission revocation closes live client and denies a new relay ticket"
+    ]
+  },
+  "metricsAfterHostSmoke": {
+    "requests": 433,
+    "errors": 19,
+    "upgrades": 12,
+    "denied": 0,
+    "activeConnections": 0
+  },
+  "oldServiceHealthAfterHostSmoke": {
+    "status": "ok",
+    "version": "1.4.2",
+    "commit": "355d6db",
+    "timestamp": "2026-10-20T12:15:02.358Z"
+  },
+  "verificationUpdatedAt": "2026-10-20T12:15:23.714080+00:00",
+  "temporaryIpEndpoint": {
+    "origin": "https://117.72.101.76",
+    "publicHttpsReady": true,
+    "publicWssReady": true,
+    "certificateRenewalDryRunPassed": true,
+    "evidence": "ip-test-evidence.json"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "passed": true,
+  "isolatedUserData": "C:\\Users\\Administrator\\AppData\\Local\\Temp\\nexus-host-gui-2ZXAXa",
+  "executable": "D:/Agent/release/NEXUS-AGENT 0.1.0.exe",
+  "checks": {
+    "unmountedRendererRejected": true,
+    "liveRendererEdited": true,
+    "diskSaveConfirmed": true,
+    "mutationAppearsOnce": true,
+    "wrongPathRejected": true,
+    "memoryUiSaved": true,
+    "memoryConflict409": true,
+    "memoryConflictRetainsDraft": true
+  },
+  "launchMode": "portable-wrapper-inspector-cdp",
+  "mainPid": 18592,
+  "hostPid": 13684,
+  "documentPath": "C:\\Users\\Administrator\\AppData\\Local\\Temp\\nexus-host-gui-2ZXAXa\\session-index\\host-smoke.docx"
+}

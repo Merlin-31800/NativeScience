@@ -1,0 +1,42 @@
+{
+  "passed": false,
+  "environment": "Local Chromium: production preview and App; intercepted account HTTP and locally encrypted RPC peer, not public service/real Host",
+  "checks": {
+    "viewport-320x568": true,
+    "viewport-390x430": true,
+    "viewport-844x390": true,
+    "viewport-390x844": true,
+    "scrollDetachAndReturn": true,
+    "modelSearchAndEmptyState": true,
+    "modelPickerShortViewport": true,
+    "modelSheet": true,
+    "previewClearlySimulated": true,
+    "approvalAction": true,
+    "boundedLongOutput": true,
+    "streamingStop": true,
+    "longHistoryWindowAnchorLiveAndCompact": true,
+    "userMessagesRemainLiteral": true,
+    "sessionDateGroupsAndDraftIndicator": true,
+    "actualAppDraftIsolation": true,
+    "approvalAndStopIndependentOfSend": true,
+    "sessionSearch": true,
+    "actualAppNetworkRecoveryAndNoReplay": true
+  },
+  "consoleErrors": [],
+  "historySample": {
+    "sourceMessages": 200,
+    "initialMounted": 40,
+    "expandedMounted": 80,
+    "appendedMounted": 82,
+    "compactMounted": 40,
+    "readingShiftPixels": 0
+  },
+  "error": "locator.click: Timeout 30000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('link', { name: '外部链接', exact: true })\u001b[22m\n\n    at checkMobileFilesUi (D:\\Agent\\scripts\\check-mobile-files-ui.mjs:40:63)\n    at async file:///D:/Agent/scripts/test-mobile-ui.mjs:355:3",
+  "diagnostics": {
+    "text": "\n    \n    \n      You need to enable JavaScript to run this app.\n    \n    \n    NEXUS本地测试电脑 · 已连接设置会话文件临时测试 · 刷新需重新授权，电脑任务会继续运行就绪NEXUS · 21:35会话 B 重连后的历史回复会话 B 独立的草稿跟随电脑⌄↑任务在电脑上运行 · 离开手机后仍会继续README.mdnexus-files-ui-YenbR1 · 只读 · 241 B刷新‹ 上级工作区Markdown · 11 行预览源码手机文件浏览这是电脑工作区中的真实 Markdown 文件。查看源代码查看文档〔图片：外部图片不自动加载〕外部链接\n  \n\n\n",
+    "rows": 1,
+    "offset": 0,
+    "height": 0,
+    "viewport": 0
+  }
+}

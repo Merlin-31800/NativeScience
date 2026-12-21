@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "environment": "Local controlled removal of production guards, restored byte-for-byte in finally",
+  "checks": [
+    {
+      "case": "bridge-ownership",
+      "regressionDetected": true,
+      "exitCode": 1,
+      "restoredSHA256": "c8de6e2ab6006cf9263c7482d59e22f562100d2faf159b7a4d4a1f72fccb9d1f"
+    },
+    {
+      "case": "client-ownership",
+      "regressionDetected": true,
+      "exitCode": 1,
+      "restoredSHA256": "ddd663dee1dad73801818573119337a57e1dade23e9440d9f60c2b61c4f09a7f"
+    }
+  ]
+}

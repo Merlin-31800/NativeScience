@@ -1,0 +1,17 @@
+# Use with compose.yaml on a server that already owns ports 80/443.
+# Mail is captured privately; this does not deliver mail to real users.
+services:
+  control:
+    ports: ['127.0.0.1:18080:8080']
+  relay:
+    environment:
+      ERL_FLAGS: '+S 2:2'
+  edge:
+    profiles: [standalone]
+  mailpit:
+    image: axllent/mailpit:v1.27.10
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: 'true'
+      MP_SMTP_AUTH_ALLOW_INSECURE: 'true'
+    ports: ['127.0.0.1:18025:8025']
+    restart: unless-stopped

@@ -1,0 +1,50 @@
+[data-syntax] { color: var(--syntax-light) }
+.dark [data-syntax] { color: var(--syntax-dark) }
+
+.source-editor-surface {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The native control owns focus, selection, IME, wrapping and both scrollbars.
+   Keep every glyph metric identical on the non-interactive paint layer. */
+.source-editor-surface .source-syntax,
+.source-editor .source-editor-surface textarea {
+  box-sizing: border-box;
+  margin: 0;
+  border: none;
+  padding: 8px;
+  font: 13px/21px ui-monospace, Consolas, monospace;
+  font-variant-ligatures: none;
+  tab-size: 2;
+  text-rendering: optimizeLegibility;
+}
+.source-editor-surface .source-syntax {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+/* Chromium omits trailing padding from the horizontal textarea scroll range. */
+.source-syntax[data-wrap=false] { padding-right: 0 }
+.source-syntax[data-final-newline=true]::after { content: '\200b' }
+
+@media (forced-colors: none) {
+  .source-editor-surface .source-syntax + textarea {
+    position: relative;
+    color: transparent;
+    caret-color: var(--text-main);
+  }
+  .source-editor-surface .source-syntax + textarea::selection {
+    color: transparent;
+    background: color-mix(in srgb, #468ae9 32%, transparent);
+  }
+}
+@media (forced-colors: active) {
+  .source-editor-surface .source-syntax { display: none }
+}

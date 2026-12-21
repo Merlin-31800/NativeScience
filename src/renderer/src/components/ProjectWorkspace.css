@@ -1,0 +1,88 @@
+.ns-ws-trigger, .ns-ws-dialog :is(header,footer,.ns-ws-line,.ns-ws-row) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ns-ws-trigger { flex: none; margin: 12px 12px 0 }
+.ns-ws-trigger .ns-folder { min-width: 0; height: 34px }
+.ns-ws-trigger .ns-folder svg:last-child { width: 14px; color: var(--ns-secondary) }
+.ns-ws-trigger + .ns-sessions { margin-top: 4px }
+.ns-ws-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 78px);
+  border: 1px solid var(--ns-rule);
+  border-radius: 16px;
+  box-shadow: 0 18px 72px #0002, 0 2px 5px #0001;
+  background: var(--ns-paper);
+  color: var(--ns-ink);
+  font: inherit;
+  scrollbar-width: thin;
+}
+.ns-ws-dialog::backdrop { background: rgb(18 20 24 / 18%) }
+.ns-ws-dialog :is(fieldset,form,label) { display: flex; flex-direction: column; min-width: 0; gap: 10px }
+.ns-ws-dialog fieldset { padding: 16px }
+.ns-ws-dialog label { gap: 4px }
+.ns-ws-dialog header { justify-content: space-between; padding-left: 4px }
+.ns-ws-dialog footer { padding-top: 12px; margin-top: 4px; border-top: 1px solid var(--ns-rule); justify-content: end }
+.ns-ws-dialog fieldset > footer { justify-content: space-between }
+.ns-ws-dialog :is(input,select) {
+  background: var(--ns-paper);
+  border: 1px solid var(--ns-rule);
+  border-radius: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+}
+.ns-ws-line > :is(input,select:first-child) { flex: 1 }
+.ns-ws-dialog :is(input,select):focus-visible { outline: 2px solid #658ebf; outline-offset: -2px }
+.ns-ws-dialog button:not(.ns-icon) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  white-space: nowrap;
+  font: inherit;
+}
+.ns-ws-dialog svg { width: 16px; height: 16px }
+.ns-ws-dialog button:is(:hover,[aria-pressed=true],[aria-current=true]) { background: var(--ns-hover) }
+.ns-ws-dialog button.ns-ws-primary { background: var(--ns-ink); color: var(--ns-paper) }
+.ns-ws-dialog .ns-ws-primary:hover { opacity: .85 }
+.ns-ws-dialog button:disabled { opacity: .55; cursor: default }
+.ns-ws-dialog :is(p,small) { font-size: 13px; color: var(--ns-secondary); overflow-wrap: anywhere }
+.ns-ws-dialog p { user-select: text }
+.ns-ws-error, .ns-ws-dialog .ns-ws-error { color: var(--ns-accent); padding: 4px 12px; font-size: 13px }
+.ns-ws-error button { text-decoration: underline }
+.ns-ws-tree { max-height: 45vh; overflow-y: auto; scrollbar-width: thin }
+.ns-ws-tree > p { text-align: center; padding: 20px 0 }
+.ns-ws-row > button:first-child { flex: 1; min-width: 0 }
+.ns-ws-row[draggable=true] > button:first-child { cursor: grab }
+.ns-ws-row > button:first-child > svg:last-child { margin-left: auto; color: var(--ns-accent) }
+.ns-ws-row:not(:hover,:focus-within) > .ns-icon:not([data-fixed=true]) { opacity: 0 }
+.ns-ws-child { padding-left: 22px }
+.ns-ws-child small { color: var(--ns-muted); max-width: 42% }
+.ns-ws-dialog:has(.ns-ws-history-title) { width: min(680px, calc(100vw - 32px)) }
+.ns-ws-history-title small { margin-left: auto }
+.ns-ws-history-title span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--ns-secondary);
+  font-size: 13px;
+}
+.ns-ws-transcript {
+  max-height: 62vh;
+  padding: 12px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  user-select: text;
+  line-height: 1.65;
+}
+.ns-ws-transcript article { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--ns-rule) }
+.ns-ws-transcript article div { white-space: pre-wrap }
+.ns-ws-transcript article small { color: var(--ns-muted) }

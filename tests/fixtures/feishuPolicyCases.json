@@ -1,0 +1,251 @@
+{
+  "regions": [
+    { "name": "missing-defaults-feishu", "input": null, "expect": "feishu" },
+    { "name": "blank-defaults-feishu", "input": "   ", "expect": "feishu" },
+    { "name": "feishu-lower", "input": "feishu", "expect": "feishu" },
+    { "name": "feishu-mixed-case-trim", "input": "  FeiShu  ", "expect": "feishu" },
+    { "name": "lark-mixed-case-trim", "input": "  LaRk ", "expect": "lark" },
+    { "name": "invalid-region", "input": "mars", "expect": null },
+    { "name": "non-string-region", "input": 123, "expect": null }
+  ],
+  "appIds": [
+    { "name": "valid-lower", "input": "cli_0123456789abcdef", "valid": true },
+    { "name": "valid-upper-trim", "input": "  cli_0123456789ABCDEF  ", "valid": true },
+    { "name": "bad-prefix", "input": "bad_0123456789abcdef", "valid": false },
+    { "name": "too-short", "input": "cli_short", "valid": false },
+    { "name": "too-long", "input": "cli_0123456789abcdef0", "valid": false },
+    { "name": "null-app-id", "input": null, "valid": false }
+  ],
+  "allowMembers": [
+    {
+      "name": "missing",
+      "input": null,
+      "strictOk": true,
+      "strictMembers": [],
+      "runtimeOk": true,
+      "runtimeMembers": [],
+      "runtimeRepaired": false
+    },
+    {
+      "name": "empty",
+      "input": [],
+      "strictOk": true,
+      "strictMembers": [],
+      "runtimeOk": true,
+      "runtimeMembers": [],
+      "runtimeRepaired": false
+    },
+    {
+      "name": "trim-lowercase-dedupe-and-name",
+      "input": [
+        { "kind": " Person ", "id": " ou_guest ", "name": " Guest " },
+        { "kind": "person", "id": "ou_guest", "name": "Duplicate" },
+        { "kind": "GROUP", "id": " oc_team ", "name": "  " },
+        { "kind": "group", "id": "oc_team_name", "name": " Team " }
+      ],
+      "strictOk": true,
+      "strictMembers": [
+        { "kind": "person", "id": "ou_guest", "name": "Guest" },
+        { "kind": "group", "id": "oc_team" },
+        { "kind": "group", "id": "oc_team_name", "name": "Team" }
+      ],
+      "runtimeOk": true,
+      "runtimeMembers": [
+        { "kind": "person", "id": "ou_guest", "name": "Guest" },
+        { "kind": "group", "id": "oc_team" },
+        { "kind": "group", "id": "oc_team_name", "name": "Team" }
+      ],
+      "runtimeRepaired": true
+    },
+    {
+      "name": "invalid-mixed",
+      "input": [
+        { "kind": "person", "id": "ou_guest" },
+        { "kind": "robot", "id": "x" }
+      ],
+      "strictOk": false,
+      "strictMembers": null,
+      "runtimeOk": true,
+      "runtimeMembers": [{ "kind": "person", "id": "ou_guest" }],
+      "runtimeRepaired": true
+    },
+    {
+      "name": "non-object-item",
+      "input": [
+        { "kind": "person", "id": "ou_guest" },
+        "ou_bad",
+        null
+      ],
+      "strictOk": false,
+      "strictMembers": null,
+      "runtimeOk": true,
+      "runtimeMembers": [{ "kind": "person", "id": "ou_guest" }],
+      "runtimeRepaired": true
+    },
+    {
+      "name": "wrong-shape-non-array",
+      "input": { "kind": "person", "id": "ou_guest" },
+      "strictOk": false,
+      "strictMembers": null,
+      "runtimeOk": false,
+      "runtimeMembers": null,
+      "runtimeRepaired": false
+    },
+    {
+      "name": "blank-id-only",
+      "input": [{ "kind": "person", "id": "   " }],
+      "strictOk": false,
+      "strictMembers": null,
+      "runtimeOk": true,
+      "runtimeMembers": [],
+      "runtimeRepaired": true
+    },
+    {
+      "name": "oversized-name-omitted",
+      "input": [
+        { "kind": "person", "id": "ou_long_name", "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }
+      ],
+      "strictOk": true,
+      "strictMembers": [{ "kind": "person", "id": "ou_long_name" }],
+      "runtimeOk": true,
+      "runtimeMembers": [{ "kind": "person", "id": "ou_long_name" }],
+      "runtimeRepaired": true
+    }
+  ],
+  "limitMembers": {
+    "kind": "person",
+    "idPrefix": "ou_limit_",
+    "atLimitCount": 200,
+    "overLimitCount": 201
+  },
+  "whitelist": [
+    {
+      "name": "empty-owner-and-members-fails-closed",
+      "config": {},
+      "sender": "ou_owner",
+      "chat": "oc_chat",
+      "allowed": false
+    },
+    {
+      "name": "owner-trimmed-match",
+      "config": { "owner_open_id": "  ou_owner  " },
+      "sender": "  ou_owner  ",
+      "chat": "oc_chat",
+      "allowed": true
+    },
+    {
+      "name": "person-member-trimmed-lowercase",
+      "config": { "allow_members": [{ "kind": " Person ", "id": " ou_guest " }] },
+      "sender": " ou_guest ",
+      "chat": "oc_other",
+      "allowed": true
+    },
+    {
+      "name": "group-member-matches-chat-not-sender",
+      "config": { "allow_members": [{ "kind": "GROUP", "id": " oc_team " }] },
+      "sender": "ou_anyone",
+      "chat": "  oc_team  ",
+      "allowed": true
+    },
+    {
+      "name": "group-id-never-matches-sender",
+      "config": { "allow_members": [{ "kind": "group", "id": "oc_team" }] },
+      "sender": "oc_team",
+      "chat": "oc_other",
+      "allowed": false
+    },
+    {
+      "name": "mixed-invalid-repaired-admits-valid-member",
+      "config": {
+        "owner_open_id": "ou_owner",
+        "allow_members": [
+          { "kind": "person", "id": "ou_guest" },
+          { "kind": "robot", "id": "x" }
+        ]
+      },
+      "sender": "ou_guest",
+      "chat": "oc_chat",
+      "allowed": true
+    },
+    {
+      "name": "mixed-invalid-repaired-still-rejects-stranger",
+      "config": {
+        "owner_open_id": "ou_owner",
+        "allow_members": [
+          { "kind": "person", "id": "ou_guest" },
+          { "kind": "robot", "id": "x" }
+        ]
+      },
+      "sender": "ou_stranger",
+      "chat": "oc_chat",
+      "allowed": false
+    },
+    {
+      "name": "non-array-members-fail-closed-even-with-owner",
+      "config": {
+        "owner_open_id": "ou_owner",
+        "allow_members": { "kind": "person", "id": "ou_guest" }
+      },
+      "sender": "ou_owner",
+      "chat": "oc_chat",
+      "allowed": false
+    },
+    {
+      "name": "over-limit-members-fail-closed-even-with-owner",
+      "config": {
+        "owner_open_id": "ou_owner",
+        "allow_members_generated": {
+          "kind": "person",
+          "idPrefix": "ou_limit_",
+          "count": 201
+        }
+      },
+      "sender": "ou_owner",
+      "chat": "oc_chat",
+      "allowed": false
+    },
+    {
+      "name": "allow-all-bypasses-malformed-list",
+      "config": {
+        "allow_all_senders": true,
+        "allow_members": [{ "kind": "robot", "id": "x" }]
+      },
+      "sender": "ou_anyone",
+      "chat": "oc_chat",
+      "allowed": true
+    }
+  ],
+  "mentions": [
+    {
+      "name": "mixed-shapes-trim-invalid-dropped",
+      "input": [
+        { "key": " @_user_1 ", "name": " Cats Bot ", "id": { "open_id": " ou_bot " } },
+        { "key": "@_user_2", "name": "Flat", "openId": " ou_guest " },
+        { "open_id": " ou_flat_id " },
+        null,
+        "bad",
+        { "key": " ", "name": " ", "id": {} },
+        { "key": "   ", "openId": 123, "id": { "open_id": null } }
+      ],
+      "expect": [
+        { "key": "@_user_1", "name": "Cats Bot", "open_id": "ou_bot" },
+        { "key": "@_user_2", "name": "Flat", "open_id": "ou_guest" },
+        { "key": "", "name": "", "open_id": "ou_flat_id" }
+      ]
+    },
+    {
+      "name": "non-array-mentions",
+      "input": "not-a-list",
+      "expect": []
+    }
+  ],
+  "mentionsLimit": {
+    "rawCount": 51,
+    "expectedCount": 50
+  },
+  "mentionsBounds": {
+    "keyLimit": 100,
+    "nameLimit": 200,
+    "openIdLimit": 200
+  }
+}
