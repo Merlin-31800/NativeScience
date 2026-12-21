@@ -63,3 +63,5 @@ Local modifications to `index.mjs` (2026-08, GenOffice):
   plot with SetClipRect and widen the clip back with SetClipRegion; the region
   never resolved, so titles, legends and axis labels outside the plot area
   vanished
+
+Native Science DW-001 additionally adopts the GDI pen scaling, WMF code-page and text advance handling, EMF text alignment and glyph placement, and symbol decoding callback from GenOffice Docs 0688a850 (Copyright 2026 Mainfunc, Inc., Apache-2.0).

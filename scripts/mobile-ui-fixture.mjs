@@ -11,12 +11,12 @@ import {
 export async function installMobileUiFixture(
   page,
   localOrigin,
-  { longHistory = false, files = false, createStream } = {},
+  { longHistory = false, files = false, createStream, sample=false } = {},
 ) {
   const fileFixture = files ? await createMobileFileFixture(page) : undefined;
   const box = generateKeyPair(),
     hostId = randomUUID(),
-    workspace = fileFixture?.workspace || "D:/QA/mobile-project";
+    workspace = sample ? "D:/QA/paseo" : fileFixture?.workspace || "D:/QA/mobile-project";
   let phone,
     peer,
     seq = 1,
@@ -26,7 +26,7 @@ export async function installMobileUiFixture(
     calls = [],
     sessions = ["A", "B"].map((label) => ({
       id: randomUUID(),
-      title: `会话 ${label}`,
+      title: sample && label==="A"?"Add jitter to reconnect backoff":`会话 ${label}`,
       workspacePath: workspace,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -184,6 +184,9 @@ export async function installMobileUiFixture(
           if (stream?.rpc[method]) {
             try {
               result = await stream.rpc[method](params);
+              if (fileFixture && method === "capabilities.get") {
+                result = { ...result, ...await fileFixture.request(method, params) };
+              }
             } catch (error) {
               if (!error.code || error.code === "ERR_ASSERTION") throw error;
               await send({
@@ -199,7 +202,11 @@ export async function installMobileUiFixture(
             method.startsWith("git.")
           ) {
             try {
-              result = await fileFixture.request(method, params);
+              // Map the demo alias only to the isolated test repository.
+              result = await fileFixture.request(method,
+                sample && params?.workspace === workspace
+                  ? { ...params, workspace: fileFixture.workspace }
+                  : params);
             } catch (error) {
               await send({
                 type: "response",

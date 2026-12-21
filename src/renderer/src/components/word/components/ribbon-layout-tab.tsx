@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { type SectionSettings } from '@genoffice/docx-engine'
+import { LengthInput } from './LengthInput'
 import { WRAP_OPTIONS } from './ContextMenu'
 import { MarginDialog, cmFromTwips, marginsFitPage, type PageMargins } from './MarginDialog'
 import { useI18n, type StringKey } from '../i18n/locale'
@@ -189,59 +190,83 @@ export function LayoutTab({
     setDropdown(() => null)
   }
 
-  /** selection captured when a pt field takes focus (commit target on blur) */
-  const ptInputTargetRef = useRef<{ from: number; to: number } | null>(null)
-  /** min < 0 only for the indent fields: Word permits negative indents (text
-   *  into the margin, r116/r131) while spacing stays non-negative. Commit on
-   *  Enter/blur (not per keystroke): a controlled input resets the transient
-   *  "-" while a negative number is being typed, eating the minus sign. */
-  const ptInput = (attr: string, title: string, min = 0) => {
+  /** selection captured when a field takes focus (commit target on blur) */
+  const inputTargetRef = useRef<{ from: number; to: number } | null>(null)
+  const commitPara = (attr: string, twips: number | null) => {
+    const target = inputTargetRef.current
+    setParaAttrs(editor, { [attr]: twips ? twips : null }, target ?? undefined)
+  }
+  // the paragraphs the entry is FOR: by blur, a click may already have
+  // moved the live selection elsewhere
+  const captureTarget = () => {
+    const { from, to } = editor.state.selection
+    inputTargetRef.current = { from, to }
+  }
+  // Enter-blur (no relatedTarget) hands focus back to the editor; a blur
+  // INTO another control must not steal it back
+  const releaseTarget = (e: { relatedTarget: EventTarget | null }) => {
+    inputTargetRef.current = null
+    if (!e.relatedTarget) editor.commands.focus()
+  }
+  // selection identity in the key: a commit that leaves the LIVE selection's
+  // value unchanged must still remount the field, or it keeps showing the
+  // number just applied to a different paragraph. The value itself stays out
+  // of the length field's key: an arrow-key step commits without remounting.
+  const fieldKey = (attr: string, shown?: number) =>
+    `${attr}:${shown ?? ''}:${hasDoc}:${editor.state.selection.from}`
+  /** Word shows indents in the measurement unit and permits negative ones
+   *  (text into the margin); the ribbon bounds them by the page width. */
+  const indentInput = (attr: string, title: string, caption: string) => {
+    const twips = Number(paraAttrs[attr]) || 0
+    const bound = section?.pageWidth ?? 12240
+    return (
+      <label className="layout-num" data-tip={title}>
+        <span>{caption}</span>
+        <LengthInput
+          key={fieldKey(attr)}
+          value={twips}
+          min={-bound}
+          max={bound}
+          disabled={!hasDoc}
+          ariaLabel={title}
+          onCommit={(next) => commitPara(attr, next)}
+          onEnter={() => (document.activeElement as HTMLElement | null)?.blur()}
+          onFocus={captureTarget}
+          onBlur={releaseTarget}
+        />
+      </label>
+    )
+  }
+  // Spacing remains in points.
+  const ptInput = (attr: string, title: string) => {
     const twips = Number(paraAttrs[attr]) || 0
     const shown = Math.round(twips * PT_PER_TWIP)
-    // selection identity in the key: a commit that leaves the LIVE
-    // selection's value unchanged must still remount the field, or it keeps
-    // showing the number just applied to a different paragraph
-    const selFrom = editor.state.selection.from
     return (
       <label className="layout-num" data-tip={title}>
         <span>{title}</span>
         <input
           type="number"
-          min={min}
+          min={0}
           max={400}
           step={1}
           disabled={!hasDoc}
-          key={`${attr}:${shown}:${hasDoc}:${selFrom}`}
+          key={fieldKey(attr, shown)}
           defaultValue={shown}
           onKeyDown={(e) => {
             if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
           }}
-          // the paragraphs the entry is FOR: by blur, a click may already have
-          // moved the live selection elsewhere
-          onFocus={() => {
-            const { from, to } = editor.state.selection
-            ptInputTargetRef.current = { from, to }
-          }}
+          onFocus={captureTarget}
           onBlur={(e) => {
-            const target = ptInputTargetRef.current
-            ptInputTargetRef.current = null
             const raw = e.target.value.trim()
-            const pt = raw === '' ? 0 : Math.min(400, Math.max(min, Number(raw)))
+            const pt = raw === '' ? 0 : Math.min(400, Math.max(0, Number(raw)))
             if (Number.isFinite(pt)) {
               // clamped input keeps the typed text (uncontrolled): sync it back
               if (String(pt) !== raw) e.target.value = String(pt)
               if (Math.round(pt / PT_PER_TWIP) !== twips) {
-                setParaAttrs(
-                  editor,
-                  { [attr]: pt !== 0 ? Math.round(pt / PT_PER_TWIP) : null },
-                  target ?? undefined,
-                )
+                commitPara(attr, Math.round(pt / PT_PER_TWIP))
               }
             }
-            // regardless of whether anything changed: Enter-blur (no
-            // relatedTarget) hands focus back to the editor; a blur INTO
-            // another control must not steal it back
-            if (!e.relatedTarget) editor.commands.focus()
+            releaseTarget(e)
           }}
         />
         <span className="layout-unit">pt</span>
@@ -492,9 +517,10 @@ export function LayoutTab({
 
       <div className="ribbon-group">
         <div className="ribbon-group-items layout-para">
-          <div className="layout-col">
-            {ptInput('indentLeft', t('ribbonIndentLeft'), -400)}
-            {ptInput('indentRight', t('ribbonIndentRight'), -400)}
+          <div className="layout-col layout-indent">
+            <span className="layout-col-head">{t('ribbonParaIndent')}</span>
+            {indentInput('indentLeft', t('ribbonIndentLeft'), t('ribbonParaLeft'))}
+            {indentInput('indentRight', t('ribbonIndentRight'), t('ribbonParaRight'))}
           </div>
           <div className="layout-col">
             {ptInput('spaceBefore', t('ribbonSpaceBefore'))}

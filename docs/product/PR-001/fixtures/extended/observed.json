@@ -1,0 +1,2550 @@
+{
+  "task": "task_eca4261deab7",
+  "scope": "Chrome, PDF.js legacy, synthetic documents only",
+  "started": "2026-12-18T18:26:20.483Z",
+  "versions": {
+    "node": "v20.19.1",
+    "electron": "34.5.8",
+    "playwright": "1.65.0",
+    "pdfjs": "4.10.38",
+    "chrome": "159.0.8154.108"
+  },
+  "hashes": {
+    "extended.json": "7365e93502870db095fa1332f89b1d5880550e5921d440dde8e6ca78ec137bae",
+    "extended-ink.json.gz": "333ddc3a3c7a11633bbb619ff2954b2e864d6e2a569eaced7c615a63f988a9ee",
+    "mixed.pdf": "df0242bdbaac71036fa185b8defe7e56494fa6bfe0648e5eddae9a16a4c61eb3",
+    "frame.pdf": "b66ca3655777659da4f1306e3004bada5f594ff3f9b1a26f2e937577ea27ea8d",
+    "long-30.pdf": "ae3c67973caa7763468c5713202c2c21eee6951c83474f2b728ec8ec16e7040b"
+  },
+  "pages": [
+    {
+      "doc": "mixed",
+      "page0": 0,
+      "view": [
+        0,
+        0,
+        560,
+        340
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 4,
+      "textSHA256": "c690b81dc8bd06f8d5c94d28cad438f7c2fa6823425b585daa33ae1da7550a95",
+      "mismatch": [],
+      "maxWidthError": 2.842170943040401e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "frame",
+      "page0": 0,
+      "view": [
+        20,
+        30,
+        420,
+        310
+      ],
+      "userUnit": 2,
+      "rotate": 90,
+      "lines": 2,
+      "textSHA256": "600a4380aa7b77f02493e2a9f0382997be25c0cd05b64b7e9e180c1e26a7d5fe",
+      "mismatch": [],
+      "maxWidthError": 2.842170943040401e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 0,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "1a887bce77a625d2f6be9ae00dd1c4998d9639f17f2ea602d66f658412293561",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 1,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "f10f214bb739c0cc358a004642ccf22b0e69131f778ed662c6ad162a02b03ec2",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 2,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "8050887cd3e354437ef2625126580606ad2106953b9be9f8278fdf0d336d304d",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 3,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "c76043d0847ace0517aadb1de824f4785683a6199b36f02fed48894b85868f42",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 4,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "07047922d88143f452182698bb92a751946603e002cc1e68f81a6ceac19d2cb4",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 5,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "ff4c2d75c9276f2a249aa221087aae0380d06e522e2fadaedeb867fa7309bf5e",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 6,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "c8b41aa0f956e5bf634053d377905e4795cc7ec46af44f270060273ef1b02488",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 7,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "614e4b2b4aab4371a049a32d304df0045228fab62c59de3d12f0c9961a8ecedd",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 8,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "ea78a97446046aa11d3a8b478f4ee2a4be38f0d18256026fee79e265c3cde7a3",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 9,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "b1a7d33124dbb9dd00e546245f19b2eab240a3c6498ea2814081b76de5730973",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 10,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "19fd3589703754ebca802eb6e1e9bf31c461d494e1d78876ed679cb3631d4cfc",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 11,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "e1f9efb868f7c9434aeff62194600d355e6827acdd8310e6065f11bdcce3fe66",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 12,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "8e7bc956f1f7dc5950f6e928ff5816858459cd49c1cf90d8e79ef3835aae70e4",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 13,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "786a16354ba5b4c40f06e707a96b4f577548d441a21025b0e381303dd247a9a0",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 14,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "d49fff54a9e66d6d7515fbf47749de2706f6a9c8a7dd8a2d701c46e6c605d0a6",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 15,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "ba9ecf5d3a2df2d2585c0f964c41e2d554d7d1ccd36e39b52334911ba57eac25",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 16,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "7cabedcd953a74af4b1bb2ee343a1c42dd07252aa4852d581edb77d3d5208549",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 17,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "a1ab1e18a3853b7fecd18128d4f15efa64bd8d6798ed3b7d3729e17bf2538781",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 18,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "3dcc522e4d114225a2d903fa312fe269ba660927c8a35b9631e963f6dfffaeb3",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 19,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "4183a3ebf8f2ea55f5e1246fac9294474188e601a5d3b2685743a77518d74a7e",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 20,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "63ae10ab3f51fb1f7ca54ebcd7e0292ade78cf4f3b18d81a1e54f29b2e205d15",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 21,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "1e2f4419e93731c27ab35a0157c0b4d5a89b93a1a5f2c44bbf972e52b5f82102",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 22,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "a24db467eb1b4e0e882b3a655b45ddbe5a0599af2da87100f8366d8b481c0237",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 23,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "ebb639935a3bb31bd131e8d666ba51f8db855adc9c3205915f6b47952fb152b4",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 24,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "a5e65074af110b23162cd448527525e2e24c73fabd3e1d4ef59d126ae0494d84",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 25,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "fc5677a8c794f1ad62dd06e4a1cc803da29183bf9ec02ac87025aa95b0e72532",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 26,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "7aaf90ce6fca872d0a27e6ad354cadea7761f788cd85243b1cb83d9eca1bbf23",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 27,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "b6f3068f244d24d92ffe1eaa2e1cfb44f98572cf2f2a8809c9ba1c79bdb6b8e0",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 28,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "4a62df732c061e52b20cfbd03e612f1a93545beefa0bbcdf28d2c0ad68410b37",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    },
+    {
+      "doc": "long-30",
+      "page0": 29,
+      "view": [
+        0,
+        0,
+        540,
+        760
+      ],
+      "userUnit": 1,
+      "rotate": 0,
+      "lines": 21,
+      "textSHA256": "29fc08d5e1c3008013fa762cb46808f78da2f472e067e940bca9b68e0dce90a2",
+      "mismatch": [],
+      "maxWidthError": 5.684341886080802e-14,
+      "exact": true,
+      "positionError": 0
+    }
+  ],
+  "drags": [
+    {
+      "doc": "mixed",
+      "key": "whole",
+      "route": "source",
+      "reverse": false,
+      "points": [
+        [
+          61,
+          124.96000000000001
+        ],
+        [
+          391.496,
+          124.96000000000001
+        ]
+      ],
+      "expected": "岸边，Wiill WWW；风向变了。",
+      "raw": "岸边，Wiill WWW；风向变了",
+      "offsets": [
+        0,
+        17
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              36,
+              96.359375,
+              356.31158447265625,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "mixed",
+      "key": "whole",
+      "route": "source",
+      "reverse": true,
+      "points": [
+        [
+          391.496,
+          124.96000000000001
+        ],
+        [
+          61,
+          124.96000000000001
+        ]
+      ],
+      "expected": "岸边，Wiill WWW；风向变了。",
+      "raw": "岸边，Wiill WWW；风向变了",
+      "offsets": [
+        17,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              36,
+              96.359375,
+              356.31158447265625,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "mixed",
+      "key": "whole",
+      "route": "dom",
+      "reverse": false,
+      "points": [
+        [
+          61,
+          127.859375
+        ],
+        [
+          403.1602783203125,
+          127.859375
+        ]
+      ],
+      "expected": "岸边，Wiill WWW；风向变了。",
+      "raw": "岸边，Wiill WWW；风向变了。",
+      "offsets": [
+        0,
+        18
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              36,
+              96.359375,
+              380.1602783203125,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "mixed",
+      "key": "whole",
+      "route": "dom",
+      "reverse": true,
+      "points": [
+        [
+          403.1602783203125,
+          127.859375
+        ],
+        [
+          61,
+          127.859375
+        ]
+      ],
+      "expected": "岸边，Wiill WWW；风向变了。",
+      "raw": "岸边，Wiill WWW；风向变了。",
+      "offsets": [
+        18,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              36,
+              96.359375,
+              380.1602783203125,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 1735,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "mixed",
+      "key": "inner",
+      "route": "source",
+      "reverse": false,
+      "points": [
+        [
+          109,
+          124.96000000000001
+        ],
+        [
+          271.496,
+          124.96000000000001
+        ]
+      ],
+      "expected": "，Wiill WWW；",
+      "raw": "，Wiill WWW",
+      "offsets": [
+        2,
+        12
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              83.6973876953125,
+              96.359375,
+              237.068115234375,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "mixed",
+      "key": "inner",
+      "route": "source",
+      "reverse": true,
+      "points": [
+        [
+          271.496,
+          124.96000000000001
+        ],
+        [
+          109,
+          124.96000000000001
+        ]
+      ],
+      "expected": "，Wiill WWW；",
+      "raw": "，Wiill WWW",
+      "offsets": [
+        12,
+        2
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              83.6973876953125,
+              96.359375,
+              237.068115234375,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "mixed",
+      "key": "inner",
+      "route": "dom",
+      "reverse": false,
+      "points": [
+        [
+          108.6973876953125,
+          127.859375
+        ],
+        [
+          283.91680908203125,
+          127.859375
+        ]
+      ],
+      "expected": "，Wiill WWW；",
+      "raw": "，Wiill WWW；",
+      "offsets": [
+        2,
+        13
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              83.6973876953125,
+              96.359375,
+              260.91680908203125,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 78
+          },
+          "control": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "mixed",
+      "key": "inner",
+      "route": "dom",
+      "reverse": true,
+      "points": [
+        [
+          283.91680908203125,
+          127.859375
+        ],
+        [
+          108.6973876953125,
+          127.859375
+        ]
+      ],
+      "expected": "，Wiill WWW；",
+      "raw": "，Wiill WWW；",
+      "offsets": [
+        13,
+        2
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              83.6973876953125,
+              96.359375,
+              260.91680908203125,
+              127.359375
+            ]
+          ],
+          "native": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 78
+          },
+          "control": {
+            "pixels": 753,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-001",
+      "route": "source",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          119.55999999999997
+        ],
+        [
+          288.524,
+          119.55999999999997
+        ]
+      ],
+      "expected": "观察点 SITE001，记录从这里开始。",
+      "raw": "观察点 SITE001，记录从这里开始",
+      "offsets": [
+        0,
+        19
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              42,
+              95.5625,
+              250.0584716796875,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 773,
+            "miss": 9,
+            "beyond1": 7,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 773,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-001",
+      "route": "source",
+      "reverse": true,
+      "points": [
+        [
+          288.524,
+          119.55999999999997
+        ],
+        [
+          67,
+          119.55999999999997
+        ]
+      ],
+      "expected": "观察点 SITE001，记录从这里开始。",
+      "raw": "",
+      "offsets": [
+        0,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [],
+          "native": {
+            "pixels": 773,
+            "miss": 773,
+            "beyond1": 773,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 773,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-001",
+      "route": "dom",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          121.0625
+        ],
+        [
+          286.88275146484375,
+          121.0625
+        ]
+      ],
+      "expected": "观察点 SITE001，记录从这里开始。",
+      "raw": "观察点 SITE001，记录从这里开始。",
+      "offsets": [
+        0,
+        20
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              42,
+              95.5625,
+              263.88275146484375,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 773,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 773,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-001",
+      "route": "dom",
+      "reverse": true,
+      "points": [
+        [
+          286.88275146484375,
+          121.0625
+        ],
+        [
+          67,
+          121.0625
+        ]
+      ],
+      "expected": "观察点 SITE001，记录从这里开始。",
+      "raw": "观察点 SITE001，记录从这里开始。",
+      "offsets": [
+        20,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 0,
+          "rects": [
+            [
+              42,
+              95.5625,
+              263.88275146484375,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 773,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 773,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-015",
+      "route": "source",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          119.55999999999997
+        ],
+        [
+          288.524,
+          119.55999999999997
+        ]
+      ],
+      "expected": "观察点 SITE015，记录从这里开始。",
+      "raw": "观察点 SITE015，记录从这里开始",
+      "offsets": [
+        0,
+        19
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [
+            [
+              42,
+              95.5625,
+              250.0584716796875,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 764,
+            "miss": 9,
+            "beyond1": 7,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 764,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-015",
+      "route": "source",
+      "reverse": true,
+      "points": [
+        [
+          288.524,
+          119.55999999999997
+        ],
+        [
+          67,
+          119.55999999999997
+        ]
+      ],
+      "expected": "观察点 SITE015，记录从这里开始。",
+      "raw": "",
+      "offsets": [
+        0,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [],
+          "native": {
+            "pixels": 764,
+            "miss": 764,
+            "beyond1": 764,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 764,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-015",
+      "route": "dom",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          121.0625
+        ],
+        [
+          286.88275146484375,
+          121.0625
+        ]
+      ],
+      "expected": "观察点 SITE015，记录从这里开始。",
+      "raw": "观察点 SITE015，记录从这里开始。",
+      "offsets": [
+        0,
+        20
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [
+            [
+              42,
+              95.5625,
+              263.88275146484375,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 764,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 764,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-015",
+      "route": "dom",
+      "reverse": true,
+      "points": [
+        [
+          286.88275146484375,
+          121.0625
+        ],
+        [
+          67,
+          121.0625
+        ]
+      ],
+      "expected": "观察点 SITE015，记录从这里开始。",
+      "raw": "观察点 SITE015，记录从这里开始。",
+      "offsets": [
+        20,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [
+            [
+              42,
+              95.5625,
+              263.88275146484375,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 764,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 764,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-030",
+      "route": "source",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          119.55999999999997
+        ],
+        [
+          288.524,
+          119.55999999999997
+        ]
+      ],
+      "expected": "观察点 SITE030，记录从这里开始。",
+      "raw": "观察点 SITE030，记录从这里开始",
+      "offsets": [
+        0,
+        19
+      ],
+      "parts": [
+        {
+          "page0": 29,
+          "rects": [
+            [
+              42,
+              95.5625,
+              250.0584716796875,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 774,
+            "miss": 9,
+            "beyond1": 7,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 774,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-030",
+      "route": "source",
+      "reverse": true,
+      "points": [
+        [
+          288.524,
+          119.55999999999997
+        ],
+        [
+          67,
+          119.55999999999997
+        ]
+      ],
+      "expected": "观察点 SITE030，记录从这里开始。",
+      "raw": "",
+      "offsets": [
+        0,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 29,
+          "rects": [],
+          "native": {
+            "pixels": 774,
+            "miss": 774,
+            "beyond1": 774,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 774,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-030",
+      "route": "dom",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          121.0625
+        ],
+        [
+          286.88275146484375,
+          121.0625
+        ]
+      ],
+      "expected": "观察点 SITE030，记录从这里开始。",
+      "raw": "观察点 SITE030，记录从这里开始。",
+      "offsets": [
+        0,
+        20
+      ],
+      "parts": [
+        {
+          "page0": 29,
+          "rects": [
+            [
+              42,
+              95.5625,
+              263.88275146484375,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 774,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 774,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "long-30",
+      "key": "marker-030",
+      "route": "dom",
+      "reverse": true,
+      "points": [
+        [
+          286.88275146484375,
+          121.0625
+        ],
+        [
+          67,
+          121.0625
+        ]
+      ],
+      "expected": "观察点 SITE030，记录从这里开始。",
+      "raw": "观察点 SITE030，记录从这里开始。",
+      "offsets": [
+        20,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 29,
+          "rects": [
+            [
+              42,
+              95.5625,
+              263.88275146484375,
+              114.5625
+            ]
+          ],
+          "native": {
+            "pixels": 774,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          },
+          "control": {
+            "pixels": 774,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": true
+    },
+    {
+      "doc": "long-30",
+      "key": "across",
+      "route": "source",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          400.47999999999996
+        ],
+        [
+          299.403,
+          555.26
+        ]
+      ],
+      "expected": "本节末行 END015，下一步核对测点。\n第 016 节 渡口的水位与风向",
+      "raw": "本节末行 END015，下一步核对测点。\n第 15 页\n河岸样带观察手册\n第 016 节 渡口的水位与风向",
+      "offsets": [
+        0,
+        16
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [
+            [
+              42,
+              678.1875,
+              246.11834716796875,
+              694.1875
+            ],
+            [
+              246.015625,
+              729.8125,
+              282.54290771484375,
+              739.8125
+            ],
+            [
+              246.015625,
+              727.8125,
+              282.54290771484375,
+              741.8125
+            ]
+          ],
+          "native": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 97
+          },
+          "control": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        },
+        {
+          "page0": 15,
+          "rects": [
+            [
+              42,
+              17.78125,
+              122,
+              27.78125
+            ],
+            [
+              42,
+              15.78125,
+              122,
+              29.78125
+            ],
+            [
+              42,
+              53.453125,
+              279.1263427734375,
+              78.453125
+            ]
+          ],
+          "native": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 251
+          },
+          "control": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "across",
+      "route": "source",
+      "reverse": true,
+      "points": [
+        [
+          299.403,
+          555.26
+        ],
+        [
+          67,
+          400.47999999999996
+        ]
+      ],
+      "expected": "本节末行 END015，下一步核对测点。\n第 016 节 渡口的水位与风向",
+      "raw": "本节末行 END015，下一步核对测点。\n第 15 页\n河岸样带观察手册\n第 016 节 渡口的水位与风向",
+      "offsets": [
+        16,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [
+            [
+              42,
+              678.1875,
+              246.11834716796875,
+              694.1875
+            ],
+            [
+              246.015625,
+              729.8125,
+              282.54290771484375,
+              739.8125
+            ],
+            [
+              246.015625,
+              727.8125,
+              282.54290771484375,
+              741.8125
+            ]
+          ],
+          "native": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 97
+          },
+          "control": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        },
+        {
+          "page0": 15,
+          "rects": [
+            [
+              42,
+              17.78125,
+              122,
+              27.78125
+            ],
+            [
+              42,
+              15.78125,
+              122,
+              29.78125
+            ],
+            [
+              42,
+              53.453125,
+              279.1263427734375,
+              78.453125
+            ]
+          ],
+          "native": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 251
+          },
+          "control": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "across",
+      "route": "dom",
+      "reverse": false,
+      "points": [
+        [
+          67,
+          402.1875
+        ],
+        [
+          302.1263427734375,
+          557.953125
+        ]
+      ],
+      "expected": "本节末行 END015，下一步核对测点。\n第 016 节 渡口的水位与风向",
+      "raw": "本节末行 END015，下一步核对测点。\n第 15 页\n河岸样带观察手册\n第 016 节 渡口的水位与风向",
+      "offsets": [
+        0,
+        16
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [
+            [
+              42,
+              678.1875,
+              246.11834716796875,
+              694.1875
+            ],
+            [
+              246.015625,
+              729.8125,
+              282.54290771484375,
+              739.8125
+            ],
+            [
+              246.015625,
+              727.8125,
+              282.54290771484375,
+              741.8125
+            ]
+          ],
+          "native": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 97
+          },
+          "control": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        },
+        {
+          "page0": 15,
+          "rects": [
+            [
+              42,
+              17.78125,
+              122,
+              27.78125
+            ],
+            [
+              42,
+              15.78125,
+              122,
+              29.78125
+            ],
+            [
+              42,
+              53.453125,
+              279.1263427734375,
+              78.453125
+            ]
+          ],
+          "native": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 251
+          },
+          "control": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    },
+    {
+      "doc": "long-30",
+      "key": "across",
+      "route": "dom",
+      "reverse": true,
+      "points": [
+        [
+          302.1263427734375,
+          557.953125
+        ],
+        [
+          67,
+          402.1875
+        ]
+      ],
+      "expected": "本节末行 END015，下一步核对测点。\n第 016 节 渡口的水位与风向",
+      "raw": "本节末行 END015，下一步核对测点。\n第 15 页\n河岸样带观察手册\n第 016 节 渡口的水位与风向",
+      "offsets": [
+        16,
+        0
+      ],
+      "parts": [
+        {
+          "page0": 14,
+          "rects": [
+            [
+              42,
+              678.1875,
+              246.11834716796875,
+              694.1875
+            ],
+            [
+              246.015625,
+              729.8125,
+              282.54290771484375,
+              739.8125
+            ],
+            [
+              246.015625,
+              727.8125,
+              282.54290771484375,
+              741.8125
+            ]
+          ],
+          "native": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 97
+          },
+          "control": {
+            "pixels": 531,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        },
+        {
+          "page0": 15,
+          "rects": [
+            [
+              42,
+              17.78125,
+              122,
+              27.78125
+            ],
+            [
+              42,
+              15.78125,
+              122,
+              29.78125
+            ],
+            [
+              42,
+              53.453125,
+              279.1263427734375,
+              78.453125
+            ]
+          ],
+          "native": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 251
+          },
+          "control": {
+            "pixels": 1154,
+            "miss": 0,
+            "beyond1": 0,
+            "wrong": 0
+          }
+        }
+      ],
+      "exactText": false
+    }
+  ],
+  "frames": [
+    {
+      "extra": 0,
+      "rotation": 90,
+      "scale": 1,
+      "width": 560,
+      "height": 800,
+      "point": [
+        420,
+        200
+      ],
+      "transform": [
+        0,
+        2,
+        2,
+        0,
+        -60,
+        -40
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          412.8,
+          200
+        ],
+        [
+          412.8,
+          417.116
+        ],
+        [
+          456,
+          417.116
+        ],
+        [
+          456,
+          200
+        ]
+      ],
+      "corners": [
+        [
+          412.8,
+          200
+        ],
+        [
+          412.8,
+          417.11599999999993
+        ],
+        [
+          456,
+          417.11599999999993
+        ],
+        [
+          456,
+          200
+        ]
+      ],
+      "cssBox": [
+        412.796875,
+        200,
+        455.984375,
+        417.109375
+      ],
+      "pointError": 0,
+      "cornerError": 5.684341886080802e-14,
+      "cssError": 0.015625,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 1465,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 1505,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    },
+    {
+      "extra": 0,
+      "rotation": 90,
+      "scale": 1.25,
+      "width": 700,
+      "height": 1000,
+      "point": [
+        525,
+        250
+      ],
+      "transform": [
+        0,
+        2.5,
+        2.5,
+        0,
+        -75,
+        -50
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          516,
+          250
+        ],
+        [
+          516,
+          521.395
+        ],
+        [
+          570,
+          521.395
+        ],
+        [
+          570,
+          250
+        ]
+      ],
+      "corners": [
+        [
+          516,
+          250
+        ],
+        [
+          516,
+          521.3949999999999
+        ],
+        [
+          570,
+          521.3949999999999
+        ],
+        [
+          570,
+          250
+        ]
+      ],
+      "cssBox": [
+        516,
+        250,
+        570,
+        521.390625
+      ],
+      "pointError": 0,
+      "cornerError": 1.1368683772161603e-13,
+      "cssError": 0.00437499999998181,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 2299,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 2339,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    },
+    {
+      "extra": 90,
+      "rotation": 180,
+      "scale": 1,
+      "width": 800,
+      "height": 560,
+      "point": [
+        600,
+        420
+      ],
+      "transform": [
+        -2,
+        0,
+        0,
+        2,
+        840,
+        -60
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          600,
+          412.8
+        ],
+        [
+          382.884,
+          412.8
+        ],
+        [
+          382.884,
+          456
+        ],
+        [
+          600,
+          456
+        ]
+      ],
+      "corners": [
+        [
+          600,
+          412.8
+        ],
+        [
+          382.88400000000007,
+          412.8
+        ],
+        [
+          382.88400000000007,
+          456
+        ],
+        [
+          600,
+          456
+        ]
+      ],
+      "cssBox": [
+        382.875,
+        412.796875,
+        599.984375,
+        455.984375
+      ],
+      "pointError": 0,
+      "cornerError": 5.684341886080802e-14,
+      "cssError": 0.015625,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 1478,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 1511,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    },
+    {
+      "extra": 90,
+      "rotation": 180,
+      "scale": 1.25,
+      "width": 1000,
+      "height": 700,
+      "point": [
+        750,
+        525
+      ],
+      "transform": [
+        -2.5,
+        0,
+        0,
+        2.5,
+        1050,
+        -75
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          750,
+          516
+        ],
+        [
+          478.605,
+          516
+        ],
+        [
+          478.605,
+          570
+        ],
+        [
+          750,
+          570
+        ]
+      ],
+      "corners": [
+        [
+          750,
+          516
+        ],
+        [
+          478.60500000000013,
+          516
+        ],
+        [
+          478.60500000000013,
+          570
+        ],
+        [
+          750,
+          570
+        ]
+      ],
+      "cssBox": [
+        478.59375,
+        516,
+        749.984375,
+        570
+      ],
+      "pointError": 0,
+      "cornerError": 1.1368683772161603e-13,
+      "cssError": 0.015625,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 2271,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 2350,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    },
+    {
+      "extra": 180,
+      "rotation": 270,
+      "scale": 1,
+      "width": 560,
+      "height": 800,
+      "point": [
+        140,
+        600
+      ],
+      "transform": [
+        0,
+        -2,
+        -2,
+        0,
+        620,
+        840
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          147.2,
+          600
+        ],
+        [
+          147.2,
+          382.884
+        ],
+        [
+          104,
+          382.884
+        ],
+        [
+          104,
+          600
+        ]
+      ],
+      "corners": [
+        [
+          147.2,
+          600
+        ],
+        [
+          147.2,
+          382.88400000000007
+        ],
+        [
+          104,
+          382.88400000000007
+        ],
+        [
+          104,
+          600
+        ]
+      ],
+      "cssBox": [
+        104,
+        382.875,
+        147.1875,
+        599.984375
+      ],
+      "pointError": 0,
+      "cornerError": 5.684341886080802e-14,
+      "cssError": 0.015625,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 1460,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 1506,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    },
+    {
+      "extra": 180,
+      "rotation": 270,
+      "scale": 1.25,
+      "width": 700,
+      "height": 1000,
+      "point": [
+        175,
+        750
+      ],
+      "transform": [
+        0,
+        -2.5,
+        -2.5,
+        0,
+        775,
+        1050
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          184,
+          750
+        ],
+        [
+          184,
+          478.605
+        ],
+        [
+          130,
+          478.605
+        ],
+        [
+          130,
+          750
+        ]
+      ],
+      "corners": [
+        [
+          184,
+          750
+        ],
+        [
+          184,
+          478.60500000000013
+        ],
+        [
+          130,
+          478.60500000000013
+        ],
+        [
+          130,
+          750
+        ]
+      ],
+      "cssBox": [
+        130,
+        478.59375,
+        184,
+        749.984375
+      ],
+      "pointError": 0,
+      "cornerError": 1.1368683772161603e-13,
+      "cssError": 0.015625,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 2303,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 2333,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    },
+    {
+      "extra": 270,
+      "rotation": 0,
+      "scale": 1,
+      "width": 800,
+      "height": 560,
+      "point": [
+        200,
+        140
+      ],
+      "transform": [
+        2,
+        0,
+        0,
+        -2,
+        -40,
+        620
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          200,
+          147.2
+        ],
+        [
+          417.116,
+          147.2
+        ],
+        [
+          417.116,
+          104
+        ],
+        [
+          200,
+          104
+        ]
+      ],
+      "corners": [
+        [
+          200,
+          147.2
+        ],
+        [
+          417.11599999999993,
+          147.2
+        ],
+        [
+          417.11599999999993,
+          104
+        ],
+        [
+          200,
+          104
+        ]
+      ],
+      "cssBox": [
+        200,
+        104,
+        417.109375,
+        147.1875
+      ],
+      "pointError": 0,
+      "cornerError": 5.684341886080802e-14,
+      "cssError": 0.012499999999988631,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 1478,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 1511,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    },
+    {
+      "extra": 270,
+      "rotation": 0,
+      "scale": 1.25,
+      "width": 1000,
+      "height": 700,
+      "point": [
+        250,
+        175
+      ],
+      "transform": [
+        2.5,
+        0,
+        0,
+        -2.5,
+        -50,
+        775
+      ],
+      "matrixError": 0,
+      "expectedCorners": [
+        [
+          250,
+          184
+        ],
+        [
+          521.395,
+          184
+        ],
+        [
+          521.395,
+          130
+        ],
+        [
+          250,
+          130
+        ]
+      ],
+      "corners": [
+        [
+          250,
+          184
+        ],
+        [
+          521.3949999999999,
+          184
+        ],
+        [
+          521.3949999999999,
+          130
+        ],
+        [
+          250,
+          130
+        ]
+      ],
+      "cssBox": [
+        250,
+        130,
+        521.390625,
+        184
+      ],
+      "pointError": 0,
+      "cornerError": 1.1368683772161603e-13,
+      "cssError": 0.00437499999998181,
+      "uvError": 0,
+      "canvas": {
+        "pixels": 2271,
+        "miss": 0,
+        "wrong": 0
+      },
+      "independent": {
+        "pixels": 2349,
+        "miss": 0,
+        "beyond1": 0,
+        "wrong": 0
+      }
+    }
+  ],
+  "blocked": [],
+  "errors": [],
+  "warnings": [],
+  "checks": {
+    "counts": true,
+    "text": true,
+    "mixedDom": true,
+    "markersDom": true,
+    "crossContamination": true,
+    "geometry": true,
+    "source": true
+  },
+  "allDragsExact": false,
+  "elapsedMs": 11800
+}

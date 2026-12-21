@@ -17,10 +17,22 @@ function NoteRow({
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
+  const runs = note.richParas?.[0]
+  const index = runs?.findIndex((r) => r.refMark) ?? -1
+  const lead = runs && index > 0 ? runs.slice(0, index).map((r) => r.text).join('') : ''
+  const inline = !!lead && !note.noRefMark && note.text.startsWith(lead)
   return (
     <div className="page-note">
-      {!note.noRefMark && <sup>{marker}</sup>}
-      <span className="page-note-text">{note.text}</span>
+      {!note.noRefMark && !inline && <sup>{marker}</sup>}
+      <span className="page-note-text">
+        {inline ? (
+          <>
+            {lead}
+            <sup className="page-note-inline-mark">{marker}</sup>
+            {note.text.slice(lead.length)}
+          </>
+        ) : note.text}
+      </span>
       <button
         className="page-note-btn"
         data-tip={editTip}
@@ -46,6 +58,7 @@ export function PageFootnotes({
   notes,
   skipIds,
   numberOf,
+  markerOf,
   onEdit,
   onDelete,
 }: {
@@ -53,6 +66,7 @@ export function PageFootnotes({
   skipIds: ReadonlySet<string>
   /** display number of a note (document reference order); default = list position */
   numberOf?: (note: NoteInfo, index: number) => number
+  markerOf?: (note: NoteInfo, index: number) => string
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
@@ -64,7 +78,7 @@ export function PageFootnotes({
       {shown.map((n) => (
         <NoteRow
           key={`f${n.id}`}
-          marker={noteMarkText('footnote', numberOf?.(n, notes.indexOf(n)) ?? notes.indexOf(n) + 1)}
+          marker={markerOf?.(n, notes.indexOf(n)) ?? noteMarkText('footnote', numberOf?.(n, notes.indexOf(n)) ?? notes.indexOf(n) + 1)}
           note={n}
           editTip={t('appEditFootnote')}
           deleteTip={t('appDeleteFootnote')}
@@ -86,6 +100,7 @@ export function PageEndnotes({
   notes,
   top,
   numberOf,
+  markerOf,
   onEdit,
   onDelete,
 }: {
@@ -93,6 +108,7 @@ export function PageEndnotes({
   /** flow-end anchor (layout px from the page-wrap top); null = not measured yet */
   top: number | null
   numberOf?: (note: NoteInfo, index: number) => number
+  markerOf?: (note: NoteInfo, index: number) => string
   onEdit: (id: string) => void
   onDelete: (id: string) => void
 }) {
@@ -106,7 +122,7 @@ export function PageEndnotes({
       {notes.map((n, i) => (
         <NoteRow
           key={`e${n.id}`}
-          marker={noteMarkText('endnote', numberOf?.(n, i) ?? i + 1)}
+          marker={markerOf?.(n, i) ?? noteMarkText('endnote', numberOf?.(n, i) ?? i + 1)}
           note={n}
           editTip={t('appEditEndnote')}
           deleteTip={t('appDeleteEndnote')}

@@ -18,12 +18,8 @@ export function effectiveHfRefs(sections: SectionInfo[]): SectionHfRefs[] {
     const hasHeaderRefs = Object.keys(s.headerRefs).length > 0
     const hasFooterRefs = Object.keys(s.footerRefs).length > 0
     const cur: SectionHfRefs = {
-      header: hasHeaderRefs
-        ? { ...(s.titlePg ? prev.header : {}), ...s.headerRefs }
-        : { ...prev.header },
-      footer: hasFooterRefs
-        ? { ...(s.titlePg ? prev.footer : {}), ...s.footerRefs }
-        : { ...prev.footer },
+      header: { ...prev.header, ...s.headerRefs },
+      footer: { ...prev.footer, ...s.footerRefs },
     }
     if (!s.titlePg && hasHeaderRefs && !s.headerRefs.first) {
       delete cur.header.first

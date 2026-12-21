@@ -22,7 +22,7 @@ const EXPECTED = [
   'docx_replace_selection', 'docx_apply_ops', 'docx_read_revisions', 'docx_accept_changes',
   'docx_reject_changes', 'docx_read_comments', 'docx_reply_comment', 'docx_resolve_comment',
   'docx_add_comment', 'docx_delete_comment', 'docx_insert_footnote', 'docx_insert_endnote',
-  'docx_delete_note', 'docx_read_notes', 'docx_insert_chart', 'docx_edit_chart',
+  'docx_delete_note', 'docx_edit_note', 'docx_read_notes', 'docx_insert_chart', 'docx_edit_chart',
   'docx_set_header_footer', 'docx_set_page_setup', 'docx_insert_section_break',
   'docx_define_style', 'docx_list_styles', 'docx_set_watermark', 'docx_insert_text_box',
   'docx_insert_picture', 'docx_insert_image',
@@ -33,7 +33,7 @@ const ctx = { workspaceRoot: process.cwd(), sessionId: 'r8c', toolCallId: 'r8c' 
 afterAll(() => closeHeadlessSessions())
 
 describe('R8-C: wordTools 目录契约', () => {
-  test('29 个工具名精确对照（GenOffice 同步子集 + insert_image 的 docx_ 前缀投影）', () => {
+  test('30 个工具名精确对照（GenOffice 同步子集 + insert_image 的 docx_ 前缀投影）', () => {
     expect(wordTools.map((t) => t.name).sort()).toEqual([...EXPECTED].sort())
   })
 
@@ -49,6 +49,7 @@ describe('R8-C: wordTools 目录契约', () => {
       ['docx_add_comment', 'add_comment'],
       ['docx_set_page_setup', 'set_page_setup'],
       ['docx_insert_picture', 'insert_picture'],
+      ['docx_edit_note', 'edit_note'],
     ]
     for (const [ours, genoffice] of pairs) {
       const tool = byName.get(ours)!

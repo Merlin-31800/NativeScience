@@ -1,0 +1,14 @@
+// Test-only local in-process model response. Never delegate fetch or open any socket.
+if(role==='main'){
+  globalThis.fetch=async (url,options)=>{
+    if(url!=='http://127.0.0.1:49877/v1/chat/completions'||options?.method!=='POST'||
+       options.redirect!=='error'||options.credentials!=='omit') return deny('unexpected request')()
+    const body=JSON.parse(options.body)
+    if(body.model!=='dw001-loopback'||body.stream!==false||body.messages?.length!==2)
+      return deny('unexpected model input')()
+    log('map',{body})
+    const content=JSON.stringify({root:{label:'反应时间',children:[
+      {label:'数值',children:[{label:'24',block:4}]},{label:'单位 ms',block:0}]}})
+    return Response.json({choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}]})
+  }
+}

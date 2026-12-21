@@ -74,7 +74,7 @@ function buildDecorations(doc: PmNode, foldedSet: HeadingFoldingState): Decorati
     decorations.push(
       Decoration.widget(pos + 1, widget, {
         side: -1,
-        key: `fold-toggle-${pos}`,
+        key: `fold-toggle-${pos}-${collapsed}`,
       }),
     )
 
@@ -132,13 +132,18 @@ export const HeadingFolding = Extension.create({
             return buildDecorations(state.doc, foldedSet)
           },
 
-          handleClick(view, _pos, event) {
-            const target = event.target as HTMLElement
-            if (!target.classList.contains('doc-heading-fold-toggle')) return false
-            const foldPos = parseInt(target.getAttribute('data-fold-pos') ?? '', 10)
-            if (isNaN(foldPos)) return false
-            view.dispatch(view.state.tr.setMeta(headingFoldingKey, { toggle: foldPos }))
-            return true
+          // The toggle sits in the margin, outside ProseMirror's text hit testing.
+          handleDOMEvents: {
+            click(view, event) {
+              const target = event.target
+              if (!(target instanceof HTMLElement) || !target.classList.contains('doc-heading-fold-toggle'))
+                return false
+              const foldPos = Number.parseInt(target.dataset.foldPos ?? '', 10)
+              if (!Number.isInteger(foldPos)) return false
+              event.preventDefault()
+              view.dispatch(view.state.tr.setMeta(headingFoldingKey, { toggle: foldPos }))
+              return true
+            },
           },
         },
       }),

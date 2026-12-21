@@ -75,3 +75,43 @@ export function foldQuarterTurnMargins(inset: number, declarations: string): str
   }
   return [...rest, ...SIDES.map((side) => `margin-${side}:${margins[side]}`)].join(';')
 }
+
+// GenOffice Docs 0688a850, Apache-2.0. Copyright 2026 Mainfunc, Inc.
+// Adapted from picture-crop.ts and image-rotation.ts for run pictures whose
+// original XML remains intact. A group has separate crops for each child.
+function cropShare(tag: string, attr: string, vml: boolean): number {
+  const value = new RegExp('\\s' + attr + '\\s*=\\s*["\']([^"\']*)["\']').exec(tag)?.[1]
+  const m = /^(-?\d*\.?\d+)([f%]?)$/.exec(value?.trim() ?? '')
+  if (!m || (!vml && m[2] === 'f')) return 0
+  const scale = m[2] === '%' ? 100 : m[2] === 'f' ? 65536 : vml ? 1 : 100000
+  const result = Number(m[1]) / scale
+  return Number.isFinite(result) ? result : 0
+}
+
+/** Paint the visible source window, never changing the picture's line footprint. */
+export function runPicturePaintDecls(xml: string): string[] {
+  if (!xml || /<(?:wpg:wgp|wpc:wpc|v:group)[\s/>]/.test(xml)) return []
+  const blip = xml.indexOf('<a:blip')
+  const vml = blip < 0
+  const source = vml ? xml : xml.slice(blip)
+  const crop = (vml ? /<v:imagedata\b[^>]*>/ : /<a:srcRect\b[^>]*>/).exec(source)?.[0]
+  const sides = vml ? ['croptop', 'cropright', 'cropbottom', 'cropleft'] : ['t', 'r', 'b', 'l']
+  let inset = crop ? sides.map((key) => cropShare(crop, key, vml)) : []
+  const hidden = ['object-fit:none', 'object-position:-100000px -100000px']
+  if (inset.some(Boolean)) {
+    if (inset[0] + inset[2] >= 1 || inset[1] + inset[3] >= 1) return hidden
+  } else {
+    const fill = !vml && /<a:fillRect\b[^>]*>/.exec(source)?.[0]
+    if (!fill) return []
+    // A fill rectangle places the entire source inside an inset target.
+    // Invert that transform to get the equivalent source window.
+    const [t, r, b, l] = sides.map((key) => cropShare(fill, key, false))
+    if (!(t || r || b || l)) return []
+    const w = 1 - l - r
+    const h = 1 - t - b
+    if (w <= 0 || h <= 0) return hidden
+    inset = [-t / h, -r / w, -b / h, -l / w]
+  }
+  const box = inset.map((v) => Number((v * 100).toFixed(3)) + '%').join(' ')
+  return ['object-view-box:inset(' + box + ')', 'object-fit:fill']
+}

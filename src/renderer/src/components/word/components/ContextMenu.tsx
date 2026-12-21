@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+// GenOffice Docs 0688a850 · Copyright 2026 Mainfunc, Inc. · Apache-2.0
+// Native Science DW-001 RB: adapted keyboard, menu and command handling. See third-party/GenOffice-0688a850.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Command } from '@tiptap/pm/state'
+import { insertRowsOrColumns } from '../editor/table-ops'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import {
   CellSelection,
-  addColumnAfter,
-  addColumnBefore,
-  addRowAfter,
-  addRowBefore,
   deleteColumn,
   deleteRow,
   deleteTable,
@@ -21,16 +20,16 @@ import { Dropdown, isSymbolFontFamily, type DropdownOption } from '@genoffice/ui
 import { useI18n, type StringKey } from '../i18n/locale'
 import { fontFamiliesFor, isEastAsianFontName } from '../font-list'
 import { useSystemFontFamilies } from '../system-fonts'
-import { cssFontFamily } from '../line-metrics'
+import { cssFontFamily, textHasCjk } from '../line-metrics'
+import { effectiveSizeHalfPoints } from '../editor/text-style-resolve'
 import { recalcTableFormulas } from '../editor/table-formula'
 import { FONT_SIZES, PT_TO_CHINESE_FONT_SIZE } from '../font-sizes'
-import { setParaAttrs, activeParaAttrs } from './ribbon-tabs'
+import { menuKey } from '../shortcuts'
+import { REVIEW_MENU_LABELS, pasteFromClipboard, PasteSpecial, setParaAttrs, activeParaAttrs } from './ribbon-tabs'
 import { wordRangeAtCaret } from '../editor/comments'
-import {
-  acceptCurrentRevision,
-  rejectCurrentRevision,
-  revisionAtSelection,
-} from '../editor/revisions'
+import { applyRevisions, visibleRevisions, type RevisionFilter } from '../editor/revisions'
+import { setCellNineAlign } from '../editor/cell-nine-align'
+import { runUiOps } from '../ai/ops'
 import { setSelectionAlign } from '../editor/direction'
 import { IconSparkle } from './icons'
 import { useModalKeys } from './modal-keys'
@@ -45,9 +44,11 @@ export interface ContextMenuState {
   y: number
   /** src of the picture under the pointer, when the click landed on one */
   imageSrc?: string | null
+  toc?: { at: number; doc: Editor['state']['doc'] }
 }
 
 interface EditorContextMenuProps {
+  section?: { pageWidth: number; marginLeft: number; marginRight: number } | null
   editor: Editor
   menu: ContextMenuState
   onClose: () => void
@@ -63,6 +64,14 @@ interface EditorContextMenuProps {
   onContinueNumbering?: () => void
   /** F9 update fields (shown when the cursor is on an inline field) */
   onUpdateFields?: () => void
+  onUpdateToc?: (at: number) => void
+  /** DW-001: the host can revoke access while a menu is still on screen. */
+  revisions?: {
+    filter: RevisionFilter
+    any: boolean
+    canApply: () => boolean
+    onAll: (action: 'accept' | 'reject') => void
+  } | null
 }
 
 /** target languages mirrored from the Review → Translate dropdown; the localized label also goes into the LLM prompt */
@@ -78,7 +87,26 @@ const TRANSLATE_TARGETS: Array<{ labelKey: StringKey }> = [
 
 const MENU_WIDTH = 240
 
+// GenOffice Docs 0688a850 floating-z-order.ts:149. Both menus drop the
+// old anchor on return to inline. A repeated choice must not create history.
+export function setSelectedWrap(editor: Editor, wrap: string | null) {
+  if (editor.isDestroyed || !editor.isEditable || editor.view.composing) return
+  const sel = editor.state.selection
+  if (!(sel instanceof NodeSelection) || sel.node.type.name !== 'docProtected') return
+  const attrs = sel.node.attrs
+  const clear = wrap === null &&
+    [attrs.imagePosH, attrs.imagePosV, attrs.imageOffsetXEmu, attrs.imageOffsetYEmu].some(v => v != null)
+  if ((attrs.imageWrap ?? null) !== wrap || clear) {
+    const placement = clear
+      ? { imagePosH: null, imagePosV: null, imageOffsetXEmu: null, imageOffsetYEmu: null }
+      : {}
+    editor.commands.updateAttributes('docProtected', { imageWrap: wrap, ...placement })
+  }
+  editor.view.focus()
+}
+
 export function EditorContextMenu({
+  section,
   editor,
   menu,
   onClose,
@@ -92,8 +120,11 @@ export function EditorContextMenu({
   onRestartNumbering,
   onContinueNumbering,
   onUpdateFields,
+  onUpdateToc,
+  revisions,
 }: EditorContextMenuProps) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
+  const [special, setSpecial] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const [submenu, setSubmenu] = useState<string | null>(null)
 
@@ -101,6 +132,42 @@ export function EditorContextMenu({
   const hasSelection = from !== to
   const canComment = hasSelection || wordRangeAtCaret(editor) !== null
   const canEdit = editor.isEditable
+  const columnLimit = section ? (section.pageWidth - section.marginLeft - section.marginRight) / 15 : 0
+  const canInsertTablePart = (where: Parameters<typeof insertRowsOrColumns>[1]) =>
+    canEdit && !editor.isDestroyed && editor.isEditable && !editor.view.composing &&
+    !editor.storage.trackChanges?.enabled && (where === 'above' || where === 'below' || (Number.isFinite(columnLimit) && columnLimit > 0))
+  // Freeze the authority and pointer target together for this menu lifetime.
+  // A later render must never authorize an action on a different document.
+  const captureReview = () => {
+    if (typeof revisions?.canApply !== 'function' || !revisions.filter || menu.imageSrc ||
+        editor.isDestroyed || !editor.isEditable) return { menu, grant: null }
+    const doc = editor.state.doc
+    const filter = { ...revisions.filter, hiddenAuthors: [...revisions.filter.hiddenAuthors] }
+    const hit = editor.view.posAtCoords({ left: menu.x, top: menu.y })
+    const target = hit && visibleRevisions(doc, filter).find(r => r.from <= hit.pos && hit.pos < r.to)
+    return { menu, grant: { ...revisions, editor, doc, filter, target } }
+  }
+  const [snapshot, setSnapshot] = useState(captureReview)
+  if (menu !== snapshot.menu) setSnapshot(captureReview())
+  const grant = snapshot.grant
+  useLayoutEffect(() => {
+    // Loading another document can remove just the revision rows. Retire the
+    // entire old menu so a click cannot land on a different command instead.
+    if (grant && snapshot.menu === menu &&
+        (!revisions || grant.editor !== editor || editor.isDestroyed || grant.doc !== editor.state.doc))
+      onClose()
+  }, [editor, editor.state.doc, grant, menu, onClose, revisions, snapshot.menu])
+  const decide = (action: 'accept' | 'reject', all: boolean) => {
+    if (!grant || snapshot.menu !== menu || !revisions || grant.editor !== editor ||
+        editor.isDestroyed || !editor.isEditable || editor.view.composing ||
+        editor.state.doc !== grant.doc || grant.canApply() !== true) return
+    if (all) {
+      if (grant.any) grant.onAll?.(action)
+    } else if (grant.target) {
+      applyRevisions(editor, [grant.target], action)
+      editor.view.focus()
+    }
+  }
   const selectedText = hasSelection ? editor.state.doc.textBetween(from, to, ' ').trim() : ''
   // Synonyms targets a word / short phrase, not long selections
   const synonymText = selectedText.length > 0 && selectedText.length <= 20 ? selectedText : ''
@@ -162,39 +229,68 @@ export function EditorContextMenu({
     editor.chain().focus().setTextSelection(targetWordRange).insertContent(correction).run()
   }
 
-  // keep the menu inside the viewport (flip up / clamp left near the edges)
-  const [pos, setPos] = useState({ left: menu.x, top: menu.y })
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    let left = menu.x
-    let top = menu.y
-    if (left + rect.width > window.innerWidth - 8) left = window.innerWidth - rect.width - 8
-    if (top + rect.height > window.innerHeight - 8) top = Math.max(8, menu.y - rect.height)
-    setPos({ left, top })
-  }, [menu])
+  // Place both levels in viewport coordinates. A tall table menu scrolls,
+  // while its fixed child can flip to the left and remains keyboard reachable.
+  useLayoutEffect(() => {
+    const root = ref.current
+    if (!root || special) return
+    const place = () => {
+      const host = root.closest('[data-word-host]')?.getBoundingClientRect()
+      const left = Math.max(0, host?.left ?? 0) + 6
+      const right = Math.min(innerWidth, host?.right ?? innerWidth) - 6
+      const top = Math.max(0, host?.top ?? 0) + 6
+      const bottom = Math.min(innerHeight, host?.bottom ?? innerHeight) - 6
+      const position = (panel: HTMLElement, x: number, y: number, flip?: number) => {
+        panel.style.position = 'fixed'
+        panel.style.boxSizing = 'border-box'
+        panel.style.maxHeight = Math.max(0, bottom - top) + 'px'
+        panel.style.maxWidth = Math.max(0, right - left) + 'px'
+        panel.style.minWidth = Math.min(flip == null ? MENU_WIDTH : 150, right - left) + 'px'
+        panel.style.overflow = 'auto'
+        const box = panel.getBoundingClientRect()
+        const start = flip != null && x + box.width > right ? flip - box.width : x
+        panel.style.left = Math.max(left, Math.min(start, right - box.width)) + 'px'
+        panel.style.top = Math.max(top, Math.min(y, bottom - box.height)) + 'px'
+      }
+      position(root, menu.x, menu.y)
+      const child = root.querySelector<HTMLElement>('.ctx-submenu')
+      const parent = child?.parentElement?.getBoundingClientRect()
+      if (child && parent) position(child, parent.right - 4, parent.top - 5, parent.left + 4)
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(root)
+    root.addEventListener('scroll', place)
+    window.addEventListener('resize', place)
+    return () => {
+      observer.disconnect()
+      root.removeEventListener('scroll', place)
+      window.removeEventListener('resize', place)
+    }
+  }, [menu, special, submenu])
+
+  useLayoutEffect(() => {
+    if (special) return
+    setSubmenu(null)
+    ref.current?.focus({ preventScroll: true })
+  }, [menu, special])
 
   useEffect(() => {
+    if (special) return
     const close = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose()
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
     window.addEventListener('mousedown', close)
-    window.addEventListener('keydown', onKey)
     window.addEventListener('blur', onClose)
     // shell tab-strip presses never reach this document; the preload relays
     // them (app:chrome-pressed) so the menu still dismisses
     const offChrome = window.desktop?.onChromePressed?.(onClose)
     return () => {
       window.removeEventListener('mousedown', close)
-      window.removeEventListener('keydown', onKey)
       window.removeEventListener('blur', onClose)
       offChrome?.()
     }
-  }, [onClose])
+  }, [onClose, special])
 
   const run = (action: () => void) => () => {
     onClose()
@@ -218,6 +314,7 @@ export function EditorContextMenu({
     }
   }
   const runTable = (command: Command) => {
+    if (editor.isDestroyed || !editor.isEditable || editor.view.composing) return
     editor.view.focus()
     enterFirstCell()
     command(editor.state, editor.view.dispatch)
@@ -257,17 +354,6 @@ export function EditorContextMenu({
     isImage ||
     (Array.isArray(protAttrs?.textboxes) && (protAttrs.textboxes as unknown[]).length > 0)
   const currentWrap = (protAttrs?.imageWrap as string | null) ?? null
-  const setWrap = (wrap: string | null) => {
-    const clearedPosition =
-      wrap === null
-        ? { imagePosH: null, imagePosV: null, imageOffsetXEmu: null, imageOffsetYEmu: null }
-        : {}
-    editor
-      .chain()
-      .focus()
-      .updateAttributes('docProtected', { imageWrap: wrap, ...clearedPosition })
-      .run()
-  }
   // Stacking order among overlapping floating pictures. z-order only has a
   // visible effect on floating (front/behind) images, so the menu enables it
   // there; a bring-forward on an inline image also floats it (Word parity).
@@ -297,53 +383,27 @@ export function EditorContextMenu({
   const bringForward = () => setZOrder(currentZOrder + 1)
   const sendBackward = () => setZOrder(currentZOrder - 1)
 
-  /** Plain-text insertion: no HTML parsing (insertContent(string) would treat < > as tags) */
-  const insertPlainText = (text: string) => {
-    const lines = text.replace(/\r/g, '').split('\n')
-    if (lines.length === 1) {
-      editor.chain().focus().insertContent({ type: 'text', text: lines[0] }).run()
-      return
-    }
-    editor
-      .chain()
-      .focus()
-      .insertContent(
-        lines.map((line) => ({
-          type: 'docParagraph',
-          ...(line ? { content: [{ type: 'text', text: line }] } : {}),
-        })),
-      )
-      .run()
+  const clipboard = (action: 'cut' | 'copy' | 'paste') => {
+    if (editor.isDestroyed || editor.view.composing || (action !== 'copy' && !editor.isEditable)) return
+    if (action === 'paste') return void pasteFromClipboard(editor)
+    if (editor.state.selection.empty) return
+    editor.view.focus()
+    document.execCommand(action)
   }
 
-  const clipboard = async (action: 'cut' | 'copy' | 'paste' | 'pastePlain') => {
-    if (action === 'paste') {
-      // rich paste: prefer HTML (parsed by editor paste rules, keeps formatting), otherwise plain text
-      try {
-        const items = await navigator.clipboard.read()
-        for (const item of items) {
-          if (item.types.includes('text/html')) {
-            const html = await (await item.getType('text/html')).text()
-            editor
-              .chain()
-              .focus()
-              .insertContent(html, { parseOptions: { preserveWhitespace: true } })
-              .run()
-            return
-          }
-        }
-      } catch {
-        /* clipboard.read unavailable (permission/format): fall back to plain text */
-      }
-      const text = await navigator.clipboard.readText()
-      if (text) insertPlainText(text)
-    } else if (action === 'pastePlain') {
-      const text = await navigator.clipboard.readText()
-      if (text) insertPlainText(text)
-    } else {
-      editor.commands.focus()
-      document.execCommand(action)
-    }
+  const dismiss = () => {
+    onClose()
+    if (!editor.isDestroyed && editor.view.dom.isConnected) editor.view.focus()
+  }
+
+  const focusChild = (button: HTMLButtonElement) => {
+    const key = button.dataset.submenu
+    if (!key || button.disabled) return
+    setSubmenu(key)
+    requestAnimationFrame(() => {
+      if (!button.isConnected) return
+      button.parentElement?.querySelector<HTMLButtonElement>('.ctx-submenu button:enabled')?.focus()
+    })
   }
 
   const item = (
@@ -359,10 +419,14 @@ export function EditorContextMenu({
   ) => (
     <button
       className={opts.className ? `ctx-item ${opts.className}` : 'ctx-item'}
+      role="menuitem"
+      data-submenu={opts.submenuKey}
+      aria-haspopup={opts.submenuKey ? 'menu' : undefined}
+      aria-expanded={opts.submenuKey ? submenu === opts.submenuKey : undefined}
       disabled={opts.disabled}
       data-tip={opts.ai ? t('appAiBadgeTip') : undefined}
-      onMouseEnter={() => setSubmenu(opts.submenuKey ?? null)}
-      onClick={opts.submenuKey ? undefined : opts.onClick}
+      onMouseEnter={() => setSubmenu(opts.disabled ? null : opts.submenuKey ?? null)}
+      onClick={opts.submenuKey ? (event) => focusChild(event.currentTarget) : opts.onClick}
     >
       <span className="ctx-label">{label}</span>
       {opts.ai && (
@@ -375,11 +439,45 @@ export function EditorContextMenu({
     </button>
   )
 
+  if (special) return <PasteSpecial editor={editor} onClose={onClose} />
   return (
     <div
       ref={ref}
       className="ctx-menu"
-      style={{ left: pos.left, top: pos.top, minWidth: MENU_WIDTH }}
+      tabIndex={-1}
+      role="menu"
+      onKeyDown={(event) => {
+        const target = event.target
+        if (!(target instanceof HTMLElement)) return
+        const child = target.closest<HTMLElement>('.ctx-submenu')
+        const panel = child ?? event.currentTarget
+        const closeLevel = () => {
+          if (!child) return dismiss()
+          child.parentElement?.querySelector<HTMLButtonElement>('button[data-submenu]')?.focus()
+          setSubmenu(null)
+        }
+        if (event.key === 'Tab') {
+          event.preventDefault()
+          dismiss()
+          return
+        }
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing) {
+          if (event.key === 'ArrowLeft' && child) {
+            event.preventDefault()
+            closeLevel()
+            return
+          }
+          if (event.key === 'ArrowRight' && target instanceof HTMLButtonElement) {
+            event.preventDefault()
+            focusChild(target)
+            return
+          }
+        }
+        const items = Array.from(panel.querySelectorAll<HTMLButtonElement>(
+          ':scope > button, :scope > .ctx-item-wrap > button',
+        ))
+        menuKey(event, target, items, closeLevel)
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Word-style Top Spelling Suggestions */}
@@ -420,32 +518,53 @@ export function EditorContextMenu({
         disabled: !canEdit,
         onClick: run(() => void clipboard('paste')),
       })}
+      {!menu.imageSrc && !inTable && item(lang.startsWith('zh') ? '选择性粘贴…' : 'Paste Special…', {
+        disabled: !canEdit,
+        onClick: () => setSpecial(true),
+      })}
       {item(t('appPastePlain'), {
         disabled: !canEdit,
-        onClick: run(() => void clipboard('pastePlain')),
+        onClick: run(() => void pasteFromClipboard(editor, 'text')),
       })}
       <div className="ctx-sep" />
-      {item(t('appFontMenu'), { key: '⌘D', onClick: run(onFontDialog) })}
-      {item(t('appParagraphMenu'), { key: '⌥⌘M', onClick: run(onParagraphDialog) })}
+      {item(t('appFontMenu'), { key: '⌘D', disabled: !canEdit, onClick: run(onFontDialog) })}
+      {item(t('appParagraphMenu'), { key: '⌥⌘M', disabled: !canEdit, onClick: run(onParagraphDialog) })}
+      {!menu.imageSrc && menu.toc && (
+        <>
+          <div className="ctx-sep" />
+          {item(t('ribbonTocUpdate'), {
+            disabled: !canEdit || !onUpdateToc || editor.state.doc !== menu.toc.doc,
+            onClick: run(() => {
+              const target = menu.toc
+              if (!target || editor.isDestroyed || !editor.isEditable || editor.view.composing ||
+                  editor.state.doc !== target.doc) return
+              onUpdateToc?.(target.at)
+            }),
+          })}
+        </>
+      )}
       {inTable && (
         <>
           <div className="ctx-sep" />
-          <div className="ctx-item-wrap" onMouseLeave={() => setSubmenu(null)}>
+          <div className="ctx-item-wrap" onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setSubmenu(null) }}>
             {item(t('ribbonInsert'), { submenuKey: 'tableInsert', disabled: !canEdit })}
             {submenu === 'tableInsert' && canEdit && (
-              <div className="ctx-submenu">
+              <div className="ctx-submenu" role="menu">
                 {(
                   [
-                    ['ribbonInsertAbove', addRowBefore],
-                    ['ribbonInsertBelow', addRowAfter],
-                    ['ribbonInsertLeft', addColumnBefore],
-                    ['ribbonInsertRight', addColumnAfter],
-                  ] as Array<[StringKey, Command]>
-                ).map(([labelKey, command]) => (
+                    ['ribbonInsertAbove', 'above'],
+                    ['ribbonInsertBelow', 'below'],
+                    ['ribbonInsertLeft', 'left'],
+                    ['ribbonInsertRight', 'right'],
+                  ] as const
+                ).map(([labelKey, where]) => (
                   <button
                     key={labelKey}
                     className="ctx-item"
-                    onClick={run(() => runTable(command))}
+                    disabled={!canInsertTablePart(where)}
+                    onClick={run(() => {
+                      if (canInsertTablePart(where)) runTable(insertRowsOrColumns(1, where, columnLimit))
+                    })}
                   >
                     <span className="ctx-label">{t(labelKey)}</span>
                   </button>
@@ -453,10 +572,10 @@ export function EditorContextMenu({
               </div>
             )}
           </div>
-          <div className="ctx-item-wrap" onMouseLeave={() => setSubmenu(null)}>
+          <div className="ctx-item-wrap" onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setSubmenu(null) }}>
             {item(t('ribbonTableDeleteMenu'), { submenuKey: 'tableDelete', disabled: !canEdit })}
             {submenu === 'tableDelete' && canEdit && (
-              <div className="ctx-submenu">
+              <div className="ctx-submenu" role="menu">
                 {(
                   [
                     ['ribbonDeleteRow', deleteRow],
@@ -475,10 +594,10 @@ export function EditorContextMenu({
               </div>
             )}
           </div>
-          <div className="ctx-item-wrap" onMouseLeave={() => setSubmenu(null)}>
+          <div className="ctx-item-wrap" onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setSubmenu(null) }}>
             {item(t('ribbonSelect'), { submenuKey: 'tableSelect' })}
             {submenu === 'tableSelect' && (
-              <div className="ctx-submenu">
+              <div className="ctx-submenu" role="menu">
                 <button className="ctx-item" onClick={run(() => selectRowOrColumn('row'))}>
                   <span className="ctx-label">{t('ribbonSelectRow')}</span>
                 </button>
@@ -499,6 +618,30 @@ export function EditorContextMenu({
             disabled: !canEdit || !splitCell(editor.state),
             onClick: run(() => runTable(splitCell)),
           })}
+          <div className="ctx-item-wrap">
+            {item(REVIEW_MENU_LABELS[lang].cell, {
+              submenuKey: 'tableAlign',
+              disabled: !canEdit || tableSelected || !!editor.storage.trackChanges?.enabled,
+            })}
+            {submenu === 'tableAlign' && canEdit && !tableSelected && (
+              <div className="ctx-submenu" role="menu">
+                {(['top', 'center', 'bottom'] as const).map(v =>
+                  (['left', 'center', 'right'] as const).map(h => (
+                    <button className="ctx-item" role="menuitem" key={v + h}
+                      onClick={run(() => {
+                        if (setCellNineAlign(editor, { v, h }) === 'ok') editor.view.focus()
+                      })}>
+                      <span className="ctx-label">
+                        {t(v === 'top' ? 'ribbonAlignTop' : v === 'center' ? 'ribbonAlignMiddle' : 'ribbonAlignBottom')}
+                        {' + '}
+                        {t(h === 'left' ? 'appAlignLeft' : h === 'center' ? 'appAlignCenter' : 'appAlignRight')}
+                      </span>
+                    </button>
+                  )),
+                )}
+              </div>
+            )}
+          </div>
           {canEdit && (
             <>
               {item(t('appTableRecalc'), {
@@ -513,30 +656,32 @@ export function EditorContextMenu({
       {editor.isActive('instrField') && onUpdateFields && (
         <>
           <div className="ctx-sep" />
-          {item(t('appUpdateField'), { key: 'F9', onClick: run(() => onUpdateFields()) })}
+          {item(t('appUpdateField'), { key: 'F9', disabled: !canEdit, onClick: run(() => onUpdateFields()) })}
         </>
       )}
-      {/* Word TRK-08:右键修订 → 接受/拒绝(单条,不自动跳到下一条) */}
-      {canEdit && revisionAtSelection(editor) && (
+      {canEdit && revisions && grant?.target && (
         <>
           <div className="ctx-sep" />
-          {item(t('appAcceptRevision'), {
-            onClick: run(() => acceptCurrentRevision(editor, false)),
-          })}
-          {item(t('appRejectRevision'), {
-            onClick: run(() => rejectCurrentRevision(editor, false)),
-          })}
+          {item(t('appAcceptRevision'), { onClick: run(() => decide('accept', false)) })}
+          {item(t('appRejectRevision'), { onClick: run(() => decide('reject', false)) })}
+        </>
+      )}
+      {canEdit && revisions && grant?.any && (
+        <>
+          <div className="ctx-sep" />
+          {item(t('ribbonAcceptAll'), { onClick: run(() => decide('accept', true)) })}
+          {item(t('ribbonRejectAll'), { onClick: run(() => decide('reject', true)) })}
         </>
       )}
       {editor.isActive('docListItem') && !!editor.getAttributes('docListItem').numId && (
         <>
           <div className="ctx-sep" />
           {item(t('appRestartNumbering'), {
-            disabled: !onRestartNumbering,
+            disabled: !canEdit || !onRestartNumbering,
             onClick: run(() => onRestartNumbering?.()),
           })}
           {item(t('appContinueNumbering'), {
-            disabled: !onContinueNumbering,
+            disabled: !canEdit || !onContinueNumbering,
             onClick: run(() => onContinueNumbering?.()),
           })}
         </>
@@ -547,10 +692,10 @@ export function EditorContextMenu({
         ai: true,
         onClick: run(() => onAiPreset(t('appSynonymsPrompt', { text: synonymText }))),
       })}
-      <div className="ctx-item-wrap" onMouseLeave={() => setSubmenu(null)}>
+      <div className="ctx-item-wrap" onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setSubmenu(null) }}>
         {item(t('appTranslate'), { disabled: !hasSelection, submenuKey: 'translate', ai: true })}
         {submenu === 'translate' && hasSelection && (
-          <div className="ctx-submenu">
+          <div className="ctx-submenu" role="menu">
             {TRANSLATE_TARGETS.map((target) => (
               <button
                 key={target.labelKey}
@@ -572,18 +717,18 @@ export function EditorContextMenu({
           </div>
         )}
       </div>
-      {isFloating && (
+      {isFloating && canEdit && (
         <>
           <div className="ctx-sep" />
-          <div className="ctx-item-wrap" onMouseLeave={() => setSubmenu(null)}>
+          <div className="ctx-item-wrap" onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setSubmenu(null) }}>
             {item(t('appWrapTextMenu'), { submenuKey: 'wrap' })}
             {submenu === 'wrap' && (
-              <div className="ctx-submenu">
+              <div className="ctx-submenu" role="menu">
                 {WRAP_OPTIONS.map((opt) => (
                   <button
                     key={String(opt.value)}
                     className="ctx-item"
-                    onClick={run(() => setWrap(opt.value))}
+                    onClick={run(() => setSelectedWrap(editor, opt.value))}
                   >
                     <span className="ctx-label">
                       {currentWrap === opt.value ? '✓ ' : ''}
@@ -594,10 +739,10 @@ export function EditorContextMenu({
               </div>
             )}
           </div>
-          <div className="ctx-item-wrap" onMouseLeave={() => setSubmenu(null)}>
+          <div className="ctx-item-wrap" onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setSubmenu(null) }}>
             {item(t('appArrangeMenu'), { submenuKey: 'arrange' })}
             {submenu === 'arrange' && (
-              <div className="ctx-submenu">
+              <div className="ctx-submenu" role="menu">
                 <button className="ctx-item" onClick={run(bringToFront)}>
                   <span className="ctx-label">{t('appBringToFront')}</span>
                 </button>
@@ -616,7 +761,7 @@ export function EditorContextMenu({
         </>
       )}
       <div className="ctx-sep" />
-      {item(t('appHyperlinkMenu'), { key: '⌘K', onClick: run(onLink) })}
+      {item(t('appHyperlinkMenu'), { key: '⌘K', disabled: !canEdit, onClick: run(onLink) })}
       {item(t('appNewComment'), { disabled: !canComment, onClick: run(onNewComment) })}
     </div>
   )
@@ -869,14 +1014,33 @@ const LINE_SPACINGS: Array<{ value: number; nameKey: StringKey }> = [
   { value: 3, nameKey: 'appLineTriple' },
 ]
 
+/** outline level shown for the paragraph at the caret (0 = body text); a style-bound
+ *  heading level and a list item are displayed but not editable here, like Word */
+function outlineLevelOf(editor: Editor): { level: number; editable: boolean } {
+  if (editor.isActive('docListItem')) return { level: 0, editable: false }
+  if (!editor.isActive('docHeading')) return { level: 0, editable: true }
+  const a = editor.getAttributes('docHeading')
+  const level = Math.min(Math.max(Number(a.level) || 1, 1), 9)
+  return { level, editable: a.outlineOnly === true }
+}
+
+function selectionHasCjkText(editor: Editor): boolean {
+  const { from, to, empty } = editor.state.selection
+  const text = empty
+    ? (editor.state.doc.resolve(from).parent.textContent ?? '')
+    : editor.state.doc.textBetween(from, to, ' ', ' ')
+  return textHasCjk(text.slice(0, 4000))
+}
+
 export function ParagraphDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const { t } = useI18n()
   const modalKeys = useModalKeys(onClose)
-  const attrs = activeParaAttrs(editor)
+  const [attrs] = useState(() => activeParaAttrs(editor))
+  const [initOutline] = useState(() => outlineLevelOf(editor))
+  const [outline, setOutline] = useState(initOutline.level)
   // unset align means "start": visually left in LTR, right in RTL (same as the ribbon)
-  const [align, setAlign] = useState<AlignValue>(
-    (attrs.align as AlignValue | null) ?? (attrs.bidi === true ? 'right' : 'left'),
-  )
+  const initAlign = (attrs.align as AlignValue | null) ?? (attrs.bidi === true ? 'right' : 'left')
+  const [align, setAlign] = useState<AlignValue>(initAlign)
   // Line spacing rule: multiples are the preset select values; 'atLeast'/'exact'
   // take a pt value (w:spacing w:lineRule + w:line, already modeled by parse/save)
   const rawTwips = Number(attrs.lineRawTwips) || 0
@@ -890,7 +1054,11 @@ export function ParagraphDialog({ editor, onClose }: { editor: Editor; onClose: 
   const twipsToPt = (v: unknown) => Math.round((Number(v) || 0) * PT_PER_TWIP)
   const [indentLeft, setIndentLeft] = useState(twipsToPt(attrs.indentLeft))
   const [indentRight, setIndentRight] = useState(twipsToPt(attrs.indentRight))
-  const [indentFirstLine, setIndentFirstLine] = useState(twipsToPt(attrs.indentFirstLine))
+  const firstLine = Number(attrs.indentFirstLine) || 0
+  const [special, setSpecial] = useState(
+    firstLine < 0 ? 'hanging' : firstLine > 0 ? 'firstLine' : 'none',
+  )
+  const [indentBy, setIndentBy] = useState(Math.abs(firstLine) * PT_PER_TWIP)
   const [spaceBefore, setSpaceBefore] = useState(twipsToPt(attrs.spaceBefore))
   const [spaceAfter, setSpaceAfter] = useState(twipsToPt(attrs.spaceAfter))
   // 中文版式 (Word paragraph dialog): null = Word default on
@@ -913,17 +1081,27 @@ export function ParagraphDialog({ editor, onClose }: { editor: Editor; onClose: 
           }
     // align goes through setSelectionAlign so each paragraph resolves the
     // visual value against its own direction (null = start side)
-    setSelectionAlign(editor, align)
-    setParaAttrs(editor, {
-      ...spacing,
-      indentLeft: ptToTwips(indentLeft),
-      indentRight: ptToTwips(indentRight),
-      indentFirstLine: ptToTwips(indentFirstLine),
-      spaceBefore: ptToTwips(spaceBefore),
-      spaceAfter: ptToTwips(spaceAfter),
-      autoSpaceDE: autoSpaceDE ? null : false,
-      autoSpaceDN: autoSpaceDN ? null : false,
-    })
+    if (align !== initAlign) setSelectionAlign(editor, align)
+    // An outline-only edit must not overwrite inherited spacing, signed indents,
+    // or the individual paragraphs' settings in a mixed selection.
+    const patch: Record<string, unknown> = {}
+    if (
+      lineRule !== initRule ||
+      (lineRule ? linePt !== Math.round(rawTwips / 2) / 10
+        : lineSpacing !== Math.round(initMultiple * 100) / 100)
+    ) Object.assign(patch, spacing)
+    if (indentLeft !== twipsToPt(attrs.indentLeft)) patch.indentLeft = ptToTwips(indentLeft)
+    if (indentRight !== twipsToPt(attrs.indentRight)) patch.indentRight = ptToTwips(indentRight)
+    const nextFirstLine = special === 'none' ? 0
+      : Math.round(indentBy / PT_PER_TWIP) * (special === 'hanging' ? -1 : 1)
+    if (nextFirstLine !== firstLine) patch.indentFirstLine = nextFirstLine || null
+    if (spaceBefore !== twipsToPt(attrs.spaceBefore)) patch.spaceBefore = ptToTwips(spaceBefore)
+    if (spaceAfter !== twipsToPt(attrs.spaceAfter)) patch.spaceAfter = ptToTwips(spaceAfter)
+    if (autoSpaceDE !== (attrs.autoSpaceDE !== false)) patch.autoSpaceDE = autoSpaceDE ? null : false
+    if (autoSpaceDN !== (attrs.autoSpaceDN !== false)) patch.autoSpaceDN = autoSpaceDN ? null : false
+    if (Object.keys(patch).length) setParaAttrs(editor, patch)
+    if (initOutline.editable && outline !== initOutline.level)
+      runUiOps(editor, [{ op: 'setOutlineLevel', target: { scope: 'selection' }, level: outline }])
     onClose()
   }
 
@@ -1025,7 +1203,57 @@ export function ParagraphDialog({ editor, onClose }: { editor: Editor; onClose: 
         <div className="font-dialog-row">
           {numInput(t('appIndentLeft'), indentLeft, setIndentLeft)}
           {numInput(t('appIndentRight'), indentRight, setIndentRight)}
-          {numInput(t('appIndentFirstLine'), indentFirstLine, setIndentFirstLine)}
+          <label>
+            {t('appParaOutlineLevel')}
+            <Dropdown
+              value={String(outline)}
+              ariaLabel={t('appParaOutlineLevel')}
+              disabled={!initOutline.editable}
+              options={[
+                { value: '0', label: t('appParaOutlineBody') },
+                ...Array.from({ length: 9 }, (_, i) => ({
+                  value: String(i + 1),
+                  label: t('appParaOutlineLevelN', { n: i + 1 }),
+                })),
+              ]}
+              onPick={(v) => setOutline(Number(v))}
+            />
+          </label>
+        </div>
+        <div className="font-dialog-row">
+          <label>
+            {t('appParaSpecial')}
+            <Dropdown
+              value={special}
+              ariaLabel={t('appParaSpecial')}
+              options={[
+                { value: 'none', label: t('appParaSpecialNone') },
+                { value: 'firstLine', label: t('appParaSpecialFirstLine') },
+                { value: 'hanging', label: t('appParaSpecialHanging') },
+              ]}
+              onPick={(v) => {
+                setSpecial(v)
+                if (v !== 'none' && !indentBy) {
+                  // Two CJK characters or half an inch, resolved to the local point-based field.
+                  setIndentBy(selectionHasCjkText(editor) ? (effectiveSizeHalfPoints(editor) ?? 20) : 36)
+                }
+              }}
+            />
+          </label>
+          <label>
+            {t('appParaBy')}
+            <span className="para-num">
+              <input
+                type="number"
+                min={0}
+                step={0.05}
+                disabled={special === 'none'}
+                value={special === 'none' ? 0 : indentBy}
+                onChange={(e) => setIndentBy(Math.max(0, Number(e.target.value) || 0))}
+              />
+              <span className="para-unit">pt</span>
+            </span>
+          </label>
         </div>
         <div className="font-dialog-row">
           {numInput(t('appSpaceBefore'), spaceBefore, setSpaceBefore)}

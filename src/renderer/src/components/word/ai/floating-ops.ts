@@ -1,3 +1,5 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science DW-001: ported from GenOffice 0688a850.
 import type { Editor, JSONContent } from '@tiptap/core'
 import {
   buildAnchoredTextboxParagraphXml,
@@ -12,6 +14,7 @@ import {
 import type { AgentToolDef } from '../../shared/ipc'
 import { blockRangePositions } from './doc-utils'
 import { emuToPx, parseEmu, parsePoints } from './lengths'
+import { MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT } from './ops'
 
 /** App- or CLI-owned watermark state; the header part is rewritten on save. */
 export interface AiWatermarkAccess {
@@ -125,12 +128,13 @@ export function resolveWatermark(
 
 const ANCHORS = ['paragraph', 'page', 'margin'] as const
 type Anchor = (typeof ANCHORS)[number]
-const WRAPS = ['square', 'tight', 'topAndBottom', 'behind', 'inFront'] as const
+const WRAPS = ['square', 'tight', 'through', 'topAndBottom', 'behind', 'inFront'] as const
 type Wrap = (typeof WRAPS)[number]
 
 const WRAP_TO_IMAGE: Record<Wrap, ImageWrap> = {
   square: 'square-left',
   tight: 'tight-left',
+  through: 'through-left',
   topAndBottom: 'topBottom',
   behind: 'behind',
   inFront: 'front',
@@ -159,7 +163,8 @@ const FLOAT_SCHEMA = {
     wrap: {
       type: 'string',
       enum: [...WRAPS],
-      description: 'how body text flows around it (default square)',
+      description:
+        'how body text flows around it (default square); tight and through start with a rectangular wrap contour',
     },
   },
   required: ['x', 'y'],
@@ -185,11 +190,14 @@ export function resolveFloat(value: unknown): { float: FloatSpec } | { error: st
 export const INSERT_PICTURE_TOOL: AgentToolDef = {
   name: 'insert_picture',
   description:
-    'Insert a picture from a direct image link at a block position, at a given size, inline or floating (positioned on the page, with text wrapping around/behind/in front). insert_image is the simpler cursor-position variant.',
+    'Insert a PNG, JPEG or GIF at a block position. Omit float for inline. For floating pictures supply float.x/y, anchor and wrap. Registered docx_insert_picture requires a base64 image data URL.',
   inputSchema: {
     type: 'object',
     properties: {
-      url: { type: 'string', description: 'direct image link (png/jpg/gif)' },
+      url: {
+        type: 'string',
+        description: 'PNG/JPEG/GIF data URL, or a direct image link only on hosts with image download enabled',
+      },
       afterBlockIndex: {
         type: 'integer',
         description: 'insert after this block (-1 = start of document); default: end of document',
@@ -259,6 +267,7 @@ export function pictureNode(
     docxIndex: null,
     blockType: 'image',
     label: input.label ?? 'Picture',
+    imageAlt: input.altText ?? null,
     imageDataUrl: `data:${input.mime};base64,${input.base64}`,
     imageWidthPx: widthPx,
     imageHeightPx: heightPx,
@@ -274,7 +283,10 @@ export function pictureNode(
     attrs.imageWrap = genImage.wrap
     attrs.imageOffsetXEmu = xEmu
     attrs.imageOffsetYEmu = yEmu
-    if (anchor !== 'paragraph') attrs.imageRelV = anchor
+    if (anchor !== 'paragraph') {
+      attrs.imageRelH = anchor
+      attrs.imageRelV = anchor
+    }
   }
   attrs.genImage = genImage
   return { node: { type: 'docProtected', attrs }, widthPx, heightPx }
@@ -327,7 +339,10 @@ export const INSERT_TEXT_BOX_TOOL: AgentToolDef = {
         type: ['string', 'null'],
         description: '"#RRGGBB" outline (default black); null = no outline',
       },
-      fontSize: { type: 'number', description: 'text size in points' },
+      fontSize: {
+        type: ['number', 'string'],
+        description: 'text size in points (a bare number, or a length like "12pt")',
+      },
       align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
       bold: { type: 'boolean' },
       color: { type: 'string', description: '"#RRGGBB" text color' },
@@ -373,8 +388,8 @@ export function textBoxNode(
   const run: Run = { text: '' }
   if (input.fontSize !== undefined) {
     const pt = parsePoints(input.fontSize)
-    if (pt === undefined || pt <= 0)
-      return { error: 'fontSize must be a positive number of points' }
+    if (pt === undefined || pt < MIN_FONT_SIZE_PT || pt > MAX_FONT_SIZE_PT)
+      return { error: `fontSize must be ${MIN_FONT_SIZE_PT}-${MAX_FONT_SIZE_PT}pt` }
     run.sizeHalfPoints = Math.round(pt * 2)
   }
   if (input.bold === true) run.bold = true

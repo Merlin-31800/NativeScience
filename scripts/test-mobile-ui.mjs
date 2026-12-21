@@ -88,6 +88,7 @@ try {
       return {
         filter: css.backdropFilter,
         shadow: css.boxShadow,
+        edge: css.backgroundImage,
         background: css.backgroundColor,
       };
     });
@@ -96,6 +97,7 @@ try {
       "blur(" + blur + "px) saturate(" + saturation + ")",
     );
     assert.match(style.shadow, /inset/);
+    assert.match(style.edge, /linear-gradient/);
     assert.match(style.background, /rgba/);
     report.glass ??= {};
     report.glass[name] = style;
@@ -197,14 +199,17 @@ try {
   report.checks.approvalAction = true;
   await page.getByRole("button", { name: "长输出", exact: true }).click();
   await page
-    .getByRole("button")
-    .filter({ hasText: "长输出与失败状态" })
+    .getByRole("button",{name:/长输出与失败状态/})
     .click();
   await page.getByText("错误信息", { exact: true }).waitFor();
   const width = await page.evaluate(() => document.documentElement.scrollWidth);
   assert.ok(width <= 390);
   await page.screenshot({ path: path.join(evidence, "long-output-390.png") });
   report.checks.boundedLongOutput = true;
+  const toolPanel=page.getByTestId("activity-sheet");
+  await toolPanel.getByRole("button",{ name:"完成", exact:true }).click();
+  await toolPanel.waitFor({state:"detached"});
+  report.checks.toolSheetDismissed=true;
   await page.getByRole("button", { name: "流式", exact: true }).click();
   await page.getByRole("button", { name: "开始流式演示", exact: true }).click();
   await page
@@ -276,7 +281,7 @@ try {
     pill &&
       pill.width >= 340 &&
       pill.y + pill.height <= 844 &&
-      pill.height <= 80,
+      pill.height === 78,
   );
   assert.equal(
     await page
@@ -293,11 +298,11 @@ try {
   );
   assert.equal(
     await weight(page.getByText("如何整理对照笔记", { exact: true })),
-    "600",
+    "700",
   );
   assert.equal(
     await weight(page.getByText("研究对象", { exact: true }).first()),
-    "600",
+    "700",
   );
   report.checks.consistentFontWeights = true;
   const textField = page.getByLabel("任务消息", { exact: true });
@@ -306,12 +311,35 @@ try {
     return h.scrollHeight - h.clientHeight - h.scrollTop < 80;
   });
   const textBox = await textField.boundingBox();
-  assert.ok(textBox && textBox.width >= 180 && textBox.height >= 44);
+  assert.ok(textBox && textBox.width >= 180 && textBox.height === 32);
+  const modelBox = await bar.getByRole("button",{ name:/选择模型：/ }).boundingBox();
+  assert.ok(modelBox && modelBox.y >= textBox.y + textBox.height);
+  const border = () => page.getByTestId("glass-composer").first().evaluate(el=>{
+    const css=getComputedStyle(el);
+    return [css.borderColor,css.transitionProperty,css.transitionDuration,css.transitionTimingFunction];
+  });
+  const resting = await border();
+  assert.deepEqual(resting.slice(1),["border-color","0.2s","ease-in-out"]);
+  await textField.focus();
+  await page.waitForTimeout(260);
+  const focused=await border();
+  assert.notEqual(focused[0],resting[0]);
+  await textField.blur();
+  await page.waitForTimeout(260);
+  assert.deepEqual(await border(),resting);
+  report.checks.toolbarAndFocus=true;
   assert.equal(
     (await page.getByTestId("glass-scrim-top").boundingBox()).height,
     118,
   );
   await shot("mobile-thread");
+  await page.getByTestId("context-window-meter").click({timeout:4000});
+  const usageDetails = page.getByTestId("context-window-details");
+  await usageDetails.getByText(/空心圆表示暂无数据/).waitFor({timeout:4000});
+  await shot("mobile-usage");
+  await usageDetails.getByRole("button",{name:"关闭上下文用量",exact:true}).click();
+  await usageDetails.waitFor({state:"hidden"});
+  report.checks.usageDetails = true;
   await page.setViewportSize({ width: 320, height: 568 });
   await shot("mobile-small");
   const placeholderOverflow = await textField.evaluate(
@@ -342,7 +370,12 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 });
   report.checks.smallPhoneTargets = true;
-  await glass("button", 22, 1.8);
+  assert.equal(await header.getByTestId("glass-button").count(),0);
+  await header.getByRole("button",{name:"打开工作区侧栏"}).click();
+  await page.getByRole("tab",{name:"文件",exact:true}).waitFor();
+  await page.getByRole("tab",{name:"会话",exact:true}).click();
+  await header.waitFor();
+  report.checks.flatHeaderAndPanel=true;
   await glass("composer", 26, 1.9);
   const scrim = (edge, key) =>
     page
@@ -357,9 +390,9 @@ try {
     locator.evaluate((el) => getComputedStyle(el).fontFamily);
   report.fontFamily = await family(textField);
   assert.match(report.fontFamily, /Inter Variable.*Microsoft YaHei UI/);
-  assert.equal(
+  assert.match(
     await family(page.getByText("如何整理对照笔记", { exact: true })),
-    report.fontFamily,
+    /^system-ui,.*Segoe UI/,
   );
   assert.ok(
     await page.evaluate(() =>
@@ -538,14 +571,17 @@ try {
   await input.fill("会话 A 尚未发送的草稿");
   await page.getByRole("button", { name: "‹ 会话", exact: true }).click();
   await page.getByTestId("session-drawer").waitFor();
+  await page.getByRole("heading", { name: "待发送", exact: true }).waitFor();
+  await page.getByRole("button",{name:"历史记录",exact:true}).click();
   await page.getByRole("heading", { name: "今天", exact: true }).waitFor();
+  await page.getByRole("button",{name:"按状态分组",exact:true}).click();
   await page.getByText("未发送草稿", { exact: true }).waitFor();
   await shot("session-groups-and-drafts");
   await glass("drawer", 28, 1.8);
   assert.ok(
     Math.abs(
       (await page.getByTestId("session-drawer").boundingBox()).width -
-        390 * 0.82,
+        390,
     ) <= 1,
   );
   report.checks.glassDrawer = true;
@@ -555,16 +591,24 @@ try {
       .getByTestId("glass-" + key)
       .first()
       .evaluate((el) => getComputedStyle(el).backgroundColor);
-  assert.equal(await material("drawer"), "rgba(30, 32, 38, 0.86)");
+  assert.equal(await material("drawer"), "rgba(20, 23, 22, 0.96)");
   await shot("mobile-drawer-dark");
-  await page.mouse.click(370, 340);
+  const sessionActions=page.getByRole("button",{name:/^会话操作：/}).first();
+  await sessionActions.click({timeout:4000});
+  const resume = page.getByText("继续此会话",{exact:true});
+  await resume.waitFor({timeout:4000});
+  await shot("mobile-session-menu");
+  await sessionActions.click();
+  await resume.waitFor({state:"hidden"});
+  report.checks.sessionActions=true;
+  await page.getByTestId("session-drawer").getByRole("button",{name:"关闭",exact:true}).click();
   await page.getByTestId("session-drawer").waitFor({ state: "hidden" });
-  assert.equal(await material("composer"), "rgba(34, 36, 42, 0.68)");
+  assert.equal(await material("composer"), "rgba(30, 33, 32, 0.87)");
   assert.equal(await input.inputValue(), "会话 A 尚未发送的草稿");
   await shot("mobile-dark");
   await page.getByRole("button", { name: "‹ 会话", exact: true }).click();
   await page.getByTestId("toggle-theme").click();
-  assert.equal(await material("drawer"), "rgba(255, 255, 255, 0.84)");
+  assert.equal(await material("drawer"), "rgba(250, 250, 250, 0.96)");
   report.checks.themePreservesDraft = true;
   report.checks.sessionDateGroupsAndDraftIndicator = true;
   await page
@@ -617,6 +661,7 @@ try {
   );
   report.checks.approvalAndStopIndependentOfSend = true;
   await page.getByRole("button", { name: "‹ 会话", exact: true }).click();
+  await page.getByTestId("session-drawer").getByRole("button",{name:"搜索",exact:true}).click();
   await page.getByLabel("搜索会话", { exact: true }).fill("会话 B");
   assert.equal(
     await page

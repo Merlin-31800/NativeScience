@@ -16,6 +16,8 @@ import {
   View,
 } from "react-native";
 import { Text, TextInput } from "./Typography";
+import { Icon } from "./Glass";
+import { DiffStat } from "./paseo/DiffStat";
 import { useSyntaxRows } from "./useSyntaxRows";
 import { HorizontalScroll, blockPanelSwipe } from "./MobilePanels";
 import {
@@ -28,6 +30,7 @@ import { reviewsFor } from "./runtime";
 import { selectReviews, type StoredReview } from "./MobileReviewStore";
 import { t } from "./gitReviewText";
 import {
+  CONTINUOUS_ROW_HEIGHT,
   ContinuousDiff,
   ContinuousRows,
   diffText as dt,
@@ -115,6 +118,7 @@ function DiffPreview({
   const [target, setTarget] = useState<number | null>(null);
   const [folded, setFolded] = useState<number[]>([]);
   const [choosing, setChoosing] = useState(false);
+  const [showTools, setShowTools] = useState(false);
   const [range, setRange] = useState<ReviewRange>();
   const [editing, setEditing] = useState<StoredReview>();
   const [listing, setListing] = useState(false);
@@ -173,31 +177,57 @@ function DiffPreview({
     if (item.type === "hunk") {
       const closed = folded.includes(item.hunk);
       return (
-        <Pressable
-          testID={
-            viewport
-              ? "git-continuous-hunk-" + viewport.index + "-" + item.id
-              : undefined
-          }
-          accessibilityRole="button"
-          accessibilityState={{ expanded: !closed }}
-          aria-expanded={!closed}
-          accessibilityLabel={(closed
-            ? t("Expand hunk")
-            : t("Collapse hunk")
-          ).replace("{n}", String(item.hunk + 1))}
-          onPress={() =>
-            setFolded((all) =>
-              closed ? all.filter((h) => h !== item.hunk) : [...all, item.hunk],
-            )
-          }
-          style={[s.hunk, s.diffLine, s.touchLine]}
-        >
-          <Text style={s.triangle}>{closed ? "▸" : "▾"}</Text>
-          <Text style={s.code} numberOfLines={wrap ? undefined : 1}>
-            {item.text.slice(0, 4096)}
-          </Text>
-        </Pressable>
+        <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+          <Pressable
+            testID={
+              viewport
+                ? "git-continuous-hunk-" + viewport.index + "-" + item.id
+                : undefined
+            }
+            accessibilityRole="button"
+            accessibilityState={{ expanded: !closed }}
+            aria-expanded={!closed}
+            accessibilityLabel={(closed
+              ? t("Expand hunk")
+              : t("Collapse hunk")
+            ).replace("{n}", String(item.hunk + 1))}
+            onPress={() =>
+              setFolded((all) =>
+                closed
+                  ? all.filter((h) => h !== item.hunk)
+                  : [...all, item.hunk],
+              )
+            }
+            style={[
+              s.hunk,
+              s.diffLine,
+              { flex: 1 },
+              viewport ? s.compactHunk : s.touchLine,
+            ]}
+          >
+            <Text style={s.triangle}>{closed ? "▸" : viewport ? "" : "▾"}</Text>
+            <Text
+              style={[s.code, viewport && s.streamCode, viewport && s.muted]}
+              numberOfLines={wrap ? undefined : 1}
+            >
+              {item.text.slice(0, 4096)}
+            </Text>
+          </Pressable>
+          {!!viewport && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="分段导航与批注"
+              accessibilityState={{ expanded: showTools }}
+              onPress={() => setShowTools((v) => !v)}
+              style={[
+                s.compactHunk,
+                { width: 38, alignItems: "center", justifyContent: "center" },
+              ]}
+            >
+              <Icon name="more" size={15} />
+            </Pressable>
+          )}
+        </View>
       );
     }
     const selectable = choosing && item.type !== "meta";
@@ -208,6 +238,7 @@ function DiffPreview({
       : drafts.some((draft) => contains(draft.range));
     const styles = [
       s.diffLine,
+      viewport && s.streamLine,
       item.type === "add" && s.add,
       item.type === "delete" && s.remove,
       selectable && s.touchLine,
@@ -215,24 +246,44 @@ function DiffPreview({
     ];
     const content = (
       <>
-        <Text selectable={!selectable} style={s.number}>
-          {item.old ?? ""}
-        </Text>
-        <Text selectable={!selectable} style={s.number}>
-          {item.next ?? ""}
-        </Text>
+        {viewport ? (
+          <Text
+            selectable={!selectable}
+            style={[
+              s.number,
+              s.streamNumber,
+              item.type === "add" && s.green,
+              item.type === "delete" && s.red,
+            ]}
+          >
+            {item.next ?? item.old ?? ""}
+          </Text>
+        ) : (
+          <>
+            <Text selectable={!selectable} style={s.number}>
+              {item.old ?? ""}
+            </Text>
+            <Text selectable={!selectable} style={s.number}>
+              {item.next ?? ""}
+            </Text>
+          </>
+        )}
         <Text
           selectable={!selectable}
-          style={[s.code, item.type === "meta" && s.muted]}
+          style={[
+            s.code,
+            viewport && s.streamCode,
+            item.type === "meta" && s.muted,
+          ]}
           numberOfLines={wrap ? undefined : 1}
         >
-          {item.type === "add"
+          {!viewport && (item.type === "add"
             ? "+"
             : item.type === "delete"
               ? "−"
               : item.type === "context"
                 ? " "
-                : ""}
+                : "")}
           {renderSyntax(item.id)}
         </Text>
       </>
@@ -284,10 +335,7 @@ function DiffPreview({
     <View style={viewport ? undefined : s.body}>
       {!viewport && (
         <View style={s.diffTools}>
-          <Text style={s.hint}>
-            <Text style={s.green}>+{value.additions}</Text>{" "}
-            <Text style={s.red}>−{value.deletions}</Text>
-          </Text>
+          <DiffStat additions={value.additions} deletions={value.deletions} />
           {hasHunks && (
             <Pressable
               accessibilityRole="button"
@@ -316,7 +364,7 @@ function DiffPreview({
           </Pressable>
         </View>
       )}
-      {hasHunks && (
+      {hasHunks && (!viewport || showTools || choosing || !!drafts.length) && (
         <View style={s.reviewTools}>
           {choosing ? (
             <>
@@ -526,8 +574,10 @@ function WorkspaceGitView({
   remote,
   online,
   active,
+  onTotals,
   appendFeedback,
 }: {
+  onTotals?(counts: { additions: number; deletions: number } | undefined): void;
   hostId: string;
   deviceId?: string;
   workspace: string;
@@ -550,6 +600,8 @@ function WorkspaceGitView({
     [query, setQuery] = useState("");
   const [switching, setSwitching] = useState(false);
   const [continuous, setContinuous] = useState(false);
+  const [branchInfo, setBranchInfo] = useState(false);
+  useEffect(() => setBranchInfo(false), [workspace, continuous]);
   const [writable, setWritable] = useState(false);
   const [notice, setNotice] = useState("");
   const loadPatch = useCallback(
@@ -601,6 +653,7 @@ function WorkspaceGitView({
       setLoading(false);
       return;
     }
+    onTotals?.(undefined);
     setLoading(true);
     setError("");
     setUnsupported(false);
@@ -661,6 +714,7 @@ function WorkspaceGitView({
     deviceId,
     hostId,
     draftKey,
+    onTotals,
     loadPatch,
   ]);
   function choose(change?: GitChange) {
@@ -727,10 +781,39 @@ function WorkspaceGitView({
       fresh.patch === currentDiff.patch
     );
   }
+  const gitActions = writable &&
+    status &&
+    active &&
+    online &&
+    !!remote &&
+    !loading &&
+    !error &&
+    !unsupported &&
+    !notRepo && (
+      <GitActions
+        footer={continuous}
+        workspace={workspace}
+        workspaceId={workspaceId}
+        writable={writable}
+        status={status}
+        selected={selected}
+        remote={remote}
+        online={online}
+        onRefresh={(message?: string) => {
+          reload();
+          setNotice(message ?? "");
+        }}
+      />
+    );
   return (
     <View style={s.root}>
-      <View style={s.header}>
-        {(selected || continuous) && (
+      <View
+        style={[
+          s.header,
+          continuous && { paddingVertical: 0, paddingTop: 0, paddingBottom: 0 },
+        ]}
+      >
+        {selected && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="返回变更列表"
@@ -740,45 +823,38 @@ function WorkspaceGitView({
             <Text style={s.action}>‹ 列表</Text>
           </Pressable>
         )}
-        <View style={s.titleBox}>
+        {continuous ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="返回变更列表" onPress={()=>choose()}
+            style={[s.titleBox,{flexDirection:"row",alignItems:"center",gap:6,minHeight:36}]}>
+            <Text numberOfLines={1} style={[s.caption,{flexShrink:1,fontSize:13}]}>{status?.branch || workspace.split(/[\\/]/).pop()}</Text>
+            <Icon name="caret" size={12} color={colors.muted} />
+          </Pressable>
+        ) : <View style={s.titleBox}>
           <Text style={s.title} numberOfLines={1}>
-            {selected
-              ? selected.path.split("/").at(-1)
-              : continuous
-                ? dt("Continuous diff")
+              {selected
+                ? selected.path.split("/").at(-1)
                 : "Git 变更"}
           </Text>
-          <Text style={s.caption} numberOfLines={1}>
-            {writable ? dt("Writable") : dt("Read only")}
-            {selected ? ` · ${areaName[selected.area]}` : ""}
-            {" · "}
-            {status?.branch || workspace.replace(/\\/g, "/").split("/").at(-1)}
-          </Text>
-        </View>
-        {writable &&
-          status &&
-          active &&
-          online &&
-          !!remote &&
-          !loading &&
-          !error &&
-          !unsupported &&
-          !notRepo && (
-            <GitActions
-              workspace={workspace}
-              workspaceId={workspaceId}
-              writable={writable}
-              status={status}
-              selected={selected}
-              remote={remote}
-              online={online}
-              onRefresh={(message?: string) => {
-                reload();
-                setNotice(message ?? "");
-              }}
-            />
-          )}
-        <Pressable
+          <View style={{ flexDirection: "row", gap: 4, alignItems: "center" }}>
+            <Icon name="changes" size={13} color={colors.muted} />
+            <Text style={[s.caption, { flexShrink: 1 }]} numberOfLines={1}>
+              {writable ? dt("Writable") : dt("Read only")}
+              {selected ? ` · ${areaName[selected.area]}` : ""}
+              {" · "}
+              {status?.branch ||
+                workspace.replace(/\\/g, "/").split("/").at(-1)}
+            </Text>
+          </View>
+        </View>}
+        {!continuous && gitActions}
+        {continuous && !error && !loading && ordered.length ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="查看分支及变更列表"
+            accessibilityState={{expanded:branchInfo}} testID="git-branch-menu"
+            onPress={()=>setBranchInfo(value=>!value)} style={{borderWidth:1,borderColor:colors.line,flexDirection:"row",gap:5,paddingHorizontal:8,paddingVertical:5,borderRadius:6}}>
+            <Icon name="changes" color={colors.muted} size={15} />
+            <Icon name="caret" color={colors.muted} size={13} />
+          </Pressable>
+        ) : <Pressable
           accessibilityRole="button"
           accessibilityLabel="刷新 Git 变更"
           disabled={!online || loading}
@@ -786,8 +862,17 @@ function WorkspaceGitView({
           onPress={reload}
         >
           <Text style={s.action}>刷新</Text>
-        </Pressable>
+        </Pressable>}
       </View>
+      {continuous && branchInfo && status && !loading && !error && (
+        <View testID="git-branch-info" style={{paddingHorizontal:12,paddingVertical:8,gap:6}}>
+          <Text selectable style={s.caption}>{workspace}</Text>
+          <Text selectable style={s.title}>{status.branch || "未提供分支名"}</Text>
+          <Pressable accessibilityRole="button" style={s.control} onPress={()=>choose()}>
+            <Text style={s.action}>查看变更列表 · {status.changes.length}</Text>
+          </Pressable>
+        </View>
+      )}
       {selected && (
         <View style={s.path}>
           <Text
@@ -899,6 +984,9 @@ function WorkspaceGitView({
         !error && (
           <ContinuousDiff
             files={ordered}
+            refresh={reload}
+            listChanges={()=>choose()}
+            onTotals={partialStatus ? undefined : onTotals}
             areas={areaName}
             active={active}
             online={online}
@@ -956,7 +1044,12 @@ function WorkspaceGitView({
                 style={s.control}
                 onPress={() => setContinuous(true)}
               >
-                <Text style={s.link}>{dt("Continuous diff")}</Text>
+                <View
+                  style={{ flexDirection: "row", gap: 5, alignItems: "center" }}
+                >
+                  <Icon name="tree" color={colors.link} size={16} />
+                  <Text style={s.link}>{dt("Continuous diff")}</Text>
+                </View>
               </Pressable>
             )}
           </View>
@@ -1006,7 +1099,7 @@ function WorkspaceGitView({
                         : statusName[item.status] || item.status}
                     </Text>
                   </View>
-                  <Text style={s.chevron}>›</Text>
+                  <Icon name="right" size={15} color={colors.subtle} />
                 </Pressable>
               )
             }
@@ -1047,6 +1140,7 @@ function WorkspaceGitView({
           />
         </View>
       )}
+      {continuous && gitActions}
     </View>
   );
 }
@@ -1064,7 +1158,7 @@ const useStyles = themedStyles((c) => ({
     borderColor: c.line,
   },
   titleBox: { flex: 1, minWidth: 0 },
-  title: { fontSize: 19, color: c.ink, fontWeight: "600" },
+  title: { fontSize: 16, color: c.ink, fontWeight: "600" },
   caption: { fontSize: 11, lineHeight: 18, color: c.muted },
   control: {
     minHeight: 44,
@@ -1074,7 +1168,12 @@ const useStyles = themedStyles((c) => ({
     alignItems: "center",
   },
   action: { color: c.ink, fontSize: 13 },
-  filter: { padding: 12, gap: 6, flexDirection: "row" },
+  filter: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 6,
+    flexDirection: "row",
+  },
   input: {
     flex: 1,
     minWidth: 0,
@@ -1082,10 +1181,10 @@ const useStyles = themedStyles((c) => ({
     paddingHorizontal: 10,
     fontSize: 16,
     color: c.ink,
-    backgroundColor: c.canvas,
+    backgroundColor: c.card,
     borderWidth: 1,
     borderColor: c.line,
-    borderRadius: 10,
+    borderRadius: 14,
   },
   list: { paddingHorizontal: 12, flexGrow: 1 },
   group: {
@@ -1096,20 +1195,20 @@ const useStyles = themedStyles((c) => ({
     paddingTop: 16,
     paddingBottom: 6,
   },
-  groupName: { color: c.muted, fontSize: 12, fontWeight: "600" },
+  groupName: { color: c.muted, fontSize: 13, fontWeight: "600" },
   entry: {
-    minHeight: 64,
+    minHeight: 50,
     flexDirection: "row",
     gap: 10,
     alignItems: "center",
     paddingHorizontal: 8,
-    paddingVertical: 10,
+    paddingVertical: 6,
     borderRadius: 10,
   },
   pressed: { backgroundColor: c.bubble },
   badge: {
-    width: 30,
-    height: 30,
+    width: 23,
+    height: 23,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: c.code,
@@ -1122,7 +1221,7 @@ const useStyles = themedStyles((c) => ({
   },
   entryText: { flex: 1, minWidth: 0 },
   name: { fontSize: 14, color: c.ink },
-  chevron: { fontSize: 21, color: c.subtle },
+
   empty: {
     flex: 1,
     justifyContent: "center",
@@ -1191,6 +1290,10 @@ const useStyles = themedStyles((c) => ({
   link: { fontSize: 13, color: c.link, fontWeight: "600" },
   arrow: { fontSize: 24, color: c.ink },
   filePath: { flex: 1, minWidth: 0 },
+  streamLine: { minHeight: CONTINUOUS_ROW_HEIGHT },
+  streamCode: { fontSize: 12, lineHeight: CONTINUOUS_ROW_HEIGHT },
+  streamNumber: { lineHeight: CONTINUOUS_ROW_HEIGHT, fontSize: 11, width: 38 },
+  compactHunk: { minHeight: 20, alignItems: "center", backgroundColor: c.canvas },
   touchLine: { minHeight: 44, alignItems: "center" },
   triangle: { fontSize: 16, color: c.muted, width: 42, textAlign: "center" },
   marked: {
@@ -1225,8 +1328,8 @@ const useStyles = themedStyles((c) => ({
       : {}),
   },
   muted: { color: c.muted },
-  add: { backgroundColor: c.dark ? "#19372a" : "#e5f2e5" },
-  remove: { backgroundColor: c.dark ? "#442629" : "#fbe9e5" },
+  add: { backgroundColor: c.dark ? "#243128" : "#e5f2e5" },
+  remove: { backgroundColor: c.dark ? "#2C2523" : "#fbe9e5" },
   hunk: { backgroundColor: c.dark ? "#202c3b" : "#eaf0f5" },
   green: { color: c.dark ? "#89d799" : "#34714b" },
   red: { color: c.dark ? "#ffaaa4" : "#a5554c" },

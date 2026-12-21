@@ -27,12 +27,6 @@ import {
   openSubagentPane,
   resolveFocusedChatSessionId,
 } from '../stores/subagentsStore'
-import { formatWorkedMs } from '../utils/workedDuration'
-import {
-  classifyToolStep,
-  conciseToolPreview,
-  runningUnitForCategory,
-} from '../utils/toolStepPresentation'
 
 /**
  * 根据动作名、参数与意图标题智能解析契合度最高的语义化图标
@@ -332,19 +326,13 @@ export interface ActionStepRowProps {
   result?: ToolResultPayload
   status?: 'running' | 'completed' | 'error'
   className?: string
-  /** Client-measured or backend-provided tool duration in milliseconds. */
-  workedMs?: number
-  /** Number of concurrently running tool steps represented by this live row. */
-  runningCount?: number
 }
 
 export const ActionStepRow: React.FC<ActionStepRowProps> = ({
   toolCall,
   result,
   status = 'completed',
-  className = '',
-  workedMs,
-  runningCount,
+  className = ''
 }) => {
   const [isExpanded, setIsExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -366,16 +354,6 @@ export const ActionStepRow: React.FC<ActionStepRowProps> = ({
   if (isFailed && !title.startsWith('失败：') && !title.startsWith('失败:')) {
     title = `失败：${title}`
   }
-  const isRunning = effectiveStatus === 'running'
-  const category = classifyToolStep(toolCall.name)
-  const runningLabel = `正在运行 ${Math.max(1, runningCount ?? 1)} ${runningUnitForCategory(category)} ${conciseToolPreview(toolCall.name, toolCall.arguments, 72)}`
-  const workedLabel =
-    typeof workedMs === 'number' && Number.isFinite(workedMs) && workedMs >= 0
-      ? formatWorkedMs(workedMs)
-      : ''
-  const statusMeta = isRunning
-    ? ''
-    : `${isFailed ? '失败' : '完成'}${workedLabel ? ` · ${workedLabel}` : ''}`
 
   const handleCopyResult = async (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -395,10 +373,8 @@ export const ActionStepRow: React.FC<ActionStepRowProps> = ({
     <div className={`group my-1 select-none font-sans ${className}`}>
       {/* 极简透明内联单行（1:1 OpenAI Codex 风格） */}
       <div
-        data-testid="action-step-row"
-        data-status={effectiveStatus}
         onClick={() => setIsExpanded(!isExpanded)}
-        className="flex w-full min-w-0 items-center gap-1.5 py-1 px-1.5 -ml-1.5 rounded-md bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05] active:bg-black/[0.07] dark:active:bg-white/[0.08] cursor-pointer transition-colors max-w-full overflow-hidden text-[14px] leading-5 text-[#0b0b0b] dark:text-[#f4f4f5] font-[450]"
+        className="inline-flex items-center gap-1.5 py-1 px-1.5 -ml-1.5 rounded-md bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05] active:bg-black/[0.07] dark:active:bg-white/[0.08] cursor-pointer transition-colors max-w-full text-[14px] leading-5 text-[#0b0b0b] dark:text-[#f4f4f5] font-[450]"
         title="点击查看执行详情"
       >
         <ActionTypeIcon
@@ -408,21 +384,9 @@ export const ActionStepRow: React.FC<ActionStepRowProps> = ({
           status={effectiveStatus}
         />
 
-        <span
-          data-testid="action-step-title"
-          className="min-w-0 flex-1 truncate whitespace-nowrap"
-        >
-          {isRunning ? runningLabel : title}
+        <span className="truncate break-words">
+          {title}
         </span>
-
-        {statusMeta && (
-          <span
-            data-testid="action-step-meta"
-            className="shrink-0 whitespace-nowrap text-[12px] font-normal text-neutral-400 dark:text-neutral-500"
-          >
-            {statusMeta}
-          </span>
-        )}
 
         {/* R9:子代理工具行的直达入口(点击在多 pane 中打开该子代理详情) */}
         {subagentAgentId && (
@@ -438,7 +402,7 @@ export const ActionStepRow: React.FC<ActionStepRowProps> = ({
         )}
 
         {/* 紧随文字末尾的常驻单色微箭头：未展开为 >，展开为 ⌵ */}
-        <span className="text-neutral-400 dark:text-neutral-500 shrink-0 inline-flex items-center">
+        <span className="text-[#0b0b0b] dark:text-[#f4f4f5] shrink-0 inline-flex items-center">
           {isExpanded ? (
             <ChevronDown className="w-3.5 h-3.5 stroke-[1.8]" />
           ) : (
@@ -452,7 +416,7 @@ export const ActionStepRow: React.FC<ActionStepRowProps> = ({
         <div className="ml-3 pl-3 mt-1.5 border-l border-neutral-300/60 dark:border-neutral-700/60 max-w-full text-xs text-neutral-600 dark:text-neutral-400 space-y-2 select-text transition-all duration-150 animate-in fade-in-0">
           <div className="flex items-center justify-between text-[11.5px] text-neutral-400 pt-0.5">
             <span className="font-mono text-[#8a8882]">
-              {toolCall.name} {isFailed ? '• 失败' : isRunning ? '• 正在运行' : '• 已完成'}
+              {toolCall.name} {isFailed ? '• 失败' : '• 已完成'}
             </span>
             <button
               onClick={handleCopyResult}

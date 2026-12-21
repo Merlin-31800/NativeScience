@@ -1,4 +1,5 @@
-import { MessageSquareText, FileText, TerminalSquare, Globe, ListChecks } from 'lucide-react'
+import { FilesPane, ChangesPane } from './FilesPane'
+import { FolderOpen, MessageSquareText, FileText, TerminalSquare, Globe, ListChecks } from 'lucide-react'
 import { registerTabKind } from '../tab-registry'
 import { useLayoutStore } from '../layout-store'
 import { useSessionMetaStore } from '../session-meta'
@@ -10,8 +11,6 @@ import { BrowserPane } from './BrowserPane'
 import { BrowserAgentPane } from './BrowserAgentPane'
 import { ReviewPane } from './ReviewPane'
 import { SubagentPane } from './SubagentPane'
-import { CatChatPane } from './CatChatPane'
-import { CatGroupChatPane } from './CatGroupChatPane'
 
 /**
  * 内置 tab kind 注册(App 启动时调用一次;D1:新类型只加注册项,
@@ -45,6 +44,17 @@ export function registerBuiltinTabs(): void {
     }
   })
   registerTabKind({
+    kind: 'files',
+    title: t => t.images ? '图片' : '文件',
+    component: FilesPane,
+    sidebarSection: 'docs',
+    newCard: {title:'文件',icon:<FolderOpen size={18}/>},
+    onCreateInTab: tabId => useLayoutStore.getState().retargetTab(tabId,{kind:'files'})
+  })
+  registerTabKind({
+    kind: 'changes', title: () => 'Git 变更', component: ChangesPane, sidebarSection: 'docs'
+  })
+  registerTabKind({
     kind: 'word',
     title: (t) => String(t.path).split(/[\\/]/).pop() || '文档',
     component: WordPane,
@@ -73,7 +83,7 @@ export function registerBuiltinTabs(): void {
     sidebarSection: 'docs',
     newCard: { title: '浏览器', icon: <Globe className="w-5 h-5" />, description: '内置网页浏览' },
     onCreateInTab: (tabId) =>
-      useLayoutStore.getState().retargetTab(tabId, { kind: 'browser', startUrl: 'https://example.com' })
+      useLayoutStore.getState().retargetTab(tabId, { kind: 'browser' })
   })
   registerTabKind({
     kind: 'browser_agent',
@@ -96,18 +106,6 @@ export function registerBuiltinTabs(): void {
     kind: 'subagent',
     title: (t) => `子代理 ${t.agentId.slice(0, 6)}`,
     component: SubagentPane,
-    sidebarSection: 'sessions'
-  })
-  registerTabKind({
-    kind: 'cat_group_chat',
-    title: (t) => t.title || `Group ${t.groupId.slice(0, 8)}`,
-    component: CatGroupChatPane,
-    sidebarSection: 'sessions'
-  })
-  registerTabKind({
-    kind: 'cat_chat',
-    title: (t) => t.title || `Cat ${t.catId.slice(0, 8)}`,
-    component: CatChatPane,
     sidebarSection: 'sessions'
   })
 }

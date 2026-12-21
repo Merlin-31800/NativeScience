@@ -1,0 +1,927 @@
+/* Native Science adaptation of ZCode's model provider split panel and composer slider. */
+.mp-page,
+.mp-menu,
+.mp-dialog {
+  --mp-fg: #171717;
+  --mp-dim: rgb(23 23 23 / 70%);
+  --mp-bg: white;
+  --mp-primary: black;
+  --mp-line: rgb(13 13 13 / 10%);
+  --mp-hover: rgb(13 13 13 / 5%);
+  --mp-surface: rgb(13 13 13 / 3%);
+  --mp-input: var(--mp-bg);
+  --mp-secondary: #e6e6e6;
+  --mp-ring: rgb(13 13 13 / 15%);
+  --color-success: #1e8a3e;
+  --color-white: white;
+  --color-blue-500: #3080ff;
+  --color-purple-500: #9653ff;
+  --color-foreground-subtlest: rgb(23 23 23 / 40%);
+  color: var(--mp-fg);
+  font-size: 14px;
+  line-height: 21px;
+}
+.dark :is(.mp-page, .mp-dialog, .mp-menu) {
+  --mp-bg: #2b2b2b;
+  --mp-primary: white;
+  --mp-fg: #f5f5f5;
+  --mp-dim: rgb(212 212 212 / 60%);
+  --mp-line: #ffffff1a;
+  --mp-ring: #ffffff26;
+  --mp-hover: #ffffff0d;
+  --mp-surface: #ffffff0d;
+  --mp-secondary: #363636;
+  --color-success: #46bf72;
+  --color-foreground-subtlest: #d4d4d44d;
+  color-scheme: dark;
+}
+.mp-page {
+  max-width: 896px;
+  width: 100%;
+  padding: 12px 32px 40px;
+  margin: 0 auto;
+  container-type: inline-size;
+}
+.mp-page h1 {
+  font-size: 30px;
+  line-height: 36px;
+  letter-spacing: -0.025em;
+  margin-bottom: 32px;
+}
+.mp-page h2,
+.mp-dialog h2 {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+.mp-page header,
+.mp-dialog header,
+.mp-dialog footer,
+.mp-caption,
+.mp-rows > div,
+.mp-chips,
+.mp-level,
+.mp-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mp-page > header {
+  margin-bottom: 16px;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.mp-page > header p {
+  flex: 1;
+  min-width: 160px;
+  color: var(--mp-dim);
+  line-height: 24px;
+}
+.mp-page [role='status'] {
+  color: var(--mp-dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+:is(.mp-page, .mp-menu, .mp-dialog) button {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 0 8px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+:is(.mp-page, .mp-menu, .mp-dialog) button:hover {
+  background: var(--mp-hover);
+}
+:is(.mp-page, .mp-menu, .mp-dialog) button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+:is(.mp-page, .mp-menu, .mp-dialog) :focus-visible {
+  outline: 2px solid #5999ec;
+  outline-offset: 1px;
+}
+.mp-page .mp-outline {
+  border: 1px solid var(--mp-line);
+}
+:is(.mp-page, .mp-dialog) button.mp-primary {
+  background: var(--mp-primary);
+  color: var(--mp-bg);
+  padding-inline: 10px;
+  font-weight: 400;
+}
+:is(.mp-page, .mp-dialog) button.mp-primary:hover {
+  opacity: 0.8;
+}
+.mp-panel {
+  border: 1px solid var(--mp-line);
+  border-radius: 12px;
+  overflow: clip;
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  min-height: 576px;
+  background: var(--mp-bg);
+}
+.mp-panel nav {
+  padding: 8px;
+  border-right: 1px solid var(--mp-line);
+}
+.mp-panel nav > div + div {
+  margin-top: 12px;
+}
+.ns-settings .mp-panel nav h3 {
+  font-size: 12px;
+  color: var(--mp-dim);
+  padding: 4px 8px;
+  line-height: 20px;
+  margin: 0 0 8px;
+}
+.mp-panel nav p {
+  font-size: 12px;
+  color: var(--mp-dim);
+  padding: 4px 8px;
+}
+.mp-panel nav button {
+  position: relative;
+  width: 100%;
+  border: 1px solid transparent;
+  gap: 8px;
+  justify-content: flex-start;
+  font-weight: 400;
+  margin-bottom: 4px;
+}
+.mp-panel nav button[aria-pressed='true'] {
+  border-color: var(--mp-ring);
+  background: var(--mp-input);
+}
+.mp-panel nav button[draggable='true'],
+.mp-rows > div[draggable] {
+  cursor: grab;
+}
+.mp-panel nav i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 100%;
+  background: #b2b5b9;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.mp-panel nav i[data-enabled='true'] {
+  background: var(--color-success);
+}
+.mp-detail {
+  padding: 24px 24px 96px;
+  min-width: 0;
+  container-type: inline-size;
+}
+.mp-picker header {
+  gap: 12px;
+}
+.mp-picker section {
+  margin-top: 24px;
+}
+.mp-picker h4 {
+  color: var(--mp-dim);
+  margin-bottom: 12px;
+  font-weight: 400;
+}
+.mp-picker section > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.mp-picker section button {
+  text-align: left;
+  min-height: 64px;
+  gap: 12px;
+  border: 1px solid var(--mp-line);
+  padding: 12px 16px;
+  min-width: 0;
+  font-weight: 400;
+}
+.mp-picker section button:hover {
+  border-color: var(--mp-dim);
+}
+.mp-picker b,
+.mp-picker i {
+  border-radius: 8px;
+  background: var(--mp-hover);
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.mp-picker section button {
+  background: var(--mp-surface);
+}
+.mp-picker i {
+  background: none;
+}
+.mp-picker section button span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.mp-picker section button > svg:last-child {
+  color: var(--color-foreground-subtlest);
+  flex: none;
+}
+.mp-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mp-provider header {
+  position: relative;
+}
+.mp-provider header > button:first-of-type,
+.mp-caption button {
+  font-size: 13px;
+}
+.mp-more {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  padding: 4px;
+  z-index: 1;
+  min-width: 128px;
+}
+.mp-more,
+.mp-menu {
+  background: var(--mp-bg);
+  border: 1px solid var(--mp-line);
+  border-radius: 12px;
+  box-shadow:
+    0 6px 25px #0001,
+    0 2px 6px #0001;
+}
+.mp-more button,
+.mp-menu button {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 8px;
+  text-align: left;
+}
+.mp-provider label,
+.mp-caption,
+.mp-dialog label,
+.mp-form h4 {
+  display: block;
+  color: var(--mp-dim);
+}
+.mp-provider .mp-caption {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.mp-caption a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--mp-primary);
+  font-size: 14px;
+}
+:is(.mp-provider, .mp-dialog) :is(input, select, textarea) {
+  display: block;
+  color: var(--mp-fg);
+  width: 100%;
+  border: 1px solid var(--mp-line);
+  border-radius: 8px;
+  padding: 4px 12px;
+  min-height: 32px;
+  background: var(--mp-input);
+  margin-top: 4px;
+  font-size: 14px;
+  user-select: text;
+  transition: border-color 150ms;
+}
+.mp-key {
+  position: relative;
+}
+.mp-key input {
+  padding-right: 38px;
+  min-height: 36px;
+}
+.mp-key button {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-height: 24px;
+  width: 24px;
+  padding: 0;
+  color: var(--mp-fg);
+}
+.mp-rows {
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--mp-line);
+  background: var(--mp-input);
+}
+.mp-rows > div {
+  padding: 8px 12px;
+  gap: 8px;
+}
+.mp-rows > div + div {
+  border-top: 1px solid var(--mp-line);
+}
+.mp-rows > div > span,
+.mp-rows code,
+.mp-form textarea {
+  font-family: ui-monospace, Consolas, monospace;
+}
+.mp-rows code {
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-line);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 0 6px;
+  color: var(--mp-dim);
+}
+.mp-rows button:not(.mp-switch) {
+  min-height: 24px;
+  width: 24px;
+  padding: 0;
+  color: var(--mp-dim);
+}
+.mp-no-model {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  color: var(--mp-dim);
+  padding: 8px 16px;
+  border: 1px dashed var(--mp-line);
+  border-radius: 8px;
+}
+:is(.mp-page, .mp-dialog) button.mp-switch {
+  background: #aaa;
+  min-height: 18px;
+  width: 32px;
+  border-radius: 10px;
+  padding: 1px;
+  justify-content: flex-start;
+}
+:is(.mp-page, .mp-dialog) button.mp-switch[aria-checked='true'] {
+  background: var(--mp-primary);
+}
+.mp-switch i {
+  border-radius: 100%;
+  background: white;
+  width: 16px;
+  height: 16px;
+  box-shadow: 0 1px 2px #0002;
+  transition: transform 0.15s;
+}
+.mp-switch[aria-checked='true'] i {
+  transform: translateX(14px);
+}
+.mp-dialog {
+  margin: auto;
+  padding: 16px;
+  border: 1px solid var(--mp-line);
+  border-radius: 16px;
+  background: var(--mp-bg);
+  width: min(440px, 94vw);
+  box-shadow: 0 8px 52px #0002;
+  max-height: min(768px, 100vh - 64px);
+  overflow: hidden;
+}
+.mp-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 16px;
+}
+.mp-dialog::backdrop {
+  background: #0009;
+  backdrop-filter: blur(4px);
+}
+.mp-dialog.mp-large {
+  width: min(672px, 94vw);
+}
+.mp-dialog header {
+  justify-content: space-between;
+}
+.mp-dialog footer {
+  padding-top: 4px;
+}
+.mp-form {
+  overflow: auto;
+  padding: 3px 14px 4px 3px;
+  margin: -3px -12px 0 -3px;
+}
+.mp-form > * + * {
+  margin-top: 16px;
+}
+.mp-form section {
+  padding: 0;
+}
+.mp-form section > * + * {
+  margin-top: 10px;
+}
+.mp-form textarea {
+  font-size: 13px;
+  height: 128px;
+  resize: none;
+}
+.mp-form [role='alert'] {
+  color: #df5050;
+  position: sticky;
+  bottom: 0;
+  background: var(--mp-bg);
+  padding: 6px;
+}
+.mp-chips {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mp-chips > button,
+.mp-level {
+  border: 1px solid var(--mp-line);
+  border-radius: 8px;
+  gap: 2px;
+}
+.mp-chips > button[aria-pressed='true'] {
+  background: transparent;
+  border-color: var(--mp-line);
+}
+.mp-menu {
+  position: absolute;
+  z-index: 60;
+  right: 0;
+  width: 288px;
+  border-radius: 8px;
+  max-height: min(560px, 70vh);
+  overflow: auto;
+  padding: 4px;
+}
+.mp-menu hr {
+  border-color: var(--mp-line);
+  margin: 4px 0;
+}
+.mp-menu .mp-search {
+  font-size: 12px;
+  color: var(--mp-dim);
+  padding: 4px 8px;
+}
+.mp-search input {
+  min-width: 0;
+  flex: 1;
+  padding: 4px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mp-fg);
+}
+.mp-list {
+  max-height: 240px;
+  overflow: auto;
+}
+.mp-empty {
+  padding: 12px 8px;
+  color: var(--mp-dim);
+  font-size: 13px;
+}
+.mp-effort {
+  padding: 8px;
+}
+.mp-effort span {
+  font-size: 12px;
+  color: var(--mp-dim);
+  margin-right: 6px;
+}
+.mp-effort strong {
+  font-weight: 500;
+}
+.mp-slider {
+  height: 32px;
+  position: relative;
+  margin-top: 4px;
+}
+.mp-track {
+  position: absolute;
+  inset: 4px 0;
+  background: var(--mp-line);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--mp-line);
+}
+.mp-track > div {
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  border-radius: inherit;
+}
+.mp-stops {
+  position: absolute;
+  inset: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.mp-stops i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+}
+.mp-thumb {
+  position: absolute;
+  top: 2px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  box-shadow: 0 1px 5px #0003;
+}
+.mp-slider input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 32px;
+  cursor: pointer;
+  appearance: none;
+  background: transparent;
+  outline: none;
+}
+.mp-slider:has(:focus-visible) {
+  outline: 2px solid #5999ec;
+  border-radius: 18px;
+}
+.mp-page > header button,
+.mp-caption button {
+  min-height: 28px;
+  height: 28px;
+  font-size: 14px;
+  gap: 4px;
+  padding: 0 8px 0 6px;
+  border: 1px solid transparent;
+}
+.mp-page > header .mp-outline {
+  width: 28px;
+  padding: 0;
+  border: 1px solid var(--mp-line);
+}
+.mp-page > header .mp-primary {
+  padding: 0 8px 0 6px;
+}
+.mp-provider .mp-caption button {
+  background: var(--mp-secondary);
+  font-size: 14px;
+  color: var(--mp-fg);
+}
+.mp-provider .mp-caption button:hover {
+  background: color-mix(in srgb, var(--mp-secondary) 80%, transparent);
+}
+.mp-provider header > button:not(.mp-switch),
+.mp-dialog header button,
+.mp-picker header button {
+  min-height: 24px;
+  padding: 0 4px;
+}
+.mp-picker header + section {
+  margin-top: 20px;
+}
+.mp-panel nav h3 {
+  color: var(--color-foreground-subtlest) !important;
+}
+.mp-panel nav > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mp-panel nav button {
+  margin: 0;
+}
+.ns-settings .mp-panel nav h3 {
+  margin-bottom: 0;
+}
+.mp-page .mp-rows button.mp-switch {
+  width: 28px;
+  min-height: 16px;
+}
+.mp-rows .mp-switch i {
+  width: 14px;
+  height: 14px;
+}
+
+.dark .mp-switch i {
+  background: #252525;
+}
+.mp-page .mp-switch:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+}
+.mp-page .mp-key a:hover,
+.mp-caption a:hover {
+  text-decoration: underline;
+}
+.mp-dialog footer button:not(.mp-switch) {
+  min-height: 32px;
+}
+.ns-settings .mp-dialog header h2 {
+  font-size: 14px;
+  font-weight: 500;
+}
+.mp-dialog .mp-form h4 {
+  font-weight: 400;
+}
+.mp-form .mp-chips button i {
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  border: 1px solid var(--mp-ring);
+  margin-right: 6px;
+}
+.mp-form .mp-chips button[aria-pressed='true'] i {
+  background: var(--mp-primary);
+  color: var(--mp-bg);
+}
+
+.mp-form [data-model-reasoning-chip],
+.mp-form [data-model-reasoning-level-add] {
+  border: 1px solid var(--mp-line);
+  height: 32px;
+}
+.mp-form [data-model-reasoning-chip] button {
+  min-height: 0;
+  cursor: grab;
+}
+.mp-form [data-model-reasoning-chip] button[aria-label] {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  cursor: pointer;
+}
+.mp-form [data-model-reasoning-chip] button:disabled {
+  opacity: 0;
+}
+.mp-form [data-model-reasoning-level-input] {
+  width: fit-content;
+  margin: 0;
+  height: 32px;
+  field-sizing: content;
+}
+.mp-form [data-model-reasoning-chip] input {
+  border: 0;
+}
+.mp-advanced svg {
+  transition: transform 0.2s;
+}
+.mp-dialog[open],
+.mp-menu,
+.mp-more {
+  animation: mp-in 0.1s ease-out;
+}
+.mp-dialog[open]::backdrop {
+  animation: mp-fade 0.1s ease-out;
+}
+.mp-form section {
+  animation: mp-fade 0.2s ease-out;
+}
+@keyframes mp-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+@keyframes mp-fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.mp-page, .mp-menu, .mp-dialog),
+  :is(.mp-page, .mp-menu, .mp-dialog) *,
+  .mp-dialog[open]::backdrop {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+@media (max-width: 1023px) {
+  .mp-page {
+    padding-inline: 16px;
+  }
+  .mp-page h1 {
+    font-size: 24px;
+    line-height: 32px;
+  }
+}
+@media (max-width: 767px) {
+  .mp-panel {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+  .mp-panel nav :is(h3, p, span) {
+    display: none;
+  }
+  .mp-panel nav button {
+    justify-content: center;
+    padding: 0;
+  }
+  .mp-panel nav i {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+  }
+  .mp-detail {
+    padding: 16px 16px 80px;
+  }
+}
+@container (max-width:435px) {
+  .mp-picker section > div {
+    grid-template-columns: 1fr;
+  }
+  .mp-rows > div {
+    gap: 3px;
+    padding: 6px;
+  }
+  .mp-rows code {
+    display: none;
+  }
+  .mp-provider header {
+    flex-wrap: wrap;
+  }
+}
+
+.mp-provider > label select {
+  appearance: none;
+  padding-right: 32px;
+}
+.mp-provider > label:has(select) {
+  position: relative;
+}
+.mp-provider > label > svg {
+  pointer-events: none;
+  position: absolute;
+  bottom: 9px;
+  right: 12px;
+  color: var(--mp-fg);
+}
+.mp-provider :is(input, select):hover,
+.mp-dialog :is(input, textarea):hover {
+  border-color: var(--mp-ring);
+}
+.mp-provider :is(input, select):focus,
+.mp-dialog :is(input, textarea):focus {
+  border-color: var(--mp-ring);
+  outline: 2px solid var(--mp-line);
+}
+.mp-menu .mp-list small {
+  color: var(--mp-dim);
+  font-size: 11px;
+}
+.mp-menu .mp-search {
+  gap: 6px;
+}
+.mp-menu .mp-search input {
+  border: 1px solid transparent;
+  border-radius: 20px;
+  padding-left: 8px;
+}
+.mp-menu .mp-search input:hover {
+  border-color: var(--mp-line);
+}
+.mp-provider [title='支持图片输入'] {
+  color: var(--mp-dim);
+}
+.mp-menu > button:hover,
+.mp-list button:hover {
+  background: #f0f0f0;
+}
+.dark .mp-menu button:hover {
+  background: #363636;
+}
+.mp-menu.mp-submenu {
+  position: fixed;
+  width: 220px;
+  max-height: min(360px, 60vh);
+  z-index: 65;
+}
+.mp-menu.mp-submenu button {
+  overflow-wrap: anywhere;
+}
+.mp-menu.mp-submenu button:first-child {
+  display: none;
+}
+@media (max-width: 639px) {
+  .mp-menu.mp-submenu button:first-child {
+    display: flex;
+  }
+}
+.mp-panel nav button:hover {
+  background: var(--mp-hover);
+}
+.mp-provider .mp-rows button:not(.mp-switch) {
+  color: var(--mp-fg);
+}
+.mp-detail .mp-rows button[disabled]:not(.mp-switch) {
+  opacity: 0.4;
+}
+.mp-dialog input[readonly] {
+  color: var(--mp-dim);
+}
+.mp-page .mp-detail {
+  overflow-wrap: anywhere;
+}
+.mp-page .mp-picker h4 {
+  font-size: 14px;
+}
+.mp-page .mp-more button:hover {
+  background: var(--mp-hover);
+}
+.mp-page .mp-rows .mp-switch[aria-checked='true'] i {
+  transform: translateX(12px);
+}
+
+.mp-page .mp-provider header input.mp-rename {
+  max-width: 70%;
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+
+/* Match the ZCode Windows UI stack, but respect explicit appearance overrides. */
+[data-default-yahei] :is(.mp-page, .mp-dialog, .mp-menu) {
+  --font-sans:
+    ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
+    'Noto Color Emoji';
+  font-family: var(--font-sans);
+}
+.mp-page .mp-picker h4,
+.mp-page .mp-picker section button,
+.mp-panel nav button {
+  font-weight: 500;
+}
+.mp-page .mp-rows button[title='编辑模型配置'] {
+  color: var(--mp-dim);
+}
+.mp-provider .mp-caption a {
+  font-weight: 500;
+}
+.mp-provider > label {
+  line-height: 21px;
+}
+.mp-page .mp-picker section button:hover {
+  background: var(--mp-hover);
+  border-color: var(--mp-ring);
+}
+.mp-page .mp-rows button:not(.mp-switch):hover {
+  background: var(--mp-hover);
+}
+.mp-page button.mp-outline:hover {
+  border-color: var(--mp-ring);
+}
+.mp-page .mp-panel nav .truncate {
+  display: block;
+}
+
+.mp-codex .mp-login,
+.mp-codex .mp-rows .mp-selected {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font: inherit;
+  font-size: 13px;
+}
+.mp-codex .mp-login::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.mp-codex .mp-login[data-signed-in='true'],
+.mp-codex .mp-selected {
+  color: var(--color-success);
+}
+.mp-codex .mp-caption {
+  flex-wrap: wrap;
+}
+.mp-codex p,
+.mp-codex small {
+  font-size: 13px;
+  color: var(--mp-dim);
+}
+.mp-codex code {
+  user-select: text;
+}
+.mp-codex .mp-rows button:not(.mp-switch) {
+  width: auto;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+
+.mp-panel nav [data-account] .truncate {
+  font-size: 13px;
+}

@@ -9,13 +9,14 @@ export interface DocumentCapabilitiesSnapshot {
   allowedRoots: string[]
 }
 
-export type DesktopCallContext = Pick<ToolContext, 'sessionId' | 'toolCallId' | 'signal'>
+export type DesktopCallContext = Pick<ToolContext, 'sessionId' | 'toolCallId' | 'signal'> & { draftPreview?: boolean }
 
 /** Only the desktop adapter knows Electron. The Agent runtime owns plain data and callbacks. */
 export interface DesktopCapabilities {
   isDocsEditorReady?: () => boolean
   runDocsCommand: (command: string, payload: unknown, targetWcId?: number, context?: DesktopCallContext) => Promise<unknown>
   runDocsCommandForPath: (command: string, docPath: string, payload: unknown, context?: DesktopCallContext) => Promise<unknown>
+  notifyWordDraftStreaming?: (sessionId: string, text: string) => void
   notifyFocusWordDoc: (filePath: string) => void
   notifyWordFileChanged: (filePath: string) => void
   runBrowserCommand?: (command: string, payload: unknown, context?: DesktopCallContext) => Promise<unknown>
@@ -53,6 +54,10 @@ export async function runDocsCommandForPath(command: string, docPath: string, pa
 export async function runBrowserCommand(command: string, payload: unknown, context?: DesktopCallContext): Promise<unknown> {
   if (!capabilities?.runBrowserCommand) throw new Error('BROWSER_BRIDGE_UNAVAILABLE: desktop bridge unavailable')
   return capabilities.runBrowserCommand(command, payload, context)
+}
+
+export function notifyWordDraftStreaming(sessionId: string, text: string): void {
+  capabilities?.notifyWordDraftStreaming?.(sessionId, text)
 }
 
 export function notifyFocusWordDoc(filePath: string): void {

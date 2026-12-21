@@ -4,6 +4,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import {} from '@tiptap/pm/tables'
 import { cssCsFontFamily, cssRunFontFamily } from '../line-metrics'
+import { isSongFace } from '../text-layout/mixed-script'
 import { isEastAsianFontName } from '../font-list'
 import { t } from '../i18n/locale'
 import { revisionAuthorVars } from './rev-colors'
@@ -101,20 +102,14 @@ export const UnderlineMark = Mark.create({
     const style = HTMLAttributes.style ?? 'single'
     const color = HTMLAttributes.color
     const cssStyles: string[] = ['text-decoration: underline']
-    if (style === 'double') cssStyles.push('text-decoration-style: double')
-    else if (style === 'dotted' || style === 'dottedHeavy') cssStyles.push('text-decoration-style: dotted')
-    else if (
-      style === 'dash' ||
-      style === 'dashedHeavy' ||
-      style === 'dashLong' ||
-      style === 'dashLongHeavy'
-    )
-      cssStyles.push('text-decoration-style: dashed')
-    else if (style === 'wave' || style === 'wavyHeavy' || style === 'wavyDouble')
-      cssStyles.push('text-decoration-style: wavy')
-    else if (style === 'thick') cssStyles.push('text-decoration-thickness: 2px')
-
-    if (color) cssStyles.push(`text-decoration-color: #${color}`)
+    // GenOffice Docs 0688a850, run-typography.ts (Apache-2.0, Mainfunc, Inc.).
+    // Line pattern and weight are independent. Keep the OOXML subtype for saving.
+    if (/^wav/.test(style)) cssStyles.push('text-decoration-style: wavy')
+    else if (/double/i.test(style)) cssStyles.push('text-decoration-style: double')
+    else if (/^dotted/.test(style)) cssStyles.push('text-decoration-style: dotted')
+    else if (/^(dash|dot)/.test(style)) cssStyles.push('text-decoration-style: dashed')
+    if (/thick|heavy/i.test(style)) cssStyles.push('text-decoration-thickness: 0.12em')
+    if (color && /^[0-9a-f]{6}$/i.test(color)) cssStyles.push(`text-decoration-color: #${color}`)
 
     return [
       'u',
@@ -157,7 +152,12 @@ export const LinkMark = Mark.create({
     return {
       href: { default: '' },
       rId: { default: null as string | null },
+      anchor: { default: null as string | null },
+      history: { default: null as string | null },
+      targetFrame: { default: null as string | null },
+      docLocation: { default: null as string | null },
       tooltip: { default: null as string | null },
+      plain: { default: false },
     }
   },
   parseHTML() {
@@ -180,7 +180,7 @@ export const LinkMark = Mark.create({
       'a',
       {
         href: mark.attrs.href,
-        class: 'doc-link',
+        class: mark.attrs.plain ? 'doc-link doc-link-plain' : 'doc-link',
         // Word parity: hovering a link shows its target even without a
         // stored tooltip (links were uninspectable)
         title: mark.attrs.tooltip ? String(mark.attrs.tooltip) : String(mark.attrs.href ?? ''),
@@ -325,12 +325,21 @@ export const SymMark = Mark.create({
   // must win over the run's own font-family (document data, hence inline)
   priority: 90,
   addAttributes() {
-    return { font: { default: '' }, char: { default: '' } }
+    return {
+      font: { default: '' },
+      char: { default: '' },
+      textCode: { default: false },
+      source: { default: null, rendered: false, parseHTML: () => null },
+    }
   },
   parseHTML() {
     return [{ tag: 'span[data-sym-char]' }]
   },
   renderHTML({ mark }) {
+    // A decoded text run keeps the same visible font as ordinary text.
+    if (mark.attrs.source || mark.attrs.textCode === 'space') {
+      return ['span', { 'data-symbol-text': '' }, 0]
+    }
     const font = String(mark.attrs.font)
     const char = String(mark.attrs.char)
     const glyph = symbolGlyph(font, char)
@@ -696,19 +705,23 @@ export const TextStyleMark = Mark.create({
     // authored colors stay the declaration; the --dk-* twins feed the dark page (dark-page.ts)
     if (mark.attrs.color && !paperColorEffect(effect))
       styles.push(...textColorDecls(String(mark.attrs.color)))
-    if (mark.attrs.sizeHalfPoints)
-      styles.push(`font-size:${Number(mark.attrs.sizeHalfPoints) / 2}pt`)
+    if (mark.attrs.sizeHalfPoints) {
+      const half = Number(mark.attrs.sizeHalfPoints)
+      styles.push(`font-size:${half / 2}pt`)
+      // Word's tiny spacer runs should not expand an otherwise fixed-height line.
+      if (half <= 2) styles.push('line-height:0')
+    }
     if (mark.attrs.font || mark.attrs.fontAscii || mark.attrs.csFont) {
       const ea = mark.attrs.font ? String(mark.attrs.font) : null
       const ascii = mark.attrs.fontAscii ? String(mark.attrs.fontAscii) : null
       const cs = mark.attrs.csFont ? String(mark.attrs.csFont) : null
-      styles.push(
-        `font-family:${
-          cs
-            ? cssCsFontFamily(cs, ascii ?? undefined, ea ?? undefined)
-            : cssRunFontFamily(ascii, ea)
-        }`,
-      )
+      const family = cs
+        ? cssCsFontFamily(cs, ascii ?? undefined, ea ?? undefined)
+        : cssRunFontFamily(ascii, ea)
+      styles.push(`font-family:${family}`)
+      if (ea && !cs && isSongFace(ea)) {
+        styles.push(`--doc-mixed-run:${family}`, `--doc-mixed-ea:${cssRunFontFamily(ea, ea)}`)
+      }
     }
     const spacingPt = mark.attrs.charSpacingTwips ? Number(mark.attrs.charSpacingTwips) / 20 : 0
     const scaleEm = mark.attrs.charScaleEm ? Number(mark.attrs.charScaleEm) : 0

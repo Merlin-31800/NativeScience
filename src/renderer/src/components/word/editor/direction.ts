@@ -63,7 +63,7 @@ function dirFlipAttrs(attrs: Record<string, unknown>, bidi: boolean): Record<str
   if (align === 'left') align = 'right'
   else if (align === 'right') align = 'left'
   // an explicit direction choice supersedes the render-only inference
-  return { ...attrs, bidi, align, bidiInferred: false }
+  return { ...attrs, bidi, align, bidiInherited: false, bidiInferred: false }
 }
 
 /**

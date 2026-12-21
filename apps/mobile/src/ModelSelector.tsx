@@ -78,6 +78,7 @@ export function ModelSelector({
           refresh?.();
         }}
       >
+        <Icon name="model" size={16} color={colors.muted} />
         <Text numberOfLines={1} style={s.triggerText}>
           {suffix === -1 ? (
             displayName
@@ -221,9 +222,8 @@ const useStyles = themedStyles((c) => ({
   },
   triggerText: {
     flexShrink: 1,
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: "500",
-    letterSpacing: -0.16,
     color: c.ink,
   },
 

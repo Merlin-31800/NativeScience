@@ -24,32 +24,26 @@ export function parseSdtBlock(sdtXml: string): { shell: SdtShell; pXml: string }
   const pStart = innerContent.search(/<w:p[\s/>]/)
   if (pStart === -1) return null
 
-  // find matching closing </w:p>
+  // Match complete tags, including empty paragraphs with attributes.
+  const tagRe = /<\/?w:p(?=[\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>/g
   let depth = 0
   let pEnd = -1
-  const tagRe = /<\/?w:p(?=[\s/>])/g
   let m: RegExpExecArray | null
   while ((m = tagRe.exec(innerContent)) !== null) {
-    if (m[0].startsWith('</')) {
-      if (depth === 1) {
-        pEnd = m.index + m[0].length + 1 // include '>'
-        break
-      }
-      depth--
-    } else {
-      depth++
+    if (m[0].startsWith('</')) depth--
+    else if (!m[0].endsWith('/>')) depth++
+    if (depth === 0) {
+      pEnd = tagRe.lastIndex
+      break
     }
   }
-  if (pEnd === -1) {
-    // self-closing <w:p/> or no </w:p> found — unlikely but safe
-    const selfClose = /<w:p\/>/.exec(innerContent)
-    pEnd = selfClose ? selfClose.index + selfClose[0].length : innerContent.length
-  }
+  if (pEnd < 0) return null
   const pXml = innerContent.slice(pStart, pEnd)
 
-  // openXml = everything from start of sdt to end of <w:sdtContent> open tag
-  const openXml = sdtXml.slice(0, contentTagEnd)
-  const closeXml = sdtXml.slice(contentClose) // "</w:sdtContent></w:sdt>"
+  // The writer rebuilds just the paragraph on rich edits. Keep any enclosing
+  // nested controls and range markers on either side of that paragraph.
+  const openXml = sdtXml.slice(0, contentTagEnd + pStart)
+  const closeXml = sdtXml.slice(contentTagEnd + pEnd)
 
   return {
     shell: { ...sdtMeta(sdtXml), openXml, closeXml },
@@ -59,8 +53,13 @@ export function parseSdtBlock(sdtXml: string): { shell: SdtShell; pXml: string }
 
 export function sdtMeta(sdtXml: string): Pick<SdtShell, 'alias' | 'tag' | 'controlType'> {
   const sdtPrXml = /<w:sdtPr>([\s\S]*?)<\/w:sdtPr>/.exec(sdtXml)?.[1] ?? ''
-  const alias = /w:val="([^"]*)"/.exec(/<w:alias[^>]*>/.exec(sdtPrXml)?.[0] ?? '')?.[1] ?? ''
-  const tag = /w:val="([^"]*)"/.exec(/<w:tag[^>]*>/.exec(sdtPrXml)?.[0] ?? '')?.[1] ?? ''
+  // Word XML permits either quote around an attribute value (GenOffice 0688a850).
+  const attrVal = (element: string): string => {
+    const match = /\bw:val\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(element)
+    return match?.[1] ?? match?.[2] ?? ''
+  }
+  const alias = attrVal(/<w:alias\b[^>]*>/.exec(sdtPrXml)?.[0] ?? '')
+  const tag = attrVal(/<w:tag\b[^>]*>/.exec(sdtPrXml)?.[0] ?? '')
   let controlType: SdtShell['controlType'] = 'text'
   if (/<w:date[\s/>]/.test(sdtPrXml)) controlType = 'date'
   else if (/<w:dropDownList[\s/>]|<w:comboBox[\s/>]/.test(sdtPrXml)) controlType = 'dropdown'

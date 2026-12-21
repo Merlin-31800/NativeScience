@@ -1464,3 +1464,14 @@
   font-style: normal;
   font-display: block;
 }
+
+/* GenOffice Docs 0688a850, fonts.generated.css. Keep the checkbox glyphs
+   on Word's symbol baseline without changing the system face for other text. */
+@font-face {
+  font-family: 'Segoe UI Symbol GO';
+  src: local('Segoe UI Symbol'), local('SegoeUISymbol'), local('Apple Symbols'), local('AppleSymbols');
+  ascent-override: 97.9%;
+  descent-override: 35.1%;
+  line-gap-override: 0%;
+  font-display: block;
+}

@@ -13,11 +13,13 @@ import { createScrollFollower, type ScrollFollower } from '../../utils/scrollFol
 import { useSessionChat } from '../../hooks/useSessionChat'
 import { sessionEventBus } from '../../utils/sessionEventBus'
 import { useLayoutStore } from '../layout-store'
+import { activeWordTab, followSavedWordDraft, freezeActiveWordTurn } from '../wordHost'
 import { useLinkageStore } from '../linkage-store'
 import { useSessionMetaStore } from '../session-meta'
 import { normalizeKeyPath, samePath } from '@shared/paths'
 import { useDroppable } from '@dnd-kit/core'
-import { findPaneById, collectAllPanes as collectPanes, visibleWordTab } from '../layout-model'
+import { showSideTool } from '../desktopGrid'
+import { findPaneById, collectAllPanes as collectPanes } from '../layout-model'
 import { usePaneHost } from '../pane-host-context'
 import { getSessionWordDoc, getRecentWordFiles } from '../../components/word/persistence'
 import { resolveMentions, stripMentionTokens, buildSessionReferenceBlock, buildSessionLabel, type MentionCandidate } from '../../utils/mentions'
@@ -47,6 +49,19 @@ function sameComposerHistoryEntry(left: ComposerHistoryEntry, right: ComposerHis
  * 滚动跟随互相隔离，A pane 流式 B pane 零渲染。
  * Agent Host 独占转录持久化；pane 的挂载和关闭不影响运行与保存。
  */
+function committedClosedDoc(name: string, output?: string): boolean {
+  if (output === 'applied') return true
+  if (name !== 'docx_replace_blocks' || !output) return false
+  try {
+    const receipt = JSON.parse(output)
+    // New drafts already follow the authenticated post-commit event.
+    if (Array.isArray(receipt?.structure)) return false
+    return receipt?.status === 'applied' && Number.isSafeInteger(receipt.deletedPictures) && receipt.deletedPictures > 0
+  } catch {
+    return false
+  }
+}
+
 export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, { kind: 'chat' }>>) {
   const sessionId = target.sessionId
   const host = usePaneHost()
@@ -59,6 +74,26 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
   const [promptInput, setPromptInput] = useState('')
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const [composerSearchStatus, setComposerSearchStatus] = useState<string | null>(null)
+  type DocTarget = { path: string; name: string; sessionId: string }
+  const pendingDocTargets = useRef(new Map<string, DocTarget>())
+  const completedDocTarget = useRef<DocTarget | null>(null)
+  useEffect(() => {
+    const { workspaceId, workspace } = host
+    if (!active || !workspaceId || !workspace) return
+    let listening = true
+    const unsubscribe = window.electronAPI?.onWordDraftSaved?.(event => {
+      if (event.sessionId !== sessionId || !event.filePath) return
+      void followSavedWordDraft(event.filePath, workspace, workspaceId, sessionId, () => listening)
+    })
+    return () => {
+      listening = false
+      unsubscribe?.()
+    }
+  }, [active, sessionId, host.workspaceId, host.workspace])
+  useEffect(() => {
+    pendingDocTargets.current.clear()
+    completedDocTarget.current = null
+  }, [sessionId, host.workspaceId])
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequest[]>([])
   const [title, setTitle] = useState<string>('New Conversation')
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([])
@@ -78,6 +113,7 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const scrollFollowerRef = useRef<ScrollFollower | null>(null)
   const sendingRef = useRef<number | null>(null)
+  const writingStop = useRef(0)
   const submissionBinding = useRef<{ id: string; workspaceId?: string; workspacePath: string } | null>(null)
   const composerHistoryIndexRef = useRef<number | null>(null)
   const composerDraftRef = useRef<{ text: string; attachments: ComposerAttachment[] } | null>(null)
@@ -214,7 +250,7 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
           const { layout } = useLayoutStore.getState()
           const pane = findPaneById(layout.root, layout.focusedPaneId ?? '')
           const chat = pane?.tabs.find(tab => tab.tabId === pane.focusedTabId)?.target
-          const word = visibleWordTab(layout)?.target
+          const word = activeWordTab(useLayoutStore.getState())?.target
           if (chat?.kind === 'chat' && chat.sessionId === sessionId &&
               word?.kind === 'word' && samePath(word.path, boundDoc)) {
             useLinkageStore.getState().setLastTouch(boundDoc, sessionId)
@@ -463,7 +499,9 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
       if (event.defaultPrevented || sendingRef.current) return
       const { layout,workspaceId } = useLayoutStore.getState()
       const pane = findPaneById(layout.root,layout.focusedPaneId ?? '')
-      const target = pane?.tabs.find(tab=>tab.tabId===pane.focusedTabId)?.target
+      const focused = pane?.tabs.find(tab=>tab.tabId===pane.focusedTabId)?.target
+      const primary = collectPanes(layout.root)[0]
+      const target = focused?.kind === 'chat' ? focused : primary?.tabs.find(tab => tab.tabId === primary.focusedTabId)?.target
       if (target?.kind !== 'chat' || target.sessionId !== sessionId ||
           (workspaceId ?? undefined) !== host.workspaceId) return
       const value = (event as CustomEvent<{text?:string}>).detail?.text
@@ -505,15 +543,29 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
         runtimeEventVersionRef.current++
       }
       if (event.type === 'turn_started') {
+        pendingDocTargets.current.clear()
+        completedDocTarget.current = null
         setStatus('thinking')
         setApprovalQueue([])
       } else if (event.type === 'status_change') {
         setStatus(event.status)
         if (TERMINAL_STATUSES.includes(event.status)) {
+          const target = completedDocTarget.current
+          pendingDocTargets.current.clear()
+          completedDocTarget.current = null
+          if (event.status === 'completed' && target?.sessionId === sessionId) {
+            const link = useLinkageStore.getState()
+            link.setLastTouch(target.path, sessionId)
+            if (!activeWordTab(useLayoutStore.getState()) && !link.isSuppressed(target.path) && !link.pathToTab[normalizeKeyPath(target.path)]) {
+              placeWordTab(target.path)
+            }
+          }
           setApprovalQueue([])
           host.notifyFilesDirty()
         }
       } else if (event.type === 'error') {
+        pendingDocTargets.current.clear()
+        completedDocTarget.current = null
         setStatus('error')
         setApprovalQueue([])
       } else if (event.type === 'approval_resolved') {
@@ -524,19 +576,21 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
           setApprovalQueue(queue => appendApproval(queue, event.request))
         }
       } else if (event.type === 'tool_call_start') {
-        if (event.toolCall.name.startsWith('docx_')) {
-          // 零配置联动路由(§6.4):lastTouch 记忆 + word tab 自动打开(去重;抑制名单跳过)
-          const link = useLinkageStore.getState()
-          const fp = (event.toolCall.arguments as { filePath?: string })?.filePath
-          if (fp) {
-            link.setLastTouch(fp, sessionId)
-            // 暂停跟随(§6.5):该文档的 word tab 已存在且被暂停 → 只记角标,不跳转不抢焦点
-            const existingTabId = link.pathToTab[normalizeKeyPath(fp)]
-            const paused = existingTabId ? link.followPaused[existingTabId] === true : false
-            if (!link.isSuppressed(fp) && !paused) placeWordTab(fp)
-          }
+        // Opening the target here turns a closed-file lease into LIVE_DOCUMENT
+        // before its transaction commits. Only follow a successful edit at turn end.
+        const { name, id, arguments: args } = event.toolCall
+        if (name.startsWith('docx_') && name !== 'docx_create' && !activeWordTab(useLayoutStore.getState()) &&
+            typeof args?.filePath === 'string' && args.filePath) {
+          pendingDocTargets.current.set(id, { name, path: args.filePath, sessionId })
         }
       } else if (event.type === 'tool_call_complete') {
+        const result = event.result
+        const target = pendingDocTargets.current.get(result.toolCallId)
+        pendingDocTargets.current.delete(result.toolCallId)
+        if (target?.sessionId === sessionId && target.name === result.name &&
+            !result.isError && !result.error && committedClosedDoc(result.name, result.output)) {
+          completedDocTarget.current = target
+        }
         // R5 正名双覆盖：Bash/Read/Write/Edit/Glob/Grep/LS + 旧名
         const n = event.result.name
         if (
@@ -552,26 +606,10 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
     return unsubscribe
   }, [sessionId, host])
 
-  // 落位策略(§6.2 规则2):记忆 pane → 本会话 pane 旁新 split(此后复用)→ 聚焦 pane 兜底
-  const placeWordTab = (fp: string): void => {
-    const st = useLayoutStore.getState()
-    const link2 = useLinkageStore.getState()
-    const pref = link2.panePreference[sessionId]
-    if (pref && findPaneById(st.layout.root, pref)) {
-      st.openTab({ kind: 'word', path: fp }, { paneId: pref })
-      return
-    }
-    const ownPane = collectPanes(st.layout.root).find((p) =>
-      p.tabs.some((t) => t.target.kind === 'chat' && t.target.sessionId === sessionId)
-    )
-    if (ownPane) {
-      const r = st.splitPane(ownPane.id, 'right', { target: { kind: 'word', path: fp } })
-      if (r) {
-        link2.setPanePreference(sessionId, r)
-        return
-      }
-    }
-    st.openTab({ kind: 'word', path: fp })
+  // 文档跟随使用辅助区，不覆盖主会话。
+  const placeWordTab = (path: string) => {
+    const pane = showSideTool({kind:'word', path})
+    useLinkageStore.getState().setPanePreference(sessionId, pane)
   }
 
   // —— 发送(按会话)——
@@ -607,20 +645,15 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
         const workspaceId = saved?.workspaceId ?? catalog?.sessionWorkspaces[sessionId] ?? (saved ? null : host.workspaceId ?? null)
         const owner = catalog?.workspaces.find(w => w.id === workspaceId)
         const workspacePath = saved?.workspacePath ?? owner?.path ?? host.workspace
-        const layout = useLayoutStore.getState()
-        let wordContext = ''
-        const isDocRelated = /文档|word|docx|段落|标题|表格|字数|全文|大纲|章节|润色|改写|翻译|修改|审阅|修订/i.test(prompt)
-        if (isDocRelated && (layout.workspaceId ?? host.workspaceId ?? null) === workspaceId && samePath(workspacePath, host.workspace)) {
-          const aidocs = (window as unknown as Record<string, unknown>).__aidocs as
-            | { getFilePath?: () => string | undefined; filePath?: string; getDocumentContext?: () => string }
-            | undefined
-          const activeDocPath = aidocs?.getFilePath ? aidocs.getFilePath() : aidocs?.filePath
-          const word = visibleWordTab(layout.layout)?.target
-          if (activeDocPath && word?.kind === 'word' && samePath(word.path, activeDocPath) &&
-              !prompt.includes(activeDocPath) && document.querySelector('[data-word-container] [data-word-host="singleton"]')) {
-            wordContext = '\n\n【当前 Word 画布活动文档】：' + activeDocPath
-            const liveContext = aidocs?.getDocumentContext?.()
-            if (liveContext) wordContext += '\n' + liveContext
+        const stop = ++writingStop.current
+        const freeze = workspaceId && samePath(workspacePath, host.workspace)
+          ? freezeActiveWordTurn(workspaceId, sessionId, () => stop === writingStop.current && sameComposer())
+          : null
+        if (!freeze) {
+          const state = useLayoutStore.getState()
+          if (!activeWordTab(state) && collectPanes(state.layout.root).some(p => !p.hidden &&
+              p.tabs.some(t => t.tabId === p.focusedTabId && t.target.kind === 'word'))) {
+            showToast('没有明确的活动文档，本次仅发送聊天消息。如需操作，请先选中文档和内容。', 'error')
           }
         }
         scrollFollowerRef.current?.forceFollow()
@@ -656,13 +689,26 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
         // /slides /design /doc → 引擎侧展开为模板提示词；聊天气泡保留用户原文
         const slashExpanded = useArtifactStore.getState().enabled ? expandSlashCommand(cleanPrompt) : null
 
-        let outgoingPrompt = (slashExpanded ?? baseOutgoing) + referenceContext + wordContext
+        let outgoingPrompt = (slashExpanded ?? baseOutgoing) + referenceContext
         // @仅文档 → 上下文随本会话任务注入(评审缺口修复)
         const resolvedDocs = resolveMentions(prompt, mentionCandidates)
         if (resolvedDocs.delegatedSessionIds.length === 0 && resolvedDocs.docPaths.length > 0) {
           outgoingPrompt += '\n\n【涉及文档】(可直接用 docx 工具读写):\n' + resolvedDocs.docPaths.map((p) => '- ' + p).join('\n')
         }
-        await window.electronAPI.sendMessage(outgoingPrompt, workspacePath, sessionId, displayPrompt, persistedAttachments, workspaceId)
+        const ready = freeze ? await freeze() : null
+        const writing = ready?.()
+        if (freeze && !writing) {
+          if (sameComposer()) showToast('活动文档或选区已经变化，请重新选择后发送。', 'error')
+          return
+        }
+        let acceptedRun: string | undefined
+        try {
+          const accepted = await window.electronAPI.sendMessage(outgoingPrompt, workspacePath, sessionId,
+            displayPrompt, persistedAttachments, workspaceId, writing?.turn)
+          acceptedRun = accepted?.runId
+        } finally {
+          writing?.accept(acceptedRun)
+        }
         if (sameComposer()) {
           setPromptInput(value => value === text ? '' : value)
           setAttachments(value => value === currentAttachments ? [] : value)
@@ -1090,6 +1136,7 @@ export function ChatPane({ target, active }: TabContentProps<Extract<TabTarget, 
   )
 
   const handleAbort = useCallback(async () => {
+    ++writingStop.current
     try {
       await window.electronAPI?.abort?.(sessionId)
     } catch (e) {

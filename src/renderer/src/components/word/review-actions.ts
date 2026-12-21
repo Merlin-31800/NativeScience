@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc. Apache-2.0.
+// Native Science DW-001 2026-12-20: mapped comment targets and scoped body review.
 /**
  * Review-tab actions: footnotes/endnotes, comments, revisions, ink
  * annotations and compare (document protection lives in ProtectDialog +
@@ -5,15 +7,16 @@
  * ReviewContext built fresh per call so state never goes stale.
  */
 import type { Editor } from '@tiptap/core'
+import { closeHistory } from '@tiptap/pm/history'
+import type { Transaction } from '@tiptap/pm/state'
 import { nextNoteId, parseDocx, type CommentInfo, type NoteInfo } from '@genoffice/docx-engine'
 import type { Dispatch, SetStateAction } from 'react'
 import type { DocState } from './doc-state'
 import {
   addCommentToRange,
-  addCommentToSelection,
   addReplyToCommentRange,
   nextCommentId,
-  removeCommentFromDoc,
+  removeCommentMarks,
   wordRangeAtCaret,
 } from './editor/comments'
 import { blockTexts, compareParagraphs, type CompareEntry } from './editor/compare'
@@ -21,10 +24,16 @@ import type { Block } from '@genoffice/docx-engine'
 import { pendingCommentPluginKey } from './editor/extensions'
 import type { InkAnnotation } from './editor/ink'
 import {
-  acceptAllRevisions,
-  acceptCurrentRevision,
-  rejectAllRevisions,
-  rejectCurrentRevision,
+  applyRevisions,
+  collectStoryRevisions,
+  planBodyRevisions,
+  revisionShown,
+  sameStoryRevision,
+  type StoryRevision,
+  collectRevisions,
+  showBodyRevision,
+  visibleRevisions,
+  type RevisionFilter,
 } from './editor/revisions'
 import { t } from './i18n/locale'
 
@@ -36,6 +45,17 @@ export interface NotePrompt {
 
 /** The App state the review actions need; built fresh per call. */
 export interface ReviewContext {
+  /** Display name for this document generation. Never use the temporary tool author. */
+  manualAuthor?: () => string
+  revisionFilter?: RevisionFilter
+  storyRevisions?: () => StoryRevision[]
+  currentStoryRevision?: () => StoryRevision | null
+  showStoryRevision?: (target: StoryRevision) => void
+  /** The host either commits the entire batch or returns false without dispatch. */
+  applyStoryRevisions?: (targets: StoryRevision[], action: 'accept' | 'reject', tr?: Transaction) => boolean
+  revisionsLocked?: boolean
+  /** Host grants this exception only for comments-only documents outside view/loading. */
+  commentsAllowed?: boolean
   editor: Editor | null
   doc: DocState | null
   dirtyRef: { current: boolean }
@@ -114,6 +134,11 @@ export function deleteNote(ctx: ReviewContext, kind: 'footnote' | 'endnote', id:
 
 // ---- Review: comments / revisions / compare / protection ----
 
+function canComment(ctx: ReviewContext): boolean {
+  return !!ctx.editor && !ctx.editor.isDestroyed && !ctx.editor.view.composing &&
+    (ctx.editor.isEditable || ctx.commentsAllowed === true)
+}
+
 /** keeps the picked range highlighted while the composer holds focus */
 export function setPendingCommentRange(
   ctx: ReviewContext,
@@ -131,7 +156,7 @@ export function cancelNewComment(ctx: ReviewContext): void {
 /** New comment: open the pane with the composer; the mark is applied on submit */
 export function startNewComment(ctx: ReviewContext): void {
   const editor = ctx.editor
-  if (!editor) return
+  if (!editor || !canComment(ctx)) return
   if (editor.state.selection.empty) {
     // Word anchors on the word under a collapsed caret rather than refusing
     const word = wordRangeAtCaret(editor)
@@ -147,21 +172,83 @@ export function startNewComment(ctx: ReviewContext): void {
   ctx.setCommentComposing(true)
 }
 
+function commentAuthor(ctx: ReviewContext) {
+  return ctx.manualAuthor?.()?.trim() || t('editorDefaultAuthor')
+}
+
+// Only an opaque identity enters the document. The two immutable comment lists
+// live as long as the history entry, never in a copied paragraph or DOCX.
+interface CommentFrame {
+  previous: number | null
+  before: CommentInfo[]
+  after: CommentInfo[]
+  setComments: ReviewContext['setComments']
+  setDirty: ReviewContext['setCommentsDirty']
+  dirtyRef: ReviewContext['dirtyRef']
+}
+const commentFrames = new WeakMap<object, CommentFrame>()
+const watchingComments = new WeakSet<Editor>()
+let commentSequence = 0
+
+function watchCommentHistory(editor: Editor) {
+  if (watchingComments.has(editor)) return
+  watchingComments.add(editor)
+  editor.on('transaction', ({ transaction }) => {
+    if (!transaction.getMeta('history$')) return
+    const from = transaction.before.attrs.writingComments
+    const to = editor.state.doc.attrs.writingComments
+    if (from === to) return
+    const redo = to && commentFrames.get(to)
+    const undo = from && commentFrames.get(from)
+    const frame: CommentFrame | undefined =
+      redo && redo.previous === (from?.id ?? null) ? redo :
+      undo && undo.previous === (to?.id ?? null) ? undo : undefined
+    if (!frame) return
+    frame.setComments(frame === redo ? frame.after : frame.before)
+    // Even undo-to-empty must supersede a save performed since this edit.
+    frame.setDirty(true)
+    frame.dirtyRef.current = true
+  })
+}
+
+function commitComments(ctx: ReviewContext, next: CommentInfo[], pending?: Transaction): boolean {
+  const editor = ctx.editor
+  if (!editor || !canComment(ctx)) return false
+  const tr = pending ?? editor.state.tr
+  if (tr.before !== editor.state.doc) return false
+  if ('writingComments' in tr.doc.attrs) {
+    watchCommentHistory(editor)
+    const token = { id: ++commentSequence }
+    commentFrames.set(token, {
+      previous: tr.doc.attrs.writingComments?.id ?? null,
+      before: ctx.comments,
+      after: next,
+      setComments: ctx.setComments,
+      setDirty: ctx.setCommentsDirty,
+      dirtyRef: ctx.dirtyRef,
+    })
+    editor.view.dispatch(closeHistory(tr.setDocAttribute('writingComments', token)).setMeta('trackIgnore', true))
+    if (editor.state.doc.attrs.writingComments !== token) return false
+    editor.view.dispatch(closeHistory(editor.state.tr).setMeta('addToHistory', false))
+  } else if (tr.docChanged) {
+    // Minimal editor hosts without the desktop layout/history extension.
+    editor.view.dispatch(tr)
+    if (editor.state.doc === tr.before) return false
+  }
+  ctx.setComments(next)
+  ctx.setCommentsDirty(true)
+  ctx.dirtyRef.current = true
+  return true
+}
+
 export function submitNewComment(ctx: ReviewContext, text: string): void {
   if (!ctx.editor) return
+  const [target] = pendingCommentPluginKey.getState(ctx.editor.state)?.find() ?? []
   setPendingCommentRange(ctx, null)
-  const id = nextCommentId(ctx.comments)
-  if (!addCommentToSelection(ctx.editor, id)) {
+  if (!target || !text.trim() || !addCommentAt(ctx, target, text, commentAuthor(ctx))) {
     ctx.setStatus(t('appCommentSelectionLost'))
-    ctx.setCommentComposing(false)
-    return
   }
-  const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
-  ctx.setComments((prev) => [...prev, { id, author: 'User', date: now, text }])
-  ctx.setCommentsDirty(true)
   ctx.setCommentComposing(false)
-  ctx.dirtyRef.current = true
-  ctx.setStatus(t('appCommentAdded'))
 }
 
 /** New thread on an explicit range (AI add_comment); the new id, null when the range holds no text */
@@ -172,16 +259,15 @@ export function addCommentAt(
   author: string,
   initials?: string,
 ): string | null {
-  if (!ctx.editor) return null
+  if (!ctx.editor || !canComment(ctx)) return null
   const id = nextCommentId(ctx.comments)
-  if (!addCommentToRange(ctx.editor, range.from, range.to, id)) return null
+  const tr = ctx.editor.state.tr
+  if (!addCommentToRange(ctx.editor, range.from, range.to, id, tr)) return null
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
-  ctx.setComments((prev) => [
-    ...prev,
+  if (!commitComments(ctx, [
+    ...ctx.comments,
     { id, author, date: now, text, ...(initials ? { initials } : {}) },
-  ])
-  ctx.setCommentsDirty(true)
-  ctx.dirtyRef.current = true
+  ], tr)) return null
   ctx.setStatus(t('appCommentAdded'))
   return id
 }
@@ -191,77 +277,136 @@ export function replyToComment(
   ctx: ReviewContext,
   parentId: string,
   text: string,
-  author = 'User',
+  author = commentAuthor(ctx),
 ): boolean {
-  if (!ctx.editor) return false
+  if (!ctx.editor || !canComment(ctx) || !ctx.comments.some(c => c.id === parentId && !c.parentId)) return false
   const id = nextCommentId(ctx.comments)
-  if (!addReplyToCommentRange(ctx.editor, parentId, id)) {
+  const tr = ctx.editor.state.tr
+  if (!addReplyToCommentRange(ctx.editor, parentId, id, tr)) {
     ctx.setStatus(t('appCommentAnchorGone'))
     return false
   }
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
-  ctx.setComments((prev) => [...prev, { id, author, date: now, text, parentId }])
-  ctx.setCommentsDirty(true)
-  ctx.dirtyRef.current = true
+  if (!commitComments(ctx, [...ctx.comments, { id, author, date: now, text, parentId }], tr)) return false
   ctx.setStatus(t('appCommentReplied'))
   return true
 }
 
 /** Word: comment text edits in place; the author, date and anchor stay */
-export function editComment(ctx: ReviewContext, id: string, text: string): void {
-  ctx.setComments((prev) => prev.map((c) => (c.id === id ? { ...c, text } : c)))
-  ctx.setCommentsDirty(true)
-  ctx.dirtyRef.current = true
+export function editComment(ctx: ReviewContext, id: string, text: string): boolean {
+  if (!canComment(ctx) || !text.trim() || !ctx.comments.some(c => c.id === id && c.text !== text)) return false
+  if (!commitComments(ctx, ctx.comments.map(c => c.id === id ? { ...c, text } : c))) return false
   ctx.setStatus(t('appCommentEdited'))
+  return true
 }
 
 /** Resolve/reopen: the whole thread (parent + replies) gets done set together */
-export function resolveComment(ctx: ReviewContext, id: string, done: boolean): void {
-  ctx.setComments((prev) =>
-    prev.map((c) => (c.id === id || c.parentId === id ? { ...c, done } : c)),
-  )
-  ctx.setCommentsDirty(true)
-  ctx.dirtyRef.current = true
+export function resolveComment(
+  ctx: ReviewContext, id: string, done: boolean, edits?: ReadonlyMap<string, string>,
+): boolean {
+  if (!canComment(ctx) || !ctx.comments.some(c => c.id === id && !c.parentId)) return false
+  // A reply added after resolution can have a different state from its parent.
+  if (!ctx.comments.some(c => (c.id === id || c.parentId === id) && !!c.done !== done)) return true
+  // Save pending margin edits with resolution in a single undoable transaction.
+  const next = ctx.comments.map(c => {
+    if (c.id !== id && c.parentId !== id) return c
+    const text = edits?.get(c.id)?.trim()
+    return text ? { ...c, done, text } : { ...c, done }
+  })
+  if (!commitComments(ctx, next)) return false
   ctx.setStatus(done ? t('appCommentResolvedMsg') : t('appCommentReopenedMsg'))
+  return true
 }
 
-export function deleteComment(ctx: ReviewContext, id: string): void {
-  if (!ctx.editor) return
+function removeComments(ctx: ReviewContext, ids: Set<string>): boolean {
+  if (!ctx.editor || !ids.size) return false
+  const next = ctx.comments.filter(c => !ids.has(c.id))
+  return commitComments(ctx, next, removeCommentMarks(ctx.editor, ids))
+}
+
+export function deleteComment(ctx: ReviewContext, id: string): boolean {
+  if (!ctx.editor || !canComment(ctx) || !ctx.comments.some(c => c.id === id)) return false
   // cascade: deleting a parent comment also deletes its replies (including their anchor marks)
-  const victims = [id, ...ctx.comments.filter((c) => c.parentId === id).map((c) => c.id)]
-  for (const v of victims) removeCommentFromDoc(ctx.editor, v)
-  ctx.setComments((prev) => prev.filter((c) => !victims.includes(c.id)))
-  ctx.setCommentsDirty(true)
-  ctx.dirtyRef.current = true
+  return removeComments(ctx, new Set([id, ...ctx.comments.filter(c => c.parentId === id).map(c => c.id)]))
 }
 
 /** Word CMT-08:Review > Delete > "Delete All Comments in Document"(永久,含回复) */
-export function deleteAllComments(ctx: ReviewContext): number {
-  if (!ctx.editor || ctx.comments.length === 0) return 0
-  const ids = ctx.comments.map((c) => c.id)
-  for (const id of ids) removeCommentFromDoc(ctx.editor, id)
-  ctx.setComments([])
-  ctx.setCommentsDirty(true)
-  ctx.dirtyRef.current = true
-  return ids.length
+export function deleteAllComments(ctx: ReviewContext, resolvedOnly = false): number {
+  if (!ctx.editor || !canComment(ctx) || !ctx.comments.length) return 0
+  const resolved = new Set(ctx.comments.filter(c => !c.parentId && c.done).map(c => c.id))
+  const ids = new Set(ctx.comments.filter(c =>
+    !resolvedOnly || resolved.has(c.parentId ?? c.id)).map(c => c.id))
+  return removeComments(ctx, ids) ? ids.size : 0
 }
+
+export type RevisionScope = 'next' | 'shown' | 'selection' | 'all' | { author: string }
 
 export function handleRevision(
   ctx: ReviewContext,
   action: 'accept' | 'reject',
-  all: boolean,
+  scope: boolean | RevisionScope,
 ): void {
-  if (!ctx.editor) return
-  if (all) {
-    if (action === 'accept') acceptAllRevisions(ctx.editor)
-    else rejectAllRevisions(ctx.editor)
-    ctx.setStatus(action === 'accept' ? t('appAllRevisionsAccepted') : t('appAllRevisionsRejected'))
+  const { editor, revisionFilter } = ctx
+  if (!editor?.isEditable || ctx.revisionsLocked || editor.view.composing) return
+  const { doc, selection: { from, to, head } } = editor.state
+  const kind = typeof scope === 'boolean' ? (scope ? 'all' : 'next') : scope
+  const unavailable = () => ctx.setStatus('STORY_REVIEW_UNAVAILABLE')
+  const stories = ctx.storyRevisions?.() ?? (ctx.doc
+    ? collectStoryRevisions(doc, ctx.doc.parsed, ctx.footnotes, ctx.endnotes) : [])
+  const shownStories = stories.filter(r => revisionShown(r, revisionFilter))
+  const currentStory = kind === 'next' ? ctx.currentStoryRevision?.() : null
+  if (currentStory && !shownStories.some(r => sameStoryRevision(r, currentStory))) return unavailable()
+  const targets = (() => {
+    if (kind === 'all') return collectRevisions(doc)
+    if (kind === 'shown') return revisionFilter ? visibleRevisions(doc, revisionFilter) : []
+    if (kind === 'selection') return from === to ? [] : collectRevisions(doc)
+      .filter(r => r.from < to && r.to > from)
+      .flatMap(r => {
+        // Never remove an enclosing row, block or paragraph on a partial selection.
+        if (r.from >= from && r.to <= to) return [r]
+        if (!['ins', 'del', 'both', 'rPrChange'].includes(r.kind)) return []
+        return [{ ...r, from: Math.max(from, r.from), to: Math.min(to, r.to) }]
+      })
+    if (typeof kind === 'object' && kind) return collectRevisions(doc).filter(r => r.author === kind.author)
+    if (kind !== 'next' || currentStory) return []
+    const shown = visibleRevisions(doc, revisionFilter)
+    const current = shown.find(r => head >= r.from && head <= r.to) ??
+      shown.find(r => r.from > head) ?? shown[0]
+    return current ? [current] : []
+  })()
+  const outside = kind === 'all' ? stories :
+    kind === 'shown' && revisionFilter ? shownStories :
+    typeof kind === 'object' && kind ? stories.filter(r => r.author === kind.author) :
+    kind === 'next' && !targets.length ? (currentStory ? [currentStory] : shownStories.slice(0, 1)) : []
+  if (!targets.length && !outside.length) {
+    ctx.setStatus(t('appNoRevisionsToHandle'))
+    return
+  }
+  if (outside.length) {
+    if (!ctx.applyStoryRevisions || !ctx.storyRevisions || outside.some(r => !r.story.reviewSource))
+      return unavailable()
+    try {
+      const tr = targets.length ? planBodyRevisions(editor, targets, action) : undefined
+      if ((tr && !tr.docChanged) || editor.state.doc !== doc ||
+          ctx.applyStoryRevisions(outside, action, tr) !== true) return unavailable()
+    } catch { return unavailable() }
   } else {
-    const ok =
-      action === 'accept' ? acceptCurrentRevision(ctx.editor) : rejectCurrentRevision(ctx.editor)
-    if (!ok) ctx.setStatus(t('appNoRevisionsToHandle'))
+    applyRevisions(editor, targets, action)
+    if (editor.state.doc === doc) return
   }
   ctx.dirtyRef.current = true
+  if (kind === 'all' && ctx.storyRevisions)
+    ctx.setStatus(action === 'accept' ? t('appAllRevisionsAccepted') : t('appAllRevisionsRejected'))
+  if (kind === 'next') {
+    const rest = visibleRevisions(editor.state.doc, revisionFilter)
+    const remaining = ctx.storyRevisions?.().filter(r => revisionShown(r, revisionFilter)) ?? shownStories
+    const index = outside.length ? shownStories.findIndex(r => r.story.id === outside[0].story.id) : 0
+    const next = targets.length ? rest.find(r => r.from >= targets[0].from) : undefined
+    if (next) showBodyRevision(editor, next)
+    else if (remaining[index] && ctx.showStoryRevision) ctx.showStoryRevision(remaining[index])
+    else if (rest[0]) showBodyRevision(editor, rest[0])
+    else if (remaining[0]) ctx.showStoryRevision?.(remaining[0])
+  }
 }
 
 // ---- Draw: overlay annotations ----

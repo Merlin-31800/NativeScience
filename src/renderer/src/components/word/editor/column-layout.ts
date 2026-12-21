@@ -2,6 +2,7 @@ import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { EditorView } from '@tiptap/pm/view'
+import { charCellSpacingCss } from '../char-grid'
 import { splitFloatStyle } from '../pagination-lines'
 import type { ColumnSplitShape, VerticalBlockSpec } from '../pagination-types'
 import { TopLevelPositions } from './top-level-pos'
@@ -68,6 +69,9 @@ export interface ColumnBlockSpec {
   /** owning section's character-grid letter-spacing delta (pt) in docs whose
    *  sections disagree on docGrid charSpace (doc-charspace-block) */
   charSpacePt?: number
+  charSpaceSbPt?: number
+  charCellPt?: number
+  rightIndentPt?: number
   /** translate; dy < 0 pulls content up over vacated column space */
   dx: number
   dy: number
@@ -102,6 +106,9 @@ const PATCH_PROPS = [
   '--doc-margin-top',
   '--doc-grid-pitch',
   '--doc-char-space',
+  '--doc-char-space-sb',
+  '--doc-char-snap',
+  '--doc-rind-sect',
   '--vert-mb',
 ]
 
@@ -127,6 +134,8 @@ function specClass(spec: ColumnBlockSpec): string {
   const varsOnly =
     (spec.gridPitchPt !== undefined ||
       spec.charSpacePt !== undefined ||
+      spec.charCellPt !== undefined ||
+      spec.rightIndentPt !== undefined ||
       spec.marginTopPx !== undefined) &&
     spec.widthPx === undefined &&
     spec.contentWPx === undefined &&
@@ -174,6 +183,13 @@ export function setColumnLayout(
         ? `--doc-grid-pitch:${spec.gridPitchPt > 0 ? `${round2(spec.gridPitchPt)}pt` : '0.0001px'};`
         : '') +
       (spec.charSpacePt !== undefined ? `--doc-char-space:${round4(spec.charSpacePt)}pt;` : '') +
+      (spec.charSpaceSbPt !== undefined
+        ? `--doc-char-space-sb:${round4(spec.charSpaceSbPt)}pt;`
+        : '') +
+      (spec.charCellPt !== undefined
+        ? `--doc-char-snap:${charCellSpacingCss(spec.charCellPt)};`
+        : '') +
+      (spec.rightIndentPt !== undefined ? `--doc-rind-sect:${round2(spec.rightIndentPt)}pt;` : '') +
       (spec.pageDx ? `--page-cx:${round2(spec.pageDx)}px;` : '') +
       (spec.vertical ? `--vert-mb:${round2(spec.vertical.marginBottomPx)}px;` : '') +
       `--col-dx:${round2(spec.dx)}px;--col-dy:${round2(spec.dy)}px`

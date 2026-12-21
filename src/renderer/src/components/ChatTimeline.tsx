@@ -1,21 +1,16 @@
-﻿import React, { useState, useRef, useEffect, useMemo, memo, useCallback } from 'react'
+import React, { useState, useRef, useEffect, useMemo, memo, useCallback } from 'react'
 import {
   ChevronDown,
   ThumbsUp,
   ThumbsDown,
   Copy,
   GitBranch,
-  GitFork,
-  ListPlus
+  GitFork
 } from 'lucide-react'
-import { ChatMessage, MessageBlock } from '@shared/types'
+import { ChatMessage } from '@shared/types'
 import { StreamingText } from './StreamingText'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ActionStepRow } from './ActionStepRow'
-import { ToolStepGroup, type ToolStepGroupItem } from './ToolStepGroup'
-import { formatWorkedMs } from '../utils/workedDuration'
-export { formatWorkedMs, formatWorkedDuration } from '../utils/workedDuration'
-import { CatAvatarBadge } from './cats/CatAvatarBadge'
 import { CronTaskCard } from './CronTaskCard'
 import { normalizeMessageBlocks } from '../utils/chatReducer'
 import { ArtifactCard } from './ArtifactCard'
@@ -30,21 +25,19 @@ import { DEFAULT_PROJECTS } from './projectData'
  * inline GitHub project showcase from the conversation body. */
 export const PROJECT_BROWSER_MARKER = '<!-- nexus-project-browser -->'
 
-export interface ThinkingBlockProps {
+interface ThinkingBlockProps {
   id: string
   content: string
   isActivelyThinking: boolean
   isExpanded: boolean
   onToggle: () => void
-  durationSeconds?: number
 }
 
-export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
+const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
   content,
   isActivelyThinking,
   isExpanded,
-  onToggle,
-  durationSeconds
+  onToggle
 }) => {
   const { t } = useI18n()
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0)
@@ -97,10 +90,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
             </span>
           ) : (
             <span className="text-[14px] leading-5 font-[450] text-[var(--nn-ink-muted)] transition-colors group-hover:text-[var(--nn-ink)]">
-              {(durationRef.current > 0 ? durationRef.current : (durationSeconds ?? 0)) > 0
-                ? t.deepThoughtCompletedWithTime(
-                    durationRef.current > 0 ? durationRef.current : (durationSeconds ?? 0)
-                  )
+              {durationRef.current > 0
+                ? t.deepThoughtCompletedWithTime(durationRef.current)
                 : t.deepThoughtCompleted}
             </span>
           )}
@@ -132,69 +123,12 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
   )
 }
 
-export interface ChatTimelineProcessToolStep {
-  id: string
-  name: string
-  arguments: Record<string, unknown>
-  status: 'running' | 'completed' | 'error'
-  result?: { content: string; isError?: boolean }
-  durationMs?: number
-  duration_ms?: number
-}
-
-export interface ChatTimelineProcessData {
-  thinking?: string
-  thinkingDurationMs?: number
-  toolSteps?: ChatTimelineProcessToolStep[]
-}
-
-function toToolStepGroupItems(steps: ChatTimelineProcessToolStep[]): ToolStepGroupItem[] {
-  return steps.map(step => ({
-    id: step.id,
-    name: step.name,
-    arguments: step.arguments,
-    status: step.status,
-    result: step.result,
-    workedMs: step.durationMs ?? step.duration_ms,
-  }))
-}
-
-export interface FormattedMessageTime {
-  iso: string
-  title: string
-  label: string
-}
-
-/** Compact worked-time label: <1s, one decimal under 10s, integer seconds, Xm Ys, Xh Ym. */
-
-/** Never returns Invalid Date: invalid/missing timestamps are skipped by callers. */
-export function formatMessageTime(value: unknown): FormattedMessageTime | null {
-  if (typeof value !== 'number' && typeof value !== 'string') return null
-  if (typeof value === 'string' && value.trim() === '') return null
-  if (typeof value === 'number' && !Number.isFinite(value)) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  const hh = String(date.getHours()).padStart(2, '0')
-  const mm = String(date.getMinutes()).padStart(2, '0')
-  return {
-    iso: date.toISOString(),
-    title: date.toLocaleString(),
-    label: `${hh}:${mm}`,
-  }
-}
-
 interface ChatTimelineProps {
   messages: ChatMessage[]
   /** 官方 /branch 语义:从此消息创建分支会话并切换过去(原会话保留,可随时切回) */
   onBranchMessage?: (messageId: string) => void
   /** 官方 /fork 语义:从此消息复制出新会话,但留在当前会话继续 */
   onForkCopyMessage?: (messageId: string) => void
-  /** Batch N3 explicit handoff: only rendered when the host supplies a handler. */
-  onHandoffMessage?: (msg: ChatMessage) => void
-  /** Orca group chat: quote-reply on an author message when supplied. */
-  onReplyMessage?: (msg: ChatMessage) => void
-  /** Lazy execution trace loader for messages carrying a runId (group chat). */
-  onLoadProcess?: (msg: ChatMessage) => Promise<ChatTimelineProcessData>
   /**
    * 流式直显(计划 §8.2 打字机分级):由 pane 传入 !active——
    * 非聚焦/隐藏 pane 的流式文本跳过打字机插值,直接渲染全文。
@@ -202,7 +136,7 @@ interface ChatTimelineProps {
   streamInstant?: boolean
 }
 
-const ChatTimelineImpl: React.FC<ChatTimelineProps> = ({ messages, onBranchMessage, onForkCopyMessage, onHandoffMessage, onReplyMessage, onLoadProcess, streamInstant = false }) => {
+const ChatTimelineImpl: React.FC<ChatTimelineProps> = ({ messages, onBranchMessage, onForkCopyMessage, streamInstant = false }) => {
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({})
 
   const toggleThinking = useCallback((id: string) => {
@@ -219,9 +153,6 @@ const ChatTimelineImpl: React.FC<ChatTimelineProps> = ({ messages, onBranchMessa
           onToggleThinking={toggleThinking}
           onBranchMessage={onBranchMessage}
           onForkCopyMessage={onForkCopyMessage}
-          onHandoffMessage={onHandoffMessage}
-          onReplyMessage={onReplyMessage}
-          onLoadProcess={onLoadProcess}
           streamInstant={streamInstant}
         />
       ))}
@@ -235,10 +166,6 @@ interface MessageRowProps {
   onToggleThinking: (id: string) => void
   onBranchMessage?: (messageId: string) => void
   onForkCopyMessage?: (messageId: string) => void
-  /** Batch N3 explicit handoff: only rendered when the host supplies a handler. */
-  onHandoffMessage?: (msg: ChatMessage) => void
-  onReplyMessage?: (msg: ChatMessage) => void
-  onLoadProcess?: (msg: ChatMessage) => Promise<ChatTimelineProcessData>
   streamInstant: boolean
 }
 
@@ -358,123 +285,18 @@ const UserAttachmentStrip: React.FC<{ attachments?: ChatMessage['attachments'] }
  * normalizeMessageBlocks 下沉到行内 useMemo,不再每帧对每条消息执行。
  */
 const MessageRow = memo(
-  ({ msg, expandedThinking, onToggleThinking, onBranchMessage, onForkCopyMessage, onHandoffMessage, onReplyMessage, onLoadProcess, streamInstant }: MessageRowProps) => {
+  ({ msg, expandedThinking, onToggleThinking, onBranchMessage, onForkCopyMessage, streamInstant }: MessageRowProps) => {
     const blocks = useMemo(() => normalizeMessageBlocks(msg), [msg])
-    const renderItems = useMemo(() => {
-      const isCronTaskCard = (block: MessageBlock) =>
-        block.type === 'tool' &&
-        ['CronCreate', 'cron_create', 'schedule_cron'].includes(block.toolCall.name) &&
-        Boolean(block.result) &&
-        !block.result?.isError
-      const toolSteps: ToolStepGroupItem[] = blocks
-        .filter((block): block is Extract<MessageBlock, { type: 'tool' }> =>
-          block.type === 'tool' && !isCronTaskCard(block)
-        )
-        .map(block => ({
-          id: block.toolCall.id || block.id,
-          name: block.toolCall.name,
-          arguments: block.toolCall.arguments as Record<string, unknown>,
-          status: block.status,
-          result: block.result
-            ? {
-                content: block.result.isError
-                  ? block.result.error || block.result.output || ''
-                  : block.result.output || '',
-                isError: Boolean(block.result.isError),
-              }
-            : undefined,
-          workedMs: block.durationMs,
-        }))
-      type RenderItem =
-        | { kind: 'block'; block: MessageBlock }
-        | { kind: 'tool_group'; id: string; steps: ToolStepGroupItem[] }
-      const items: RenderItem[] = []
-      let emittedToolGroup = false
-      for (const block of blocks) {
-        if (block.type !== 'tool' || isCronTaskCard(block)) {
-          items.push({ kind: 'block', block })
-          continue
-        }
-        if (!emittedToolGroup) {
-          items.push({ kind: 'tool_group', id: `tools-${block.id}`, steps: toolSteps })
-          emittedToolGroup = true
-        }
-      }
-      return items
-    }, [blocks])
-    const timeInfo = formatMessageTime(msg.timestamp)
-    const hasWorkedMs =
-      typeof msg.workedMs === 'number' && Number.isFinite(msg.workedMs) && msg.workedMs >= 0
-    const canToggleProcess = hasWorkedMs && !!onLoadProcess && !!msg.runId
-
-    const [processExpanded, setProcessExpanded] = useState(false)
-    const [processLoading, setProcessLoading] = useState(false)
-    const [processError, setProcessError] = useState<string | null>(null)
-    const [processData, setProcessData] = useState<ChatTimelineProcessData | null>(null)
-    const [processThinkingOpen, setProcessThinkingOpen] = useState(true)
-    const processRequestSeq = useRef(0)
-
-    useEffect(() => {
-      return () => {
-        processRequestSeq.current += 1
-      }
-    }, [])
-
-    const loadProcess = useCallback(async () => {
-      if (!onLoadProcess || !msg.runId) return
-      const seq = ++processRequestSeq.current
-      setProcessLoading(true)
-      setProcessError(null)
-      try {
-        const data = await onLoadProcess(msg)
-        if (seq !== processRequestSeq.current) return
-        const toolSteps = Array.isArray(data?.toolSteps) ? data!.toolSteps : []
-        setProcessData({
-          thinking: typeof data?.thinking === 'string' ? data.thinking : '',
-          thinkingDurationMs:
-            typeof data?.thinkingDurationMs === 'number' && Number.isFinite(data.thinkingDurationMs)
-              ? data.thinkingDurationMs
-              : 0,
-          toolSteps,
-        })
-      } catch (err) {
-        if (seq !== processRequestSeq.current) return
-        setProcessError(err instanceof Error && err.message ? err.message : '加载执行过程失败')
-      } finally {
-        if (seq === processRequestSeq.current) setProcessLoading(false)
-      }
-    }, [onLoadProcess, msg])
-
-    const toggleProcess = () => {
-      const next = !processExpanded
-      setProcessExpanded(next)
-      if (next && !processData && !processLoading) void loadProcess()
-    }
 
     return (
-      <div
-        className="cv-auto space-y-4 group"
-        data-role={msg.role}
-        data-msg-id={msg.id}
-        style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 72px' }}
-      >
+      <div className="cv-auto space-y-4" data-role={msg.role} data-msg-id={msg.id}>
         {/* User Message: 独立柔和浅色胶囊气泡，区分出明确的人机提问与应答回合 */}
         {msg.role === 'user' && (
-          <div className="group relative w-full flex justify-end items-end gap-1.5">
+          <div className="group relative w-full flex justify-end">
             <div className="ns-user select-text break-words whitespace-pre-wrap font-sans">
               {msg.content}
               <UserAttachmentStrip attachments={msg.attachments} />
             </div>
-            {timeInfo && (
-              <time
-                data-testid="message-timestamp"
-                dateTime={timeInfo.iso}
-                title={timeInfo.title}
-                className="shrink-0 pb-0.5 text-[11px] tabular-nums text-neutral-400 dark:text-neutral-500"
-              >
-                {timeInfo.label}
-              </time>
-            )}
             {/* Hover actions */}
             <div className="absolute right-0 -bottom-6 opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-1 text-neutral-400 select-none transition-opacity bg-white/90 dark:bg-neutral-800/90 backdrop-blur-md px-1 py-0.5 rounded-lg shadow-xs z-10">
               <button
@@ -487,8 +309,6 @@ const MessageRow = memo(
               </button>
               <button
                 type="button"
-                data-testid={`chat-branch-${msg.id}`}
-                aria-label="从此处创建分支会话 (Branch)"
                 onClick={() => onBranchMessage?.(msg.id)}
                 className="p-1 hover:text-neutral-600 dark:hover:text-neutral-200 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700/60 transition-colors"
                 title="从此处创建分支会话 (Branch)"
@@ -497,26 +317,12 @@ const MessageRow = memo(
               </button>
               <button
                 type="button"
-                data-testid={`chat-fork-${msg.id}`}
-                aria-label="复制到新会话，留在当前 (Fork)"
                 onClick={() => onForkCopyMessage?.(msg.id)}
                 className="p-1 hover:text-neutral-600 dark:hover:text-neutral-200 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700/60 transition-colors"
                 title="复制到新会话，留在当前 (Fork)"
               >
                 <GitFork className="w-3.5 h-3.5" />
               </button>
-              {onHandoffMessage && (
-                <button
-                  type="button"
-                  data-testid="chat-handoff-button"
-                  onClick={() => onHandoffMessage(msg)}
-                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-700/60 transition-colors"
-                  title="Hand off this message to a Cat / create task"
-                >
-                  <ListPlus className="w-3.5 h-3.5" />
-                  <span>Hand off</span>
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -524,164 +330,6 @@ const MessageRow = memo(
         {/* Assistant Message - Sequential Interleaved Stream */}
         {msg.role === 'assistant' && (
           <div className="space-y-2">
-            {msg.authorName && (
-              <div className="flex items-center justify-between gap-2">
-                <div
-                  data-testid="message-author-header"
-                  className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-neutral-600 dark:text-neutral-300"
-                >
-                  {msg.authorAvatar ? (
-                    <img
-                      data-testid="message-author-avatar"
-                      src={msg.authorAvatar}
-                      alt={msg.authorName}
-                      className="h-4 w-4 rounded-full object-cover"
-                    />
-                  ) : msg.authorId || msg.authorAvatarHash !== undefined ? (
-                    <span data-testid="message-author-default-avatar" className="inline-flex shrink-0">
-                      <CatAvatarBadge
-                        avatarHash={msg.authorAvatarHash}
-                        displayName={msg.authorName || msg.authorId || 'Cat'}
-                        size={16}
-                      />
-                    </span>
-                  ) : (
-                    (() => {
-                      const seed = msg.authorId || msg.authorName || 'cat'
-                      let hash = 0
-                      for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) % 360
-                      const initial = (msg.authorName || 'C').trim().charAt(0).toUpperCase()
-                      return (
-                        <span
-                          data-testid="message-author-icon"
-                          className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-semibold"
-                          style={{
-                            backgroundColor: `hsl(${hash} 62% 86%)`,
-                            color: `hsl(${hash} 55% 30%)`,
-                          }}
-                        >
-                          {initial}
-                        </span>
-                      )
-                    })()
-                  )}
-                  <span data-testid="message-author-name" className="truncate">
-                    {msg.authorName}
-                  </span>
-                  {hasWorkedMs && (
-                    canToggleProcess ? (
-                      <button
-                        type="button"
-                        data-testid="message-worked-toggle"
-                        aria-expanded={processExpanded}
-                        aria-label={`工作了 ${formatWorkedMs(msg.workedMs as number)}，查看执行过程`}
-                        onClick={toggleProcess}
-                        className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 font-normal text-[11px] text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-                      >
-                        <span>工作了 {formatWorkedMs(msg.workedMs as number)}</span>
-                        <span aria-hidden className="text-[10px] leading-none">
-                          {processExpanded ? '⌵' : '>'}
-                        </span>
-                      </button>
-                    ) : (
-                      <span
-                        data-testid="message-worked-time"
-                        className="shrink-0 font-normal text-[11px] text-neutral-400 dark:text-neutral-500"
-                      >
-                        工作了 {formatWorkedMs(msg.workedMs as number)}
-                      </span>
-                    )
-                  )}
-                  {timeInfo && (
-                    <time
-                      data-testid="message-timestamp"
-                      dateTime={timeInfo.iso}
-                      title={timeInfo.title}
-                      className="shrink-0 font-normal text-[11px] tabular-nums text-neutral-400 dark:text-neutral-500"
-                    >
-                      {timeInfo.label}
-                    </time>
-                  )}
-                </div>
-                {onReplyMessage && (
-                  <button
-                    type="button"
-                    data-testid="chat-reply-button"
-                    onClick={() => onReplyMessage(msg)}
-                    className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-neutral-400 opacity-70 transition-colors hover:bg-neutral-100 hover:text-neutral-700 group-hover:opacity-100 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-                    title="回复"
-                    aria-label={`回复 ${msg.authorName}`}
-                  >
-                    ↩
-                  </button>
-                )}
-              </div>
-            )}
-            {!msg.authorName && timeInfo && (
-              <div className="flex justify-end">
-                <time
-                  data-testid="message-timestamp"
-                  dateTime={timeInfo.iso}
-                  title={timeInfo.title}
-                  className="text-[11px] tabular-nums text-neutral-400 dark:text-neutral-500"
-                >
-                  {timeInfo.label}
-                </time>
-              </div>
-            )}
-            {canToggleProcess && processExpanded && (
-              <div
-                data-testid="message-process-panel"
-                className="ml-5 rounded-md border border-neutral-200/80 bg-neutral-50/70 px-2.5 py-1.5 text-xs dark:border-neutral-700/70 dark:bg-neutral-800/40"
-              >
-                {processLoading ? (
-                  <div data-testid="message-process-loading" className="flex items-center gap-1.5 py-1 text-neutral-500">
-                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[#c96442]" />
-                    <span>正在加载执行过程…</span>
-                  </div>
-                ) : processError ? (
-                  <div data-testid="message-process-error" className="flex items-center gap-2 py-1 text-red-600 dark:text-red-400">
-                    <span className="min-w-0 flex-1 truncate" title={processError}>
-                      执行过程加载失败：{processError}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="message-process-retry"
-                      onClick={() => void loadProcess()}
-                      className="shrink-0 underline underline-offset-2"
-                    >
-                      重试
-                    </button>
-                  </div>
-                ) : processData ? (
-                  processData.thinking || (processData.toolSteps?.length ?? 0) > 0 ? (
-                    <div className="space-y-1">
-                      {processData.thinking && (
-                        <ThinkingBlock
-                          id={`${msg.id}-process-thinking`}
-                          content={processData.thinking}
-                          isActivelyThinking={false}
-                          isExpanded={processThinkingOpen}
-                          onToggle={() => setProcessThinkingOpen(prev => !prev)}
-                          durationSeconds={
-                            processData.thinkingDurationMs && processData.thinkingDurationMs > 0
-                              ? Math.max(1, Math.round(processData.thinkingDurationMs / 1000))
-                              : undefined
-                          }
-                        />
-                      )}
-                      {(processData.toolSteps ?? []).length > 0 && (
-                        <ToolStepGroup steps={toToolStepGroupItems(processData.toolSteps ?? [])} />
-                      )}
-                    </div>
-                  ) : (
-                    <div data-testid="message-process-empty" className="py-1 text-neutral-500">
-                      该回复未记录执行步骤
-                    </div>
-                  )
-                ) : null}
-              </div>
-            )}
             {/* Empty placeholder pulse during initial connection before first token */}
             {msg.isStreaming && blocks.length === 0 && (
               <div className="flex items-center gap-2 py-2 text-neutral-400 text-xs">
@@ -691,13 +339,9 @@ const MessageRow = memo(
             )}
 
             {/* Interleaved Blocks: Ordered stream of text, tools, and thinking */}
-            {renderItems.map((item, idx) => {
-              if (item.kind === 'tool_group') {
-                return <ToolStepGroup key={item.id} steps={item.steps} />
-              }
-              const block = item.block
+            {blocks.map((block, idx) => {
               if (block.type === 'thinking') {
-                const isActivelyThinking = !!msg.isStreaming && idx === renderItems.length - 1
+                const isActivelyThinking = !!msg.isStreaming && idx === blocks.length - 1
                 const isThinkingExpanded =
                   expandedThinking[block.id] !== undefined
                     ? expandedThinking[block.id]
@@ -737,13 +381,12 @@ const MessageRow = memo(
                     toolCall={block.toolCall}
                     result={block.result}
                     status={block.status}
-                    workedMs={block.durationMs}
                   />
                 )
               }
 
               if (block.type === 'text') {
-                const isLastBlock = idx === renderItems.length - 1
+                const isLastBlock = idx === blocks.length - 1
                 const isActivelyStreaming = isLastBlock && !!msg.isStreaming
 
                 return (
@@ -795,8 +438,6 @@ const MessageRow = memo(
                 </button>
                 <button
                   type="button"
-                  data-testid={`chat-branch-${msg.id}`}
-                  aria-label="从此处创建分支会话 (Branch)"
                   onClick={() => onBranchMessage?.(msg.id)}
                   className="p-1 hover:text-neutral-600 dark:hover:text-neutral-200 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700/60 transition-colors"
                   title="从此处创建分支会话 (Branch)"
@@ -805,26 +446,12 @@ const MessageRow = memo(
                 </button>
                 <button
                   type="button"
-                  data-testid={`chat-fork-${msg.id}`}
-                  aria-label="复制到新会话，留在当前 (Fork)"
                   onClick={() => onForkCopyMessage?.(msg.id)}
                   className="p-1 hover:text-neutral-600 dark:hover:text-neutral-200 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700/60 transition-colors"
                   title="复制到新会话，留在当前 (Fork)"
                 >
                   <GitFork className="w-3.5 h-3.5" />
                 </button>
-              {onHandoffMessage && (
-                <button
-                  type="button"
-                  data-testid="chat-handoff-button"
-                  onClick={() => onHandoffMessage(msg)}
-                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-700/60 transition-colors"
-                  title="Hand off this message to a Cat / create task"
-                >
-                  <ListPlus className="w-3.5 h-3.5" />
-                  <span>Hand off</span>
-                </button>
-              )}
               </div>
             )}
           </div>
@@ -835,6 +462,5 @@ const MessageRow = memo(
 )
 
 export const ChatTimeline = memo(ChatTimelineImpl)
-
 
 

@@ -13,16 +13,15 @@ import {
 } from 'lucide-react'
 import { useArtifactStore, type ArtifactData } from '../stores/artifactStore'
 import { useI18n } from '../i18n'
-import { formatDateTime } from '../utils/format'
 
 // 会话边界：模块加载时刻之后有更新的产物归入「本次会话」分组
 const SESSION_START = Date.now()
 
-const ARTIFACT_TIME_OPTIONS = {
-  locale: 'zh-CN',
-  timeZone: 'local',
-  pattern: 'M-DD HH:mm'
-} as const
+function formatTime(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
 
 function getTypeMeta(type: string, language?: string) {
   switch (type) {
@@ -255,7 +254,7 @@ export const ArtifactsModal: React.FC = () => {
                 </span>
 
                 <span className="shrink-0 text-[11px] text-neutral-400 dark:text-neutral-500 font-mono w-24 text-right">
-                  {formatDateTime(art.updatedAt || art.createdAt, ARTIFACT_TIME_OPTIONS)}
+                  {formatTime(art.updatedAt || art.createdAt)}
                 </span>
 
                 <button

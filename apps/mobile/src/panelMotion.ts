@@ -1,7 +1,7 @@
 export type Panel = "left" | "center" | "right";
 export const anchor = { left: -1, center: 0, right: 1 };
 export const panelWidths = (width: number) => ({
-  left: Math.min(width * 0.82, 372),
+  left: width < 600 ? width : Math.min(width * 0.82, 372),
   right: width,
 });
 

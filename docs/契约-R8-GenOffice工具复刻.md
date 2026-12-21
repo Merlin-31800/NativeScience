@@ -98,8 +98,7 @@
 
 ## 8. 回滚与补偿
 
-- 全部新增代码集中于：`src/main/agent/tools/wordTools.ts`（新）、`src/main/docx/headless/`（新目录）、`src/main/docx/docsBridge.ts`（命令白名单扩展）、`src/renderer/src/components/word/mcp-bridge.ts`（命令分支扩展）、`src/renderer/src/components/shared/ipc.ts`（类型扩展，live 权威文件）、`src/main/agent/index.ts`（注册行）、`src/main/agent/permissions/PermissionEngine.ts`（名单）。
-- renderer IPC 契约唯一权威来源为 `src/renderer/src/components/shared/ipc.ts`；旧孪生 `src/renderer/src/shared/ipc.ts` 与 `src/renderer/src/components/word/shared/ipc.ts` 已删除（J2A B-04 清理）。
+- 全部新增代码集中于：`src/main/agent/tools/wordTools.ts`（新）、`src/main/docx/headless/`（新目录）、`src/main/docx/docsBridge.ts`（命令白名单扩展）、`src/renderer/src/components/word/mcp-bridge.ts`（命令分支扩展）、`src/renderer/src/components/word/shared/ipc.ts`（类型扩展）、`src/main/agent/index.ts`（注册行）、`src/main/agent/permissions/PermissionEngine.ts`（名单）。
 - 回滚 = revert 上述文件 + 移除测试。旧 docx_* 工具经别名机制保持可用，别名化不破坏现有调用方。
 
 ## 9. 切片顺序与依赖

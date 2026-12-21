@@ -1,19 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { realpathSync, mkdirSync } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { z } from 'zod'
 import { createDefaultAgentEngine, type AgentEngine } from '../agent'
-import { registerCatsMailTools } from '../cats/CatsMailTools'
-import { registerCatsConnectorTools } from '../cats/CatsConnectorTools'
-import { registerCatsCollabTools } from '../cats/CatsCollabTools'
 import { listDiskSubagents, readSubagentDetail } from '../agent/subagents/transcript'
 import { subagentControlSchema } from '../agent/subagents/control'
 import { SessionManager, type SessionEngineLike } from '../agent/SessionManager'
-import { SessionStore, promptPayloadFingerprint } from '../session/sessionStore'
-import { CatsHostMetaStore } from '../cats/CatsHostMetaStore'
-import { decideCatsRpcAccess, resolveEffectivePermission, type CatsPermissionReadStore, type EffectivePermission } from '../cats/CatsPermissionResolver'
-import { parsePermissionRule, matchesPermissionRule } from '../agent/permissions/ruleParser'
+import { SessionStore } from '../session/sessionStore'
 import { ComposerHistoryStore } from '../session/composerHistoryStore'
 import { SQLiteIndexService } from '../session/SQLiteIndexService'
 import { WorkspaceController } from '../workspaces/WorkspaceController'
@@ -21,7 +14,7 @@ import { scopeSessions } from '../workspaces/routing'
 import { turnPage, turnPageRequestSchema, TURN_HISTORY } from '../../shared/turnPages'
 import { MemoryFileService } from '../agent/memory'
 import { canonicalGitRoot, normalizeCanonicalPath, buildMemoryDirectorySources } from '../agent/memory/paths'
-import { transcriptToModelMessages, lifecycleFromReason, type JournalEndedAs } from '../session/turnJournal'
+import { transcriptToModelMessages } from '../session/turnJournal'
 import { applyDesktopSnapshot, setDesktopCapabilities, runDocsCommandForPath } from '../agent/runtime/desktopCapabilities'
 import { closeRuntimeProcesses, subscribeRuntimeProcesses, getRuntimeProcesses } from '../agent/runtime/ProcessSupervisor'
 import { closeHeadlessSessions } from '../agent/tools/wordTools'
@@ -30,13 +23,14 @@ import { createPerfLoadProvider } from '../agent/utils/perfLoad'
 import { logger } from '../utils/logger'
 import { chatReducer, createInitialChatState, isSteerMessage, steerMessageId, type ChatState } from '../../shared/chatReducer'
 import { appendApproval, removeApproval } from '../../shared/approvalQueue'
-import { HOST_PROTOCOL_VERSION, hostRequestSchema, serializeHostError, LaunchPermissionSchema, type HostInit, type HostMessage, type HostRunTarget, type HostTurnKind, type AcceptedTurn, type HostSessionPersistence } from '../../shared/agentHostProtocol'
-import { getRpcMeta } from '../../shared/rpcAudience'
+import { HOST_PROTOCOL_VERSION, hostRequestSchema, serializeHostError, type HostInit, type HostMessage, type HostRunTarget, type AcceptedTurn } from '../../shared/agentHostProtocol'
 import { normalizePermissionMode, type AgentEvent, type ChatMessage, type ApprovalRequest, type CronRun, type ChatAttachment, type SessionRecord, type PermissionMode } from '../../shared/types'
 import { loadImageInputs, MAX_TOTAL_IMAGE_DATA_URL_CHARS, totalImageDataUrlChars } from './imageAttachmentUtils'
-import { splitDataUrl, type LLMMessage } from '../agent/providers/LLMProvider'
+import { splitDataUrl } from '../agent/providers/LLMProvider'
 import { testProviderConnectivity } from './providerConnectivity'
-import { probeProviderAvailability } from './providerAvailability'
+import { probeProviderAvailability, rejectedActiveModel, invalidateAvailabilityCache } from './providerAvailability'
+import { probeCodexAccount } from './codexAccount'
+import { shutdownCodexAppServers } from '../../packages/ai-provider/codex-app-server'
 import { docxCreateTool } from '../agent/tools/docxTools'
 import { wordTools } from '../agent/tools/wordTools'
 import { registerCronRunner, stopCronRunner, checkAndFire, loadCrons, saveCrons, saveCronTask, cronScope, updateCrons, releaseCronFireLock, recordManualFireAccounting, revertSkippedFire, reconcileAutomationTransactions, type CronEntry, buildCronExecutionDirective, CRON_WRITE_TOOLS, clampMaxTurns, clampTimeoutMs, CRON_DEFAULT_MAX_TURNS } from '../agent/tools/cronTools'
@@ -45,12 +39,7 @@ import { generateSessionTitle } from './sessionTitle'
 import { parseNaturalLanguageTask } from './naturalLanguage'
 import { allowCronRoot, removeCronRoot } from '../agent/sandbox/SandboxGuard'
 import { permittedRemoteModes, remotePermissionModeSchema, remoteModelSelectionSchema, remoteSessionScopeSchema } from '../../shared/remoteProtocol'
-import { closeMcpConnections, connectMcpServers, ensureMcpManager, getMcpManager, loadMcpConfig, saveMcpServer, removeMcpServer, validateMcpServerInput, type McpConfigScope, type McpManager } from '../agent/mcp'
-import { toMcpToolName } from '../agent/mcp/register'
-import { evaluateCatsMcpPolicy } from '../../shared/catsMcpPolicy'
-import { formatPersonDetail } from '../../shared/clientErrorRedaction'
-import { ToolRegistry } from '../agent/tools/ToolRegistry'
-import { discoverSkills } from '../agent/skills/discovery'
+import { getMcpManager, loadMcpConfig, saveMcpServer, removeMcpServer, validateMcpServerInput, type McpConfigScope } from '../agent/mcp'
 import { remoteModelCatalog, resolveRemoteModel, remoteTurnFingerprint } from '../remote/remoteModels'
 import { WorkspaceFileService } from '../remote/WorkspaceFileService'
 import { FILE_IMAGE_LIMIT, FILE_LIST_PAGE, FILE_TEXT_LIMIT } from '../../shared/remoteFiles'
@@ -203,7 +192,8 @@ function desktop(method: string, params: unknown, signal?: AbortSignal, timeoutM
 }
 setDesktopCapabilities({
   runDocsCommand: (command, payload, targetWcId, context) => desktop('desktop.command', { command, payload, targetWcId, sessionId: context?.sessionId, toolCallId: context?.toolCallId }, context?.signal),
-  runDocsCommandForPath: (command, docPath, payload, context) => desktop('desktop.pathCommand', { command, docPath, payload, sessionId: context?.sessionId, toolCallId: context?.toolCallId }, context?.signal),
+  runDocsCommandForPath: (command, docPath, payload, context) => desktop('desktop.pathCommand', { command, docPath, payload, sessionId: context?.sessionId, toolCallId: context?.toolCallId, draftPreview: context?.draftPreview === true }, context?.signal),
+  notifyWordDraftStreaming: (sessionId, text) => { void desktop('desktop.draftStream', { sessionId, text }).catch(() => undefined) },
   notifyFocusWordDoc: filePath => { void desktop('desktop.focus', { filePath }).catch(() => undefined) },
   notifyWordFileChanged: filePath => { void desktop('desktop.changed', { filePath }).catch(() => undefined) },
   runBrowserCommand: (command, payload, context) => {
@@ -227,54 +217,12 @@ let index: SQLiteIndexService
 let memory: MemoryFileService
 let manager: SessionManager
 let stopping = false
-/**
- * WP3: host-side read/write handle to host_meta.db (bot_conversation_acts_for,
- * permission_settings, cat_meta). Opened in the host worker from the same
- * cats data dir the main process uses (WAL, busy_timeout set by the store).
- */
-let catsMetaStore: CatsHostMetaStore | null = null
-/**
- * Degraded in-process registry used only when host_meta.db cannot be opened in
- * this process (e.g. plain Node test runners without the Electron SQLite ABI).
- * It can only hold local-owner bindings created by submit(); any DB-backed row
- * (group member / other cat) is unknown here and therefore missing -> fail-closed.
- */
-const degradedActsFor = new Map<string, { sessionId: string; catId: string; actsFor: string }>()
-let catsMetaDegraded = false
 const conflicts = new DocConflictDetector()
-/**
- * J2Y/NEW-01: host-side permission context for the legacy `mcp.catsCall` RPC.
- * Captured from the AgentHost turn submission (same fields AgentEngine uses to
- * build PermissionEngine) and attached to the live per-session engine entry.
- * J2AP/J2AI-07: the binding is turn-active only — cleared when the turn ends
- * (success/abort/error), when a new turn replaces it, or on a non-Cats turn.
- */
-interface CatsMcpRunContext {
-  runId: string
-  catId: string
-  permissionMode: 'read_only' | 'controlled' | 'workspace_write'
-  /** Canonical (realpath-normalized) key of the run's bound workspace. */
-  workspaceKey: string
-  /** undefined = allowlist not configured (legacy matrix); Set = strict allowlist. */
-  allowedMcpToolNames?: ReadonlySet<string>
-  readOnlyMcpToolNames?: ReadonlySet<string>
-  /** undefined = no explicit tool allowlist on the run; Set mirrors PermissionEngine step 0. */
-  toolAllowlist?: ReadonlySet<string>
-}
-const engines = new Map<string, { engine: AgentEngine; fingerprint: string; sessionPersistence?: HostSessionPersistence; workspace?: string; catsMcpContext?: CatsMcpRunContext }>()
+const engines = new Map<string, { engine: AgentEngine; fingerprint: string }>()
 interface Turn {
   accepted: AcceptedTurn; published?: boolean; state: ChatState; done: Promise<void>; settle(): void; cancelled: boolean; snapshotAt: number
   writeError?: unknown; reason?: string; error?: unknown; remotePermissionMode?: PermissionMode
   steers: Map<string, { fingerprint: string; saved: Promise<void> }>
-  sessionPersistence?: HostSessionPersistence
-  /** WP5: background turn kind (undefined for ordinary chat turns). */
-  turnKind?: HostTurnKind
-  /** WP5: tool-less memory tidy-up turn. */
-  tidyUp?: boolean
-  /** WP5: the tidy-up session belongs to a bot (cat scope present). */
-  botOfTidyUp?: boolean
-  /** WP5: cat id owning the tidy-up session, when any. */
-  botCatId?: string
 }
 const turns = new Map<string, Turn>()
 function publishedTurn(sessionId: string): Turn | undefined {
@@ -338,18 +286,6 @@ function scheduleCronApprovalTimeout(sessionId: string, request: ApprovalRequest
 }
 function intercept(sessionId: string, event: AgentEvent): AgentEvent | undefined {
   const turn = turns.get(sessionId)
-  if (event.type === 'approval_required' && turn?.tidyUp) {
-    // WP5: tidy-up turns run with toolAllowlist=[] (step 0 deny, no approval
-    // request). If an engine still raises one, refuse immediately and never
-    // surface it to the UI or to cron approval timers.
-    const live = engines.get(sessionId)?.engine
-    try {
-      live?.respondApproval(event.request.id, false, 'Tidy-up runs have no tools and cannot request approval')
-    } catch (error) {
-      logger.warn('HostTidyUp', 'Failed to auto-deny approval during tidy-up turn', error)
-    }
-    return undefined
-  }
   if (event.type === 'approval_required') {
     if (turn?.remotePermissionMode) event = {
       ...event,
@@ -365,7 +301,7 @@ function intercept(sessionId: string, event: AgentEvent): AgentEvent | undefined
   if (!turn) return event
   if (event.type === 'status_change' && ['completed', 'error', 'idle'].includes(event.status)) return undefined
   turn.state = chatReducer(turn.state, event)
-  if (turn.sessionPersistence !== 'external' && Date.now() - turn.snapshotAt >= 100 && turn.state.messages.length) {
+  if (Date.now() - turn.snapshotAt >= 100 && turn.state.messages.length) {
     turn.snapshotAt = Date.now()
     const assistant = turn.state.messages.find(m => m.id === turn.accepted.assistantMessageId)
     if (assistant) void store.appendTurnSnapshot(sessionId, turn.accepted.runId, assistant).catch(error => { turn.writeError = error })
@@ -384,6 +320,7 @@ function applyMobilePermission(engine: AgentEngine, mode: PermissionMode): void 
 }
 function resetTurnPolicy(sessionId: string, engine: AgentEngine, restrictFileWrites?: boolean): void {
   if (engines.get(sessionId)?.engine !== engine) return
+  engine.setWritingSelectionPath(undefined)
   try {
     engine.setPermissionMode(manager.getDefaultPermissionMode())
     if (restrictFileWrites) engine.clearSessionWriteDeny([...CRON_WRITE_TOOLS])
@@ -401,9 +338,7 @@ function resetTurnPolicy(sessionId: string, engine: AgentEngine, restrictFileWri
 }
 function adapt(sessionId: string, engine: AgentEngine): SessionEngineLike {
   const wrapper = new EventEmitter() as SessionEngineLike
-  engine.on('event', event => {
-    if (engines.get(sessionId)?.engine === engine) wrapper.emit('event', event)
-  })
+  engine.on('event', event => wrapper.emit('event', event))
   wrapper.run = (prompt, options) => engine.run(prompt, options as any)
   wrapper.abort = () => engine.abort()
   wrapper.respondApproval = (id, verdict: any) => engine.respondApproval(id, verdict.approved, verdict.reason, verdict.updatedInput, verdict.decision, verdict.rulePrefix)
@@ -441,53 +376,10 @@ const attachmentsSchema = z.array(attachmentSchema).max(20).superRefine((attachm
     ctx.addIssue({ code: z.ZodIssueCode.too_big, maximum: MAX_TOTAL_IMAGE_DATA_URL_CHARS, type: 'string', inclusive: true, message: 'Total inline image attachment payload is too large' })
   }
 })
-const llmImageSchema = z.object({
-  dataUrl: z.string(),
-  mimeType: z.string(),
-  name: z.string().optional(),
-})
-const llmMessageSchema = z.object({
-  role: z.enum(['system', 'user', 'assistant', 'tool']),
-  content: z.string().optional(),
-  toolContent: z.array(z.any()).optional(),
-  images: z.array(llmImageSchema).optional(),
-  name: z.string().optional(),
-  tool_call_id: z.string().optional(),
-  tool_calls: z.array(z.object({
-    id: z.string(),
-    type: z.literal('function'),
-    function: z.object({
-      name: z.string(),
-      arguments: z.string(),
-    }),
-  })).optional(),
-})
-const systemPromptProfileSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('native') }),
-  z.object({
-    kind: z.literal('cats'),
-    catName: z.string().max(200).optional(),
-    soulPrompt: z.string().max(16000).optional(),
-    capabilitySummary: z.string().max(4000).optional(),
-  }),
-])
-const submission = z.object({ workspaceId: z.string().min(1).max(200).optional(), sessionId: z.string().min(1).max(200), prompt: z.string(), displayPrompt: z.string().optional(), attachments: attachmentsSchema.optional(), workspace: z.string().max(4096).optional().default(''), providerConfig: z.any().optional(), model: remoteModelSelectionSchema.optional(), remoteCommandId: z.string().uuid().optional(), remotePermissionMode: remotePermissionModeSchema.optional(), smokeScenario: z.enum(['approval', 'process']).optional(), permissionMode: z.enum(['auto', 'ask']).optional(), writeAccess: z.enum(['readonly', 'allow']).optional(), maxTurns: z.number().int().optional(), timeoutMs: z.number().int().optional(), reasoningEffort: z.enum(['low', 'medium', 'high', 'max']).optional(), sessionTitle: z.string().min(1).max(120).optional(), restrictFileWrites: z.boolean().optional(), cronWriteRoots: z.array(z.string().min(1)).optional(), sessionPersistence: z.enum(['native', 'external']).optional(), sessionIndexing: z.enum(['native', 'disabled']).optional(), workspaceContext: z.enum(['none', 'bound']).optional(), initialMessages: z.array(llmMessageSchema).optional(), executionScopeId: z.string().min(1).max(200).optional(), executionRunId: z.string().min(1).max(200).optional(), systemPromptProfile: systemPromptProfileSchema.optional(), toolAllowlist: z.array(z.string().min(1)).optional(), allowedMcpTools: z.array(z.object({ server: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/), tool: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/), readOnly: z.boolean().optional() })).max(256).optional(), allowedSkills: z.array(z.string().min(1).max(128).regex(/^[^\u0000-\u001f\u007f-\u009f]+$/)).max(256).optional(), catsPermissionMode: z.enum(['read_only', 'controlled', 'workspace_write']).optional() })
-  .extend({
-    uploadDigests,
-    queuePredecessor: z.object({ hostEpoch: z.string().min(1), lastRunId: z.string().optional() }).optional(),
-    // WP3: strict launch patch + resolver inputs. Unknown keys / reserved keys / NULs throw.
-    launchPermission: LaunchPermissionSchema.optional(),
-    agentType: z.string().min(1).max(100).optional(),
-    catId: z.string().min(1).max(200).optional(),
-    homePickedMode: z.string().min(1).max(64).optional(),
-    homePermissionFollowed: z.string().min(1).max(64).optional(),
-    // WP5: tool-less background turn kinds (explicit tag preferred; prompt marker is the fallback).
-    turnKind: z.literal('tidy-up').optional(),
-  })
+const submission = z.object({ workspaceId: z.string().min(1).max(200).optional(), sessionId: z.string().min(1).max(200), prompt: z.string(), displayPrompt: z.string().optional(), attachments: attachmentsSchema.optional(), workspace: z.string().min(1).max(4096), providerConfig: z.any().optional(), model: remoteModelSelectionSchema.optional(), remoteCommandId: z.string().uuid().optional(), remotePermissionMode: remotePermissionModeSchema.optional(), smokeScenario: z.enum(['approval', 'process']).optional(), permissionMode: z.enum(['auto', 'ask']).optional(), writeAccess: z.enum(['readonly', 'allow']).optional(), maxTurns: z.number().int().optional(), timeoutMs: z.number().int().optional(), reasoningEffort: z.enum(['low', 'medium', 'high']).optional(), sessionTitle: z.string().min(1).max(120).optional(), restrictFileWrites: z.boolean().optional(), cronWriteRoots: z.array(z.string().min(1)).optional() })
+  .extend({ uploadDigests, queuePredecessor: z.object({ hostEpoch: z.string().min(1), lastRunId: z.string().optional() }).optional() })
   .refine(p => !p.remotePermissionMode || (!!p.remoteCommandId && !p.permissionMode && !p.writeAccess),
     'An explicit mobile permission requires a remote command with no automation policy')
-  .refine(p => (p.workspaceContext ?? 'bound') === 'none' || (typeof p.workspace === 'string' && p.workspace.length >= 1),
-    'Workspace directory is required when workspaceContext is bound')
 
 const steerSchema = remoteSessionScopeSchema.required().extend({
   uploadDigests,
@@ -585,7 +477,7 @@ async function steer(raw: unknown) {
   return { runId, commandId }
 }
 
-async function submit(raw: unknown): Promise<AcceptedTurn> {
+async function submit(raw: unknown, writingPath?: string, writingImageIndex?: number, writingTextRange?: [number, number]): Promise<AcceptedTurn> {
   const p = submission.parse(raw)
   // Interactive messages may arrive before a task's first scheduled turn.
   // Check the registry before admit() could bind an unclaimed cron session.
@@ -601,7 +493,7 @@ async function submit(raw: unknown): Promise<AcceptedTurn> {
     p.workspaceId = scope.workspaceId
   }
   if (p.workspaceId && p.remoteCommandId) await workspaces.assertSession(p.sessionId,p.workspaceId)
-  if (!p.remoteCommandId) return submitOnce(p)
+  if (!p.remoteCommandId) return submitOnce(p, writingPath, writingImageIndex, writingTextRange)
   const key = JSON.stringify([p.sessionId, p.remoteCommandId])
   // In-flight retries must share admission, while different payloads must reject.
   const fingerprint = remoteTurnFingerprint(p)
@@ -616,7 +508,7 @@ async function submit(raw: unknown): Promise<AcceptedTurn> {
   remoteSends.set(key, operation)
   try { return await operation } finally { remoteSends.delete(key) }
 }
-async function submitOnce(p: z.infer<typeof submission>): Promise<AcceptedTurn> {
+async function submitOnce(p: z.infer<typeof submission>, writingPath?: string, writingImageIndex?: number, writingTextRange?: [number, number]): Promise<AcceptedTurn> {
   const remoteFingerprint = p.remoteCommandId ? remoteTurnFingerprint(p) : undefined
   if (p.remoteCommandId) {
     const previous = await store.findRemoteTurn(p.sessionId, p.remoteCommandId)
@@ -638,232 +530,69 @@ async function submitOnce(p: z.infer<typeof submission>): Promise<AcceptedTurn> 
   // Validate before reserving/writing a turn. Remote choices resolve solely
   // against the trusted desktop config, never a phone-supplied provider config.
   let providerConfig = p.model ? resolveRemoteModel(config.providerConfig, p.model) : p.providerConfig ?? config.providerConfig
+  if (p.providerConfig && !p.model && rejectedActiveModel(providerConfig)) throw new Error('当前模型不可用，请重新选择模型')
   if (p.reasoningEffort) providerConfig = { ...providerConfig, reasoningEffort: p.reasoningEffort }
-  const sessionPersistence = p.sessionPersistence ?? 'native'
-  const sessionIndexing = p.sessionIndexing ?? 'native'
-  const workspaceContext = p.workspaceContext ?? 'bound'
-  const effectiveWorkspace = workspaceContext === 'none' ? '' : (p.workspace ?? '')
-  // WP5: background turn kind (explicit tag or prompt marker). Tidy-up is tool-less.
-  const tidyKind = resolveTidyTurnKind(p)
-  const isTidyUp = tidyKind === 'tidy-up'
-  const isCatsRun = Boolean(p.catsPermissionMode) || p.systemPromptProfile?.kind === 'cats' || p.agentType === 'cats'
-  const catsModeAuthoritative = Boolean(p.catsPermissionMode) || p.launchPermission !== undefined || p.agentType !== undefined
-  const catIdForRun = (p.catId ?? p.executionScopeId)?.trim() || undefined
-  // WP3: resolver wiring. Legacy native-only submissions (no Cats, no strict
-  // launch patch / agentType) keep the previous policy block untouched below.
-  let effectivePermission: EffectivePermission | undefined
-  if (isCatsRun || catsModeAuthoritative || isTidyUp) {
-    effectivePermission = resolveEffectivePermission({
-      agent: p.agentType ?? (isCatsRun ? 'cats' : 'native'),
-      store: permissionReadStore(),
-      catId: catIdForRun,
-      sessionId: p.sessionId,
-      launch: p.launchPermission,
-      turnMode: p.permissionMode,
-      homePickedMode: p.homePickedMode,
-      homePermissionFollowed: p.homePermissionFollowed,
-      legacyCatsPermissionMode: p.catsPermissionMode,
-      ownCatsMode: catIdForRun && catsMetaStore ? catsMetaStore.getCatMeta(catIdForRun) ?? undefined : undefined,
-      writeAccess: p.writeAccess,
-      workspaceContext,
-      restrictFileWrites: p.restrictFileWrites === true,
-    })
-    if (isTidyUp) {
-      // WP5: tidy-up always runs on the read-only face regardless of the
-      // launch/turn tier the caller asked for (no tools, no approvals, no edits).
-      effectivePermission = {
-        ...effectivePermission,
-        catsMode: 'read_only',
-        readOnly: true,
-        editAutoApprove: false,
-        nativeMode: 'ask',
-      }
-    }
-  }
-  // WP3: local desktop submissions bootstrap an owner acts_for binding for
-  // new sessions (existing non-owner rows are never rewritten). The decision
-  // then runs through the same store-backed gate as every other RPC.
-  const binding = ensureLocalActsForBinding(p.sessionId, catIdForRun)
-  if (binding.row) {
-    const submitDecision = decideCatsRpcAccess('turn.submit', {
-      store: permissionReadStore(),
-      sessionId: p.sessionId,
-      catId: catIdForRun ?? binding.row.catId,
-      gateway: 'ipc',
-      deviceTrusted: true,
-      workspaceGrant: { granted: true },
-      ownsTargetResource: true,
-      callerSessionId: p.sessionId,
-      targetSessionId: p.sessionId,
-      callerCatId: binding.row.catId,
-      targetCatId: binding.row.catId,
-    })
-    if (!submitDecision.allowed) hostRpcRefused('turn.submit', submitDecision.reason, { sessionId: p.sessionId })
-  } else if (binding.degraded) {
-    auditHostEvent('acts_for_local_owner_fallback', { method: 'turn.submit', sessionId: p.sessionId, reason: 'host_meta_unavailable_or_read_only' })
-  }
   // Reserve synchronously before filesystem awaits so concurrent submissions cannot overlap.
   const accepted: AcceptedTurn = { runId: randomUUID(), userMessageId: randomUUID(), assistantMessageId: randomUUID(), timestamp: Date.now() }
   let settle!: () => void
   const done = new Promise<void>(resolve => { settle = resolve })
-  const turn: Turn = {
-    accepted, state: createInitialChatState(), done, settle, cancelled: false, snapshotAt: 0, steers: new Map(), sessionPersistence,
-    ...(tidyKind ? { turnKind: tidyKind } : {}),
-    ...(isTidyUp ? { tidyUp: true, botOfTidyUp: Boolean(catIdForRun), ...(catIdForRun ? { botCatId: catIdForRun } : {}) } : {}),
-  }
+  const turn: Turn = { accepted, state: createInitialChatState(), done, settle, cancelled: false, snapshotAt: 0, steers: new Map() }
   turns.set(p.sessionId, turn)
   turnOutcomes.set(accepted.runId, turn.done.then(() => ({ reason: turn.reason ?? 'error', error: turn.error instanceof Error ? turn.error.message : turn.error !== undefined ? String(turn.error) : undefined })))
-  // J2AP/J2AI-07: the Cats MCP RPC binding is valid only while this turn is active.
-  let turnCatsMcpBinding: { entry: { catsMcpContext?: CatsMcpRunContext }; context: CatsMcpRunContext } | undefined
   try {
-    const saved = workspaceContext === 'bound'
-      ? await workspaces.admit(p.sessionId, effectiveWorkspace, p.workspaceId)
-      : (sessionPersistence === 'native' ? await store.getSession(p.sessionId) : null)
+    const saved = await workspaces.admit(p.sessionId,p.workspace,p.workspaceId)
     requireMobilePermission(p.remotePermissionMode)
     // Replays were resolved before reservation. A fresh phone command must
     // retain all verified image bytes before its durable receipt is issued.
     const attachments = p.attachments ?? []
     const phoneImages = p.remoteCommandId && (attachments.length || p.uploadDigests)
-      ? await loadPhoneImages(attachments, effectiveWorkspace, p.uploadDigests)
+      ? await loadPhoneImages(attachments, p.workspace, p.uploadDigests)
       : undefined
-    if (sessionPersistence === 'native') {
-      if (!saved) {
-        await store.saveSession({ id: p.sessionId, title: p.sessionTitle || p.prompt.slice(0, 60) || 'New Conversation', workspacePath: effectiveWorkspace, createdAt: accepted.timestamp, updatedAt: accepted.timestamp, messages: [] } as any)
-      } else {
-        // 会话命名同步（2026-11-01 反馈）：占位符标题（New Task/未命名）用首条消息命名；
-        // sessionTitle（自动化任务）始终同步为任务标题。customTitle≠title 意味着用户手动改过名，不覆盖。
-        const placeholder = !saved.title || ['New Task', 'New Conversation'].includes(saved.title.trim())
-        const desired = p.sessionTitle ?? (placeholder && saved.title !== p.prompt.slice(0, 60) ? p.prompt.slice(0, 60) : null)
-        if (desired && saved.title !== desired && (p.sessionTitle || saved.customTitle === saved.title || placeholder)) {
-          await store.renameSession(p.sessionId, desired).catch(error => logger.error('HostStore', 'Session auto-title failed', error))
-          // AI 摘要式标题：截断名只是保底，异步升级为 ≤16 字摘要；smoke 环境禁用以保持断言确定性
-          if (!p.sessionTitle && placeholder && process.env.NEXUS_HOST_SMOKE !== '1') {
-            const fallback = desired
-            void generateSessionTitle(p.prompt, providerConfig)
-              .then(async ai => {
-                if (!ai || stopping) return
-                const cur = await store.getSession(p.sessionId).catch(() => null)
-                // 写回前校验仍是保底名：用户手动改名 / 已被其他逻辑命名则不覆盖
-                if (cur && cur.title === fallback && cur.title !== ai) {
-                  await store.renameSession(p.sessionId, ai).catch(() => undefined)
-                  if (sessionIndexing !== 'disabled') updateIndex()
-                }
-              })
-              .catch(() => undefined)
-          }
+    if (!saved) {
+      await store.saveSession({ id: p.sessionId, title: p.sessionTitle || p.prompt.slice(0, 60) || 'New Conversation', workspacePath: p.workspace, createdAt: accepted.timestamp, updatedAt: accepted.timestamp, messages: [] } as any)
+    } else {
+      // 会话命名同步（2026-11-01 反馈）：占位符标题（New Task/未命名）用首条消息命名；
+      // sessionTitle（自动化任务）始终同步为任务标题。customTitle≠title 意味着用户手动改过名，不覆盖。
+      const placeholder = !saved.title || ['New Task', 'New Conversation'].includes(saved.title.trim())
+      const desired = p.sessionTitle ?? (placeholder && saved.title !== p.prompt.slice(0, 60) ? p.prompt.slice(0, 60) : null)
+      if (desired && saved.title !== desired && (p.sessionTitle || saved.customTitle === saved.title || placeholder)) {
+        await store.renameSession(p.sessionId, desired).catch(error => logger.error('HostStore', 'Session auto-title failed', error))
+        // AI 摘要式标题：截断名只是保底，异步升级为 ≤16 字摘要；smoke 环境禁用以保持断言确定性
+        if (!p.sessionTitle && placeholder && process.env.NEXUS_HOST_SMOKE !== '1') {
+          const fallback = desired
+          void generateSessionTitle(p.prompt, providerConfig)
+            .then(async ai => {
+              if (!ai || stopping) return
+              const cur = await store.getSession(p.sessionId).catch(() => null)
+              // 写回前校验仍是保底名：用户手动改名 / 已被其他逻辑命名则不覆盖
+              if (cur && cur.title === fallback && cur.title !== ai) {
+                await store.renameSession(p.sessionId, ai).catch(() => undefined)
+                updateIndex()
+              }
+            })
+            .catch(() => undefined)
         }
       }
     }
-    const checkpoint = sessionPersistence === 'native'
-      ? await store.readModelCheckpoint(p.sessionId, undefined, { allowExternalPaths: !p.remoteCommandId })
-      : null
+    const checkpoint = await store.readModelCheckpoint(p.sessionId, undefined, { allowExternalPaths: !p.remoteCommandId })
     requireMobilePermission(p.remotePermissionMode)
-    if (sessionPersistence === 'native') {
-      await store.beginTurn(p.sessionId, p.displayPrompt ?? p.prompt, { ...accepted, remoteCommandId: p.remoteCommandId, remoteFingerprint, attachments })
-    }
-    const fingerprint = JSON.stringify([
-      effectiveWorkspace,
-      providerConfig,
-      p.smokeScenario,
-      p.executionScopeId ?? null,
-      sessionPersistence,
-      sessionIndexing,
-      workspaceContext,
-      p.permissionMode ?? null,
-      p.writeAccess ?? null,
-      p.restrictFileWrites ?? null,
-      p.systemPromptProfile ?? null,
-      p.toolAllowlist ?? null,
-      p.allowedMcpTools ?? null,
-      p.allowedSkills ?? null,
-      p.catsPermissionMode ?? null,
-      effectivePermission
-        ? [effectivePermission.requested, effectivePermission.effective, effectivePermission.source, effectivePermission.nativeMode, effectivePermission.catsMode, effectivePermission.editAutoApprove, effectivePermission.readOnly]
-        : null,
-      tidyKind ?? null,
-    ])
+    await store.beginTurn(p.sessionId, p.displayPrompt ?? p.prompt, { ...accepted, remoteCommandId: p.remoteCommandId, remoteFingerprint, attachments })
+    const fingerprint = JSON.stringify([p.workspace, providerConfig, p.smokeScenario])
     const existing = engines.get(p.sessionId)
     if (existing && existing.fingerprint !== fingerprint) {
-      if (engines.get(p.sessionId) === existing) {
-        manager.dropEngine(p.sessionId)
-        engines.delete(p.sessionId)
-      }
       await existing.engine.dispose()
+      manager.dropEngine(p.sessionId); engines.delete(p.sessionId)
     }
-    const engineOverrides: Record<string, unknown> = {}
-    if (effectivePermission && isCatsRun && catsModeAuthoritative) {
-      // WP3: the runtime Cats permission surface is the resolver's output, never the raw client tier.
-      engineOverrides.catsPermissionMode = effectivePermission.catsMode
-    }
-    if (isTidyUp) {
-      // WP5: empty allowlists are deny-all at PermissionEngine step 0 (no approval path).
-      engineOverrides.toolAllowlist = []
-      engineOverrides.allowedMcpTools = []
-      engineOverrides.allowedSkills = []
-      if (isCatsRun || catsModeAuthoritative) engineOverrides.catsPermissionMode = 'read_only'
-    }
-    if (!engines.has(p.sessionId)) manager.ensureEngine(p.sessionId, { ...p, ...engineOverrides, workspace: effectiveWorkspace, providerConfig, fingerprint, sessionPersistence })
-    const engineEntry = engines.get(p.sessionId)!
-    const engine = engineEntry.engine
-    engine.setExecutionContext({ catId: p.executionScopeId, runId: p.executionRunId })
-    // J2Y/NEW-01 + J2AP/J2AI-07: bind mcp.catsCall to this turn's Cats permission
-    // context. Non-Cats submissions (or Cats runs missing run/cat/mode/workspace)
-    // clear the binding; the binding is also cleared in the turn finally/catch
-    // paths so it never outlives the active turn with the engine.
-    const catsMcpContext = buildCatsMcpRunContext({
-      ...p,
-      ...(effectivePermission && isCatsRun && catsModeAuthoritative ? { catsPermissionMode: effectivePermission.catsMode } : {}),
-      ...(isTidyUp ? { toolAllowlist: [], allowedMcpTools: [] } : {}),
-    }, effectiveWorkspace)
-    engineEntry.catsMcpContext = catsMcpContext
-    if (catsMcpContext) turnCatsMcpBinding = { entry: engineEntry, context: catsMcpContext }
-    const permissionEngine = typeof (engine as any).getPermissionEngine === 'function' ? (engine as any).getPermissionEngine() : undefined
-    if (isTidyUp) {
-      // WP5: tidy-up runs ask nothing, writes nothing, auto-approves nothing.
-      engine.setPermissionMode(normalizePermissionMode('ask'))
+    if (!engines.has(p.sessionId)) manager.ensureEngine(p.sessionId, { ...p, providerConfig, fingerprint })
+    const engine = engines.get(p.sessionId)!.engine
+    engine.setWritingSelectionPath(writingPath, writingImageIndex, writingTextRange)
+    // 无人值守任务的 per-turn 权限：auto=该回合 bypass；不覆盖普通聊天的模式
+    if (p.permissionMode) engine.setPermissionMode(normalizePermissionMode(p.permissionMode === 'auto' ? 'bypass' : 'ask'))
+    // 只读任务（能力维度，与审批正交）：强制 bypass（读自动放行）+ 会话只读硬门，
+    // 写类工具与不可证只读的命令 fail-closed 拒绝（含 Bash 间接写，压过 bypass）
+    if (p.writeAccess === 'readonly') {
+      engine.setPermissionMode(normalizePermissionMode('bypass'))
       engine.setSessionReadOnly(true)
-      try { permissionEngine?.setSessionEditAutoApprove?.(false) } catch { /* older engines without edit auto-approve */ }
-    } else if (effectivePermission && catsModeAuthoritative && isCatsRun) {
-      // WP3 / P5_PERM_CORE §3: apply the resolver's runtime mapping.
-      if (p.permissionMode) engine.setPermissionMode(normalizePermissionMode(p.permissionMode === 'auto' ? 'bypass' : 'ask'))
-      engine.setPermissionMode(normalizePermissionMode(effectivePermission.nativeMode))
-      if (effectivePermission.readOnly) engine.setSessionReadOnly(true)
-      if (effectivePermission.readOnly && workspaceContext === 'none') (engine as any).setWorkspaceContext?.('none')
-      try {
-        if (permissionEngine) {
-          if (effectiveWorkspace) permissionEngine.setWorkspaceRoot?.(effectiveWorkspace)
-          permissionEngine.setSessionEditAutoApprove?.(effectivePermission.editAutoApprove === true)
-        }
-      } catch (error) { logger.warn('HostPermissions', 'PermissionEngine edit auto-approve wiring failed', error) }
-    } else if (effectivePermission && (!isCatsRun || catsModeAuthoritative)) {
-      // WP3 launch patch on a native session (no Cats mode injection).
-      engine.setPermissionMode(normalizePermissionMode(effectivePermission.nativeMode))
-      if (effectivePermission.readOnly) engine.setSessionReadOnly(true)
-      if (workspaceContext === 'none') (engine as any).setWorkspaceContext?.('none')
-      try {
-        if (permissionEngine && effectivePermission.editAutoApprove) {
-          if (effectiveWorkspace) permissionEngine.setWorkspaceRoot?.(effectiveWorkspace)
-          permissionEngine.setSessionEditAutoApprove?.(true)
-        }
-      } catch (error) { logger.warn('HostPermissions', 'PermissionEngine edit auto-approve wiring failed', error) }
-    } else {
-      // Legacy native-only submissions (no Cats / launch patch): unchanged.
-      // 无人值守任务的 per-turn 权限：auto=该回合 bypass；不覆盖普通聊天的模式
-      if (p.permissionMode) engine.setPermissionMode(normalizePermissionMode(p.permissionMode === 'auto' ? 'bypass' : 'ask'))
-      // 只读任务（能力维度，与审批正交）：强制 bypass（读自动放行）+ 会话只读硬门，
-      // 写类工具与不可证只读的命令 fail-closed 拒绝（含 Bash 间接写，压过 bypass）
-      if (p.writeAccess === 'readonly') {
-        engine.setPermissionMode(normalizePermissionMode('bypass'))
-        engine.setSessionReadOnly(true)
-      } else if (workspaceContext === 'none') {
-        engine.setSessionReadOnly(true)
-        ;(engine as any).setWorkspaceContext?.('none')
-      }
-      if (p.catsPermissionMode === 'workspace_write') {
-        engine.setPermissionMode(normalizePermissionMode('bypass'))
-      } else if (p.catsPermissionMode === 'read_only') {
-        engine.setSessionReadOnly(true)
-      }
     }
     // cron 会话文件写禁令：deny 规则压过 bypass（用户 2026-11-01 指令，仅定时任务回合）
     if (p.restrictFileWrites) engine.addSessionWriteDeny([...CRON_WRITE_TOOLS])
@@ -873,14 +602,9 @@ async function submitOnce(p: z.infer<typeof submission>): Promise<AcceptedTurn> 
     if (p.cronWriteRoots?.length) engine.setSessionCronWriteBoundary(p.cronWriteRoots)
     // 任务级回合上限（Batch 2）：缺省回落引擎默认 25；回合结束重置，防泄漏交互回合
     engine.setMaxSteps(clampMaxTurns(p.maxTurns) ?? CRON_DEFAULT_MAX_TURNS)
-    if (sessionPersistence === 'external') {
-      engine.setConversationHistory((p.initialMessages ?? []) as LLMMessage[])
-    } else if (checkpoint) {
-      engine.setConversationHistory(checkpoint)
-    } else if (saved) {
-      engine.setConversationHistory(await transcriptToModelMessages(saved.messages, { workspaceRoot: effectiveWorkspace, allowExternalPaths: !p.remoteCommandId }))
-    }
-    if (p.remotePermissionMode && !isTidyUp) {
+    if (checkpoint) engine.setConversationHistory(checkpoint)
+    else if (saved) engine.setConversationHistory(await transcriptToModelMessages(saved.messages, { workspaceRoot: p.workspace, allowExternalPaths: !p.remoteCommandId }))
+    if (p.remotePermissionMode) {
       // A journaled command is already durable. If the ceiling changed during
       // the write, honor the tighter limit without inviting another submission.
       const ceiling = manager.getDefaultPermissionMode()
@@ -897,7 +621,7 @@ async function submitOnce(p: z.infer<typeof submission>): Promise<AcceptedTurn> 
       try {
         if (turn.cancelled || stopping) reason = 'aborted'
         else {
-          const images = phoneImages ?? await loadImageInputs(attachments, effectiveWorkspace, !p.remoteCommandId)
+          const images = phoneImages ?? await loadImageInputs(attachments, p.workspace, !p.remoteCommandId)
           // 交互回合墙钟（一比一 cron raceTurnOutcome 兜底）：默认 30 分钟，env 可覆盖（E2E 注入）；
           // 流挂死已由 provider watchdog 在 idle 超时收敛，这里兜重试链/工具/子代理等其余挂死向量
           const n = Number(process.env.NEXUS_INTERACTIVE_TURN_TIMEOUT_MS)
@@ -907,7 +631,6 @@ async function submitOnce(p: z.infer<typeof submission>): Promise<AcceptedTurn> 
             turn.cancelled || stopping ? Promise.resolve({ reason: 'aborted' }) : manager.run(p.sessionId, p.prompt, { images }) as Promise<{ reason: string }>,
             wallClockMs,
             () => {
-              if (turns.get(p.sessionId) !== turn) return
               turn.cancelled = true
               // 文案挂到 turn.error，终态提交后再发布（abort 时发布会被 turn_snapshot 覆盖擦除）
               turn.error = `执行超时（${Math.round(wallClockMs / 1000)}s），已中止`
@@ -929,16 +652,7 @@ async function submitOnce(p: z.infer<typeof submission>): Promise<AcceptedTurn> 
         if (turn.writeError) logger.error('HostStore', 'Turn snapshot write failed; committing final content instead', turn.writeError)
         turn.state = chatReducer(turn.state, { type: 'status_change', status: reason === 'completed' ? 'completed' : 'error' })
         const assistant = { parentId: accepted.userMessageId, ...turn.state.messages.find(m => m.id === accepted.assistantMessageId)! }
-        // P0C W10: map commit lifecycle/endedAs (aborted with a still-busy engine
-        // or error with OUTCOME_UNKNOWN / snapshot-write failure is unverifiable).
-        const endedAs = resolveJournalEndedAs(engine, reason, turn)
-        if (sessionPersistence === 'native') {
-          await store.commitTurn(p.sessionId, accepted.runId, assistant, engine.getConversationHistory(), reason, turn.state.messages.filter(isSteerMessage), {
-            lifecycle: lifecycleFromReason(reason, endedAs),
-            ...(endedAs ? { endedAs } : {}),
-            reason,
-          })
-        }
+        await store.commitTurn(p.sessionId, accepted.runId, assistant, engine.getConversationHistory(), reason, turn.state.messages.filter(isSteerMessage))
         committed = true
         manager.publish(p.sessionId, { type: 'turn_snapshot', runId: accepted.runId, message: assistant })
         manager.publish(p.sessionId, { type: 'status_change', status: reason === 'completed' ? 'completed' : reason === 'aborted' ? 'idle' : 'error' })
@@ -946,66 +660,33 @@ async function submitOnce(p: z.infer<typeof submission>): Promise<AcceptedTurn> 
         if (reason === 'timeout' && turn.error) {
           manager.publish(p.sessionId, { type: 'error', message: String(turn.error) })
         }
-        if (sessionIndexing !== 'disabled') updateIndex()
-        if (isTidyUp) publishTidyDraft(p.sessionId, accepted.runId, turn, assistant, reason)
+        updateIndex()
         if (reason === 'completed') void engine.afterTurn().catch(error => logger.error('HostMemory', 'Stop hook failed', error))
       } catch (error) {
         manager.fail(p.sessionId, `Turn persistence failed: ${String(error)}`)
         manager.publish(p.sessionId, { type: 'status_change', status: 'error' })
-        if (isTidyUp) publishTidyDraft(p.sessionId, accepted.runId, turn, undefined, 'error', error)
-        if (sessionPersistence === 'native') {
-          // Commit failed after turn-start was durable: the outcome is unverifiable.
-          await store.recoverInterruptedTurns(p.sessionId, { endedAs: 'unverifiable' }).catch(e => logger.error('HostStore', 'Recovery failed', e))
-        }
-        await engine.dispose()
-        if (engines.get(p.sessionId)?.engine === engine) {
-          engines.delete(p.sessionId)
-          manager.dropEngine(p.sessionId)
-        }
+        await store.recoverInterruptedTurns(p.sessionId).catch(e => logger.error('HostStore', 'Recovery failed', e))
+        await engine.dispose(); engines.delete(p.sessionId); manager.dropEngine(p.sessionId)
       } finally {
-        const isCurrentTurn = turns.get(p.sessionId) === turn
-        if (isCurrentTurn) {
-          queueCompletions.set(p.sessionId, {
-            lastRunId: accepted.runId,
-            lastFailed: !committed || turn.cancelled || reason !== 'completed',
-            interrupted: committed && turn.cancelled && reason === 'aborted'
-          })
-        }
+        queueCompletions.set(p.sessionId, {
+          lastRunId: accepted.runId,
+          lastFailed: !committed || turn.cancelled || reason !== 'completed',
+          interrupted: committed && turn.cancelled && reason === 'aborted'
+        })
         resetTurnPolicy(p.sessionId, engine, p.restrictFileWrites)
-        clearCatsMcpRunContext(turnCatsMcpBinding)
-        turnCatsMcpBinding = undefined
-        if (isCurrentTurn) {
-          for (const request of approvals.get(p.sessionId) ?? []) clearApprovalTimer(request)
-          approvals.delete(p.sessionId); conflicts.releaseSession(p.sessionId); turns.delete(p.sessionId)
-        }
-        manager.flushAll(); turn.settle()
-        // P0C W10: after a durable commit, dequeue the next queued prompt (idempotent
-        // via journal dequeue + payload fingerprint check). Tidy-up runs never drain.
-        if (isCurrentTurn && committed && !stopping && !turn.turnKind && !p.sessionId.startsWith('cron-')) {
-          void drainQueuedPrompt(p.sessionId)
-        }
+        for (const request of approvals.get(p.sessionId) ?? []) clearApprovalTimer(request)
+        approvals.delete(p.sessionId); conflicts.releaseSession(p.sessionId); turns.delete(p.sessionId); manager.flushAll(); turn.settle()
       }
     })()
     return accepted
   } catch (error) {
-    clearCatsMcpRunContext(turnCatsMcpBinding)
-    turnCatsMcpBinding = undefined
-    if (isTidyUp) publishTidyDraft(p.sessionId, accepted.runId, turn, undefined, 'error', error)
-    if (turn.remotePermissionMode) {
+    if (turn.remotePermissionMode || writingPath) {
       const engine = engines.get(p.sessionId)?.engine
       if (engine) resetTurnPolicy(p.sessionId, engine)
     }
-    if (sessionPersistence === 'native') {
-      // start-up/admission failure: outcome unverifiable only when the write
-      // itself failed or its outcome is unknown; otherwise plainly interrupted.
-      const code = (error as { code?: unknown } | null)?.code
-      const endedAs: JournalEndedAs = turn.writeError || code === 'OUTCOME_UNKNOWN' ? 'unverifiable' : 'interrupted'
-      await store.recoverInterruptedTurns(p.sessionId, { endedAs }).catch(() => undefined)
-    }
-    if (turns.get(p.sessionId) === turn) {
-      queueCompletions.set(p.sessionId, { lastRunId: accepted.runId, lastFailed: true })
-      turns.delete(p.sessionId)
-    }
+    await store.recoverInterruptedTurns(p.sessionId).catch(() => undefined)
+    queueCompletions.set(p.sessionId, { lastRunId: accepted.runId, lastFailed: true })
+    turns.delete(p.sessionId)
     turn.settle()
     throw error
   }
@@ -1021,7 +702,6 @@ function mcpHostStatuses() {
       type: s.config.type,
       status: s.config.enabled === false ? 'disabled' : 'disconnected',
       toolCount: 0,
-      config: s.config,
     })
   }
   for (const inv of invalid) {
@@ -1034,11 +714,7 @@ function mcpHostStatuses() {
     if (!manager) continue
     const statuses = manager.getStatuses()
     if (statuses.length === 0) continue
-    for (const st of statuses) {
-      const prev = byName.get(st.name)
-      // 实时状态叠加不得冲掉配置快照：即便未来状态对象新增同名字段，也以配置侧透传的 config 为准
-      byName.set(st.name, { ...(prev ?? {}), ...st, ...(prev?.config !== undefined ? { config: prev.config } : {}) })
-    }
+    for (const st of statuses) byName.set(st.name, { ...(byName.get(st.name) ?? {}), ...st })
     break
   }
   const allDiagnostics = [...diagnostics, ...invalid.map((i) => ({ file: i.file, error: `server "${i.name}": ${i.error}` }))]
@@ -1061,882 +737,12 @@ async function applyMcpChangeToEngines(name: string): Promise<string[]> {
   return results
 }
 
-/** T5: Cats runtime skills catalog (metadata only, names match buildSkillsSection/discovery first-wins). */
-async function listCatsSkillsCatalog(workspacePath?: unknown): Promise<Array<{ name: string; description: string }>> {
-  try {
-    const resolved = resolveCatsCatalogWorkspace(workspacePath)
-    if (!resolved) return []
-    const workspaceRoot = resolved.root
-    const { skills } = discoverSkills(workspaceRoot)
-    const seen = new Set<string>()
-    const out: Array<{ name: string; description: string }> = []
-    for (const skill of skills) {
-      const name = typeof skill?.name === 'string' ? skill.name : ''
-      if (!name || seen.has(name)) continue
-      seen.add(name)
-      out.push({ name, description: typeof skill.description === 'string' ? skill.description : '' })
-    }
-    return out
-  } catch {
-    // Fail closed: a failed discovery is reported as an empty catalog, never a fake one.
-    return []
-  }
-}
-
-interface CatsMcpBootstrapEntry {
-  workspaceRoot: string
-  registry: ToolRegistry
-  ready: Promise<McpManager>
-}
-
-const CATS_CATALOG_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
-
-function resolveCatsCatalogWorkspace(raw: unknown): { root: string; explicit: boolean } | null {
-  const defaultRoot = config?.workspaceRoot || config?.indexDir || process.cwd()
-  if (raw === undefined || raw === null) return { root: defaultRoot, explicit: false }
-  if (typeof raw !== 'string') return null
-  // H1E: check control/line-separator chars before trimming so "\nD:\\repo"
-  // cannot become a valid path after whitespace normalization; ordinary spaces
-  // still fall back to the default root below.
-  if (CATS_CATALOG_CONTROL_CHAR_RE.test(raw)) return null
-  const trimmed = raw.trim()
-  if (!trimmed) return { root: defaultRoot, explicit: false }
-  if (trimmed.length > 4096) return null
-  const absolute =
-    isAbsolute(trimmed) ||
-    trimmed.startsWith('/') ||
-    /^[A-Za-z]:[\\/]/.test(trimmed) ||
-    trimmed.startsWith('\\\\')
-  if (!absolute) return null
-  return { root: trimmed, explicit: true }
-}
-
-/**
- * H1E P3-1: resolve the two host RPC workspace spellings without letting an
- * empty `workspace_path` shadow a valid `workspacePath`. Non-string/invalid
- * values fail closed; two non-empty fields must canonicalize to the same root.
- */
-function resolveCatsCallWorkspace(p: { workspace_path?: unknown; workspacePath?: unknown }): {
-  root: string
-  explicit: boolean
-} {
-  let chosen: { root: string; key: string } | null = null
-  for (const raw of [p?.workspace_path, p?.workspacePath]) {
-    if (raw === undefined || raw === null) continue
-    const resolved = resolveCatsCatalogWorkspace(raw)
-    if (!resolved) throw new Error('Invalid Cats MCP workspace path')
-    if (!resolved.explicit) continue
-    const key = normalizeCanonicalPath(resolved.root)
-    if (chosen) {
-      if (chosen.key !== key) {
-        throw new Error(
-          'Invalid Cats MCP workspace path: conflicting workspace_path and workspacePath'
-        )
-      }
-      continue
-    }
-    chosen = { root: resolved.root, key }
-  }
-  if (chosen) return { root: chosen.root, explicit: true }
-  return { root: config?.workspaceRoot || config?.indexDir || process.cwd(), explicit: false }
-}
-
-function getCatsEngineWorkspace(entry: { engine: AgentEngine; workspace?: string }): string | undefined {
-  if (typeof entry.workspace === 'string' && entry.workspace.trim()) return entry.workspace.trim()
-  const candidate = entry.engine as unknown as { getWorkspaceRoot?: () => unknown; workspaceRoot?: unknown }
-  if (typeof candidate.getWorkspaceRoot === 'function') {
-    try {
-      const root = candidate.getWorkspaceRoot()
-      if (typeof root === 'string' && root.trim()) return root.trim()
-    } catch {
-      // fall through to workspaceRoot property
-    }
-  }
-  if (typeof candidate.workspaceRoot === 'string' && candidate.workspaceRoot.trim()) return candidate.workspaceRoot.trim()
-  return undefined
-}
-
-const CATS_MCP_CONTEXT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
-
-/** J2Y/NEW-01: realpath-normalized workspace key used for run/cat/workspace binding. */
-function canonicalCatsWorkspaceKey(raw: string): string {
-  const trimmed = typeof raw === 'string' ? raw.trim() : ''
-  if (!trimmed) return ''
-  let resolved = trimmed
-  try {
-    resolved = realpathSync.native(trimmed)
-  } catch {
-    try {
-      resolved = realpathSync(trimmed)
-    } catch {
-      // Workspace may not exist; fall back to lexical canonicalization.
-    }
-  }
-  return normalizeCanonicalPath(resolved)
-}
-
-/**
- * J2Y/NEW-01: capture the same allowlist/readOnly/allowlist-metadata the
- * AgentEngine hands to PermissionEngine for this Cats run. Missing run id,
- * cat id, permission mode or workspace yields no context (fail-closed).
- */
-function buildCatsMcpRunContext(
-  p: {
-    executionRunId?: string
-    executionScopeId?: string
-    catsPermissionMode?: 'read_only' | 'controlled' | 'workspace_write'
-    allowedMcpTools?: Array<{ server: string; tool: string; readOnly?: boolean }>
-    toolAllowlist?: string[]
-  },
-  effectiveWorkspace: string
-): CatsMcpRunContext | undefined {
-  const runId = typeof p.executionRunId === 'string' ? p.executionRunId.trim() : ''
-  const catId = typeof p.executionScopeId === 'string' ? p.executionScopeId.trim() : ''
-  const permissionMode = p.catsPermissionMode
-  if (!runId || !catId || !permissionMode) return undefined
-  const workspaceKey = canonicalCatsWorkspaceKey(effectiveWorkspace)
-  if (!workspaceKey) return undefined
-  const context: CatsMcpRunContext = { runId, catId, permissionMode, workspaceKey }
-  if (p.allowedMcpTools !== undefined) {
-    context.allowedMcpToolNames = new Set(
-      p.allowedMcpTools.map(entry => toMcpToolName(entry.server, entry.tool))
-    )
-    context.readOnlyMcpToolNames = new Set(
-      p.allowedMcpTools
-        .filter(entry => entry.readOnly === true)
-        .map(entry => toMcpToolName(entry.server, entry.tool))
-    )
-  }
-  if (p.toolAllowlist !== undefined) context.toolAllowlist = new Set(p.toolAllowlist)
-  return context
-}
-
-function clearCatsMcpRunContext(
-  binding: { entry: { catsMcpContext?: CatsMcpRunContext }; context: CatsMcpRunContext } | undefined
-): void {
-  if (!binding) return
-  // Identity check: never clear a binding installed by a newer turn.
-  if (binding.entry.catsMcpContext === binding.context) binding.entry.catsMcpContext = undefined
-}
-
-function findCatsMcpRunContext(runId: string, catId: string): { sessionId: string; entry: { catsMcpContext?: CatsMcpRunContext; engine: AgentEngine; workspace?: string }; context: CatsMcpRunContext } | null {
-  for (const [sessionId, entry] of engines.entries()) {
-    const context = entry.catsMcpContext
-    if (context && context.runId === runId && context.catId === catId) return { sessionId, entry, context }
-  }
-  return null
-}
-
-/** Parse snake_case / camelCase run_id and cat_id aliases with conflict rejection. */
-function readCatsMcpBindingId(snake: unknown, camel: unknown, field: string): string {
-  let chosen = ''
-  for (const raw of [snake, camel]) {
-    if (raw === undefined || raw === null) continue
-    if (typeof raw !== 'string') {
-      throw Object.assign(new Error(`Invalid Cats MCP ${field}`), { code: 'CATS_MCP_INVALID_CONTEXT' })
-    }
-    const trimmed = raw.trim()
-    if (!trimmed) continue
-    if (trimmed.length > 200 || CATS_MCP_CONTEXT_CONTROL_CHAR_RE.test(trimmed)) {
-      throw Object.assign(new Error(`Invalid Cats MCP ${field}`), { code: 'CATS_MCP_INVALID_CONTEXT' })
-    }
-    if (chosen && chosen !== trimmed) {
-      throw Object.assign(new Error(`Invalid Cats MCP ${field}: conflicting ${field} values`), { code: 'CATS_MCP_INVALID_CONTEXT' })
-    }
-    chosen = trimmed
-  }
-  return chosen
-}
-
-type CatsMcpPolicyToolLike = {
-  mcpAnnotations?: { readOnlyHint?: boolean; destructiveHint?: boolean }
-  isReadOnly?: () => boolean
-  isDestructive?: () => boolean
-}
-
-/**
- * WP6B (B-ENTRY-W6): match explicit deny rules from the live PermissionEngine
- * against the REAL tool arguments of an `mcp.catsCall` request (the RPC body's
- * `arguments` object). Previously `{}` was passed, so argument-scoped deny
- * rules could never hit on this bypass path.
- * Malformed rules / parser-matcher exceptions are treated as non-matches
- * (`matched=false`) so a bad rule neither crashes the gate nor turns a
- * matrix-allowed call into a denial. A missing `getPermissionEngine()` yields
- * no rules; a throwing accessor is deliberately NOT swallowed here, so the
- * caller keeps its pre-existing fail-closed rejection.
- */
-export function findMatchingCatsMcpDenyRule(
-  engine: AgentEngine | undefined,
-  toolName: string,
-  input: Record<string, unknown>
-): { ruleStr: string; source?: unknown } | null {
-  if (!engine) return null
-  const pe = typeof (engine as any).getPermissionEngine === 'function' ? (engine as any).getPermissionEngine() : undefined
-  const rules = typeof pe?.getRules === 'function' ? pe.getRules() : []
-  for (const rule of rules as Array<{ ruleStr?: unknown; behavior?: unknown; source?: unknown }>) {
-    try {
-      if (rule?.behavior !== 'deny' || typeof rule.ruleStr !== 'string') continue
-      const ruleStr = rule.ruleStr
-      if (!matchesPermissionRule(parsePermissionRule(ruleStr), toolName, input)) continue
-      // A broken `source` accessor must not downgrade a matching deny rule.
-      let source: unknown
-      try { source = rule.source } catch { source = undefined }
-      return { ruleStr, source }
-    } catch {
-      // Malformed rule or matcher exception -> treated as matched=false.
-    }
-  }
-  return null
-}
-
-/**
- * J2Y/NEW-01: same shared matrix as PermissionEngine/CatsPermissionPolicy.
- * This legacy one-shot RPC has no approval channel, so only auto-`allow`
- * decisions execute; `ask`/`deny` are rejected fail-closed.
- */
-function enforceCatsMcpCallPolicy(context: CatsMcpRunContext, toolName: string, tool: CatsMcpPolicyToolLike, engine: AgentEngine | undefined, input: Record<string, unknown>): void {
-  // WP3: explicit user deny rules always win over the Cats mode matrix, even
-  // though mcp.catsCall never reaches PermissionEngine.evaluate directly.
-  // WP6B: matched with the real tool arguments so argument-scoped rules hit.
-  const denyRule = findMatchingCatsMcpDenyRule(engine, toolName, input)
-  if (denyRule) {
-    throw Object.assign(
-      new Error(`mcp.catsCall denied for "${toolName}": denied by explicit policy rule (${String(denyRule.source ?? 'policy')})`),
-      { code: 'CATS_MCP_DENIED' }
-    )
-  }
-  if (context.toolAllowlist && !context.toolAllowlist.has(toolName)) {
-    throw Object.assign(
-      new Error(`Tool "${toolName}" is not in the active tool allowlist (fail-closed)`),
-      { code: 'CATS_MCP_DENIED' }
-    )
-  }
-  const meta = tool.mcpAnnotations
-    ? { readOnlyHint: tool.mcpAnnotations.readOnlyHint, destructiveHint: tool.mcpAnnotations.destructiveHint }
-    : {
-        readOnly: tool.isReadOnly?.() === true,
-        destructive: tool.isDestructive?.() === true,
-      }
-  const decision = evaluateCatsMcpPolicy({
-    permissionMode: context.permissionMode,
-    toolName,
-    meta,
-    allowedMcpToolNames: context.allowedMcpToolNames,
-    readOnlyMcpToolNames: context.readOnlyMcpToolNames,
-  })
-  if (decision.behavior !== 'allow') {
-    const suffix =
-      decision.behavior === 'ask'
-        ? ' (mcp.catsCall has no approval channel; fail-closed)'
-        : ''
-    throw Object.assign(new Error(`mcp.catsCall denied for "${toolName}": ${decision.reason}${suffix}`), {
-      code: decision.behavior === 'deny' ? 'CATS_MCP_DENIED' : 'CATS_MCP_APPROVAL_REQUIRED',
-    })
-  }
-}
-
-/**
- * G6A (T5 P1-1 fix): fresh hosts have no engine yet, so Cats catalog reads must
- * discover MCP tools from real config via a dedicated lightweight registry +
- * manager bootstrap. Cached per workspace root to avoid reconnecting on every RPC.
- */
-const catsMcpBootstraps = new Map<string, CatsMcpBootstrapEntry>()
-
-async function ensureCatsMcpBootstrap(workspaceRoot: string): Promise<CatsMcpBootstrapEntry | null> {
-  const cacheKey = normalizeCanonicalPath(workspaceRoot)
-  let entry = catsMcpBootstraps.get(cacheKey)
-  if (!entry) {
-    const registry = new ToolRegistry()
-    const ready = (async () => {
-      ensureMcpManager(registry, workspaceRoot, { scopes: ['project', 'user'] })
-      const summary = await connectMcpServers(workspaceRoot, registry, { scopes: ['project', 'user'] })
-      const manager = getMcpManager(registry)
-      if (!manager) throw new Error('MCP bootstrap manager unavailable')
-      // H1E P1-1: connectAll() isolates per-server failures and resolves with a
-      // summary instead of throwing. Treat "all failed / nothing usable" as a
-      // failed bootstrap so the cache entry is removed, partial connections are
-      // closed and the next request retries with a fresh registry/manager.
-      const failed = Array.isArray(summary?.failed) ? summary.failed : []
-      const connected = Array.isArray(summary?.connected) ? summary.connected : []
-      const toolNames = Array.isArray(summary?.tools) ? summary.tools : []
-      const hasRegisteredMcpTool = registry
-        .getAllTools({ stableSort: false })
-        .some(tool => tool.isMcp)
-      if (
-        failed.length > 0 &&
-        connected.length === 0 &&
-        toolNames.length === 0 &&
-        !hasRegisteredMcpTool
-      ) {
-        const details = failed.map(item => `${item.name}: ${item.error}`).join('; ')
-        throw new Error(`MCP bootstrap failed with no usable connections or tools (${details})`)
-      }
-      return manager
-    })()
-    const created: CatsMcpBootstrapEntry = { workspaceRoot, registry, ready }
-    entry = created
-    catsMcpBootstraps.set(cacheKey, created)
-    // Keep a no-op observer so a failed ready promise is never unhandled; actual
-    // cleanup happens synchronously/awaited in the catch below.
-    void ready.catch(() => undefined)
-  }
-  try {
-    await entry.ready
-    return entry
-  } catch (error) {
-    if (catsMcpBootstraps.get(cacheKey) === entry) catsMcpBootstraps.delete(cacheKey)
-    await closeMcpConnections(entry.registry).catch(() => undefined)
-    logger.warn('HostMcp', `Cats MCP bootstrap failed for workspace ${workspaceRoot}`, error)
-    return null
-  }
-}
-
-async function disposeCatsMcpBootstraps(): Promise<void> {
-  const entries = [...catsMcpBootstraps.values()]
-  catsMcpBootstraps.clear()
-  await Promise.allSettled(
-    entries.map(async entry => {
-      await entry.ready.catch(() => undefined)
-      await closeMcpConnections(entry.registry)
-    })
-  )
-}
-
-function collectCatsMcpToolsFromRegistry(
-  registry: ToolRegistry,
-  byName: Map<string, Record<string, unknown>>
-): void {
-  for (const tool of registry.getAllTools({ stableSort: false })) {
-    if (!tool.isMcp || !tool.mcpInfo || byName.has(tool.name)) continue
-    const annotations = tool.mcpAnnotations
-    const readOnly =
-      annotations?.readOnlyHint === true ||
-      (annotations?.readOnlyHint === undefined && tool.isReadOnly?.() === true)
-    const destructive =
-      annotations?.destructiveHint === true ||
-      (annotations?.destructiveHint === undefined && tool.isDestructive?.() === true)
-    const serverName =
-      typeof tool.mcpInfo.serverName === 'string' && tool.mcpInfo.serverName.trim()
-        ? tool.mcpInfo.serverName.trim()
-        : 'unknown'
-    const toolName =
-      typeof tool.mcpInfo.toolName === 'string' && tool.mcpInfo.toolName.trim()
-        ? tool.mcpInfo.toolName.trim()
-        : tool.name
-    byName.set(tool.name, {
-      name: tool.name,
-      server_name: serverName,
-      tool_name: toolName,
-      description: typeof tool.description === 'string' ? tool.description : '',
-      ...(tool.parametersJsonSchema ? { input_schema: tool.parametersJsonSchema } : {}),
-      ...(annotations ? { annotations } : {}),
-      read_only: readOnly === true,
-      destructive: destructive === true,
-    })
-  }
-}
-
-async function collectCatsBootstrapTools(workspaceRoot: string, byName: Map<string, Record<string, unknown>>): Promise<void> {
-  try {
-    const bootstrap = await ensureCatsMcpBootstrap(workspaceRoot)
-    if (!bootstrap) return
-    await bootstrap.ready.then(manager => manager.refreshIfChanged()).catch(() => undefined)
-    collectCatsMcpToolsFromRegistry(bootstrap.registry, byName)
-  } catch {
-    // Preserve existing fail-closed behavior: connection failure yields [].
-  }
-}
-
-/** Cats runtime dynamic MCP catalog: existing engine managers first, fresh-host bootstrap fallback. */
-async function listCatsMcpTools(workspacePath?: unknown) {
-  const resolved = resolveCatsCatalogWorkspace(workspacePath)
-  if (!resolved) return []
-  const byName = new Map<string, Record<string, unknown>>()
-  if (resolved.explicit) {
-    // H1A/T5 P2-2: explicit workspace catalog only uses engines bound to that exact
-    // workspace; anything else falls back to a bootstrap registry keyed by workspace.
-    const targetKey = normalizeCanonicalPath(resolved.root)
-    for (const entry of engines.values()) {
-      const engineWorkspace = getCatsEngineWorkspace(entry)
-      if (!engineWorkspace || normalizeCanonicalPath(engineWorkspace) !== targetKey) continue
-      const registry = entry.engine.getToolRegistry()
-      const manager = getMcpManager(registry)
-      if (!manager) continue
-      await manager.refreshIfChanged().catch(() => undefined)
-      collectCatsMcpToolsFromRegistry(registry, byName)
-    }
-    // H1E P2-1: explicit workspace catalog is the executable superset: merge
-    // matching engine tools first, then bootstrap tools filling only missing
-    // names (engine wins on collision), matching the execution fallback order.
-    await collectCatsBootstrapTools(resolved.root, byName)
-    return [...byName.values()]
-  }
-  // Legacy default (no workspacePath): aggregate existing engines, then bootstrap default root.
-  for (const { engine } of engines.values()) {
-    const registry = engine.getToolRegistry()
-    const manager = getMcpManager(registry)
-    if (!manager) continue
-    await manager.refreshIfChanged().catch(() => undefined)
-    collectCatsMcpToolsFromRegistry(registry, byName)
-  }
-  if (byName.size === 0) await collectCatsBootstrapTools(resolved.root, byName)
-  return [...byName.values()]
-}
-
-// ============ WP3: RPC audience gate (host boundary) ============
-const RPC_NON_AUDIENCE_METHODS = new Set(['init', 'shutdown'])
-const RPC_SUBMIT_BOOTSTRAP_METHODS = new Set(['turn.submit', 'send'])
-const RPC_STRICT_CATS_EXACT = new Set(['mcp.catsCall'])
-const TIDY_UP_PROMPT_PREFIX = 'Tidy-up: tidy your memory'
-const TIDY_DRAFT_MAX_CHARS = 64_000
-
-/** Local desktop (gateway ipc) is the trusted owner for host-level methods. */
-const LOCAL_OWNER_RPC_STORE: CatsPermissionReadStore = {
-  getActsFor: (sessionId: string) => ({ sessionId, catId: 'local-desktop', actsFor: 'owner' }),
-}
-
-function isStrictCatsRpc(method: string): boolean {
-  return method.startsWith('cats.') || RPC_STRICT_CATS_EXACT.has(method)
-}
-
-function stringParam(p: unknown, ...keys: string[]): string | undefined {
-  if (!p || typeof p !== 'object') return undefined
-  for (const key of keys) {
-    const value = (p as Record<string, unknown>)[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return undefined
-}
-
-function auditHostEvent(code: string, detail: Record<string, unknown> = {}): void {
-  const safe = { ...detail }
-  delete safe.actsFor
-  delete safe.acts_for
-  logger.warn('HostAudit', code, safe)
-}
-
-function hostRpcRefused(method: string, reason: string, extra: { sessionId?: string } = {}): never {
-  auditHostEvent('rpc_refused', { method, reason, ...(extra.sessionId ? { sessionId: extra.sessionId } : {}) })
-  try {
-    send({
-      type: 'log',
-      level: 'info',
-      code: 'rpc_refused',
-      message: `${method}: ${reason}`,
-      ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
-    })
-  } catch { /* port already closed */ }
-  // Audience metadata (reason / acts_for) stays on the host; the caller only sees RPC_REFUSED.
-  throw Object.assign(new Error('RPC access refused'), { code: 'RPC_REFUSED', rpcReason: reason })
-}
-
-function initCatsMetaStore(init: HostInit): void {
-  try {
-    const dataDir = typeof init.catsDataDir === 'string' && init.catsDataDir.trim()
-      ? init.catsDataDir
-      : join(init.indexDir, '..', 'cats')
-    mkdirSync(dataDir, { recursive: true })
-    const candidate = new CatsHostMetaStore({ dataDir })
-    candidate.init()
-    catsMetaStore = candidate
-    catsMetaDegraded = false
-  } catch (error) {
-    catsMetaStore = null
-    catsMetaDegraded = true
-    degradedActsFor.clear()
-    logger.warn('HostPermissions', 'Cats host meta store unavailable; using in-process local-owner registry (DB rows fail closed)', error)
-  }
-}
-
-/** Adapter over the real store; never forwards caller-supplied actsFor. */
-function permissionReadStore(): CatsPermissionReadStore | null {
-  const meta = catsMetaStore
-  if (!meta) {
-    if (!catsMetaDegraded) return null
-    return { getActsFor: (sessionId: string) => degradedActsFor.get(sessionId) ?? null }
-  }
-  return {
-    getActsFor: (sessionId: string) => meta.getActsFor(sessionId) as any,
-    getPermissionSettings: () => meta.getPermissionSettings() as any,
-    getCatMeta: (catId: string) => meta.getCatMeta(catId) as any,
-  }
-}
-
-function readActsForRow(sessionId: string): { sessionId: string; catId: string; actsFor: string } | null {
-  const meta = catsMetaStore
-  if (!sessionId) return null
-  if (!meta) return catsMetaDegraded ? degradedActsFor.get(sessionId) ?? null : null
-  try {
-    const row = meta.getActsFor(sessionId)
-    if (!row) return null
-    return { sessionId: row.sessionId || sessionId, catId: row.catId, actsFor: row.actsFor }
-  } catch (error) {
-    logger.warn('HostPermissions', 'acts_for lookup failed; failing closed', error)
-    return null
-  }
-}
-
-/**
- * Local desktop submission bootstrap: create an owner acts_for row for a new
- * session, or rebind an existing *owner* row when the requested cat scope
- * changes. Non-owner rows (group member / imported) are never rewritten.
- */
-function ensureLocalActsForBinding(
-  sessionId: string,
-  requestedCatId: string | undefined,
-): { row: { catId: string; actsFor: string } | null; degraded: boolean } {
-  const meta = catsMetaStore
-  if (!meta) {
-    if (!catsMetaDegraded) return { row: null, degraded: true }
-    // Degraded in-process registry: only local-owner bindings can live here.
-    const existing = degradedActsFor.get(sessionId)
-    if (!existing || (existing.actsFor === 'owner' && requestedCatId && existing.catId !== requestedCatId)) {
-      const next = { sessionId, catId: requestedCatId || existing?.catId || 'local', actsFor: 'owner' }
-      degradedActsFor.set(sessionId, next)
-      return { row: { catId: next.catId, actsFor: next.actsFor }, degraded: false }
-    }
-    return { row: { catId: existing.catId, actsFor: existing.actsFor }, degraded: false }
-  }
-  try {
-    const existing = meta.getActsFor(sessionId)
-    if (!existing) {
-      const created = meta.upsertActsFor({ sessionId, catId: requestedCatId || 'local', actsFor: 'owner', source: 'local', triggeredBy: null, listHolder: null })
-      return { row: { catId: created.catId, actsFor: created.actsFor }, degraded: false }
-    }
-    if (existing.actsFor === 'owner' && requestedCatId && existing.catId !== requestedCatId) {
-      const rebound = meta.upsertActsFor({ sessionId, catId: requestedCatId, actsFor: 'owner', source: existing.source || 'local' })
-      return { row: { catId: rebound.catId, actsFor: rebound.actsFor }, degraded: false }
-    }
-    return { row: { catId: existing.catId, actsFor: existing.actsFor }, degraded: false }
-  } catch (error) {
-    logger.warn('HostPermissions', 'Failed to persist local acts_for binding', error)
-    return { row: null, degraded: true }
-  }
-}
-
-function enforceCatsMcpAudience(sessionId: string, catId: string, method: string): void {
-  const row = readActsForRow(sessionId)
-  const decision = decideCatsRpcAccess(method, {
-    store: permissionReadStore(),
-    sessionId,
-    catId,
-    gateway: 'ipc',
-    deviceTrusted: true,
-    workspaceGrant: { granted: true },
-    // Ownership is only claimed when the store confirms the binding row.
-    ownsTargetResource: !!row && row.sessionId === sessionId && row.catId === catId,
-    callerSessionId: sessionId,
-    targetSessionId: sessionId,
-    callerCatId: catId,
-    targetCatId: catId,
-  })
-  if (decision.actsForMissing) hostRpcRefused(method, 'acts_for_missing', { sessionId })
-  if (!decision.allowed) hostRpcRefused(method, decision.reason, { sessionId })
-}
-
-function enforceHostRpcAudience(method: string, p: unknown): void {
-  if (RPC_NON_AUDIENCE_METHODS.has(method)) return
-  if (method.startsWith('test.') && process.env.NEXUS_HOST_SMOKE === '1') return
-  if (!getRpcMeta(method)) hostRpcRefused(method, 'rpc_not_declared')
-  // Submit paths register the local owner binding first (inside submitOnce).
-  if (RPC_SUBMIT_BOOTSTRAP_METHODS.has(method)) return
-  const sessionId = stringParam(p, 'sessionId', 'id')
-  const requestedCatId = stringParam(p, 'catId', 'cat_id', 'executionScopeId')
-  if (method === 'mcp.catsCall') {
-    const runId = stringParam(p, 'run_id', 'runId')
-    const catId = stringParam(p, 'cat_id', 'catId')
-    if (!runId || !catId) return // malformed context -> callCatsMcpTool fails closed
-    const binding = findCatsMcpRunContext(runId, catId)
-    if (binding) enforceCatsMcpAudience(binding.sessionId, binding.context.catId, method)
-    return
-  }
-  if (isStrictCatsRpc(method)) {
-    // Strict store-backed decision: client-supplied actsFor/acts_for are ignored;
-    // a missing row is fail-closed for every non-shared-read method.
-    const decision = decideCatsRpcAccess(method, {
-      store: permissionReadStore(),
-      sessionId: sessionId ?? '',
-      catId: requestedCatId,
-      gateway: 'ipc',
-      deviceTrusted: true,
-      workspaceGrant: { granted: true },
-    })
-    if (!decision.allowed) hostRpcRefused(method, decision.reason, { sessionId })
-    return
-  }
-  if (sessionId) {
-    const row = readActsForRow(sessionId)
-    if (row) {
-      const expectedCatId = requestedCatId ?? row.catId
-      const decision = decideCatsRpcAccess(method, {
-        store: permissionReadStore(),
-        sessionId,
-        catId: expectedCatId,
-        gateway: 'ipc',
-        deviceTrusted: true,
-        workspaceGrant: { granted: true },
-        ownsTargetResource: row.sessionId === sessionId && row.catId === expectedCatId,
-        callerSessionId: sessionId,
-        targetSessionId: sessionId,
-        callerCatId: expectedCatId,
-        targetCatId: expectedCatId,
-      })
-      if (!decision.allowed) hostRpcRefused(method, decision.reason, { sessionId })
-      return
-    }
-  }
-  // Host-level methods / legacy local sessions: trusted local desktop = owner.
-  const localId = sessionId ?? 'local-desktop'
-  const localDecision = decideCatsRpcAccess(method, {
-    store: LOCAL_OWNER_RPC_STORE,
-    sessionId: localId,
-    gateway: 'ipc',
-    deviceTrusted: true,
-    workspaceGrant: { granted: true },
-    ownsTargetResource: true,
-    callerSessionId: localId,
-    targetSessionId: localId,
-  })
-  if (!localDecision.allowed) hostRpcRefused(method, localDecision.reason, { sessionId })
-}
-
-// ============ WP5: tidy-up / look-around (tool-less background turns) ============
-/**
- * WP5: tidy-up is the only tool-less background turn kind in this wave.
- * look-around is NOT implemented here (spec WP5: "look-around 不在本轮"); a
- * submission tagged 'look-around' is rejected by the schema instead of silently
- * running with tools.
- */
-function resolveTidyTurnKind(p: { turnKind?: HostTurnKind; prompt: string }): HostTurnKind | undefined {
-  if (p.turnKind === 'tidy-up') return 'tidy-up'
-  const prompt = typeof p.prompt === 'string' ? p.prompt.trimStart() : ''
-  if (prompt.startsWith(TIDY_UP_PROMPT_PREFIX)) return 'tidy-up'
-  return undefined
-}
-
-function extractAssistantText(message: ChatMessage | undefined): string {
-  if (!message) return ''
-  const raw = typeof message.content === 'string' && message.content.trim()
-    ? message.content
-    : Array.isArray(message.blocks)
-      ? message.blocks.filter(block => block.type === 'text').map(block => (block as { content?: string }).content ?? '').join('\n')
-      : ''
-  const trimmed = raw.trim()
-  // The host chat reducer materializes this placeholder when a turn ends with
-  // no assistant text; it is not model output and must not become a draft.
-  if (trimmed === '(No response returned from model)') return ''
-  return trimmed.slice(0, TIDY_DRAFT_MAX_CHARS)
-}
-
-/**
- * WP5: publish the tidy-up text draft. Entry has no direct sidecar tidy
- * compile endpoint; the main process is expected to consume this HostMessage
- * and forward the draft to the Cats sidecar compiler.
- */
-function publishTidyDraft(
-  sessionId: string,
-  runId: string,
-  turn: Turn,
-  assistant: ChatMessage | undefined,
-  reason: string,
-  failure?: unknown,
-): void {
-  const draft = extractAssistantText(assistant)
-  const base = {
-    type: 'tidy-draft' as const,
-    sessionId,
-    runId,
-    turnKind: turn.turnKind ?? ('tidy-up' as HostTurnKind),
-    botOfTidyUp: turn.botOfTidyUp === true,
-  }
-  try {
-    if (failure !== undefined || reason !== 'completed') {
-      const rawError = failure instanceof Error
-        ? failure.message
-        : typeof failure === 'string'
-          ? failure
-          : failure !== undefined
-            ? String(failure)
-            : reason
-      const error = formatPersonDetail(rawError).slice(0, 512) || 'Tidy-up did not complete'
-      send({ ...base, status: 'failed', code: draft ? 'tidyUpUnfinished' : 'tidyUpNoDraft', ...(draft ? { draft } : {}), error })
-      return
-    }
-    if (!draft) {
-      send({ ...base, status: 'failed', code: 'tidyUpNoDraft', error: 'Tidy-up produced no text draft' })
-      return
-    }
-    send({ ...base, status: 'draft', draft })
-  } catch (error) {
-    logger.warn('HostTidyUp', 'Failed to publish tidy-up draft', error)
-  }
-}
-
-// ============ P0C W10: journal lifecycle / recovery / queue drain ============
-function resolveJournalEndedAs(engine: AgentEngine, reason: string, turn: Turn): JournalEndedAs | undefined {
-  if (reason === 'completed') return undefined
-  let status: string | undefined
-  try { status = engine.getStatus?.() } catch { status = undefined }
-  if (reason === 'aborted' || reason === 'cancelled' || reason === 'interrupted') {
-    // Confirmed idle engine -> interrupted; still busy / unknown -> unverifiable.
-    return status === 'idle' ? undefined : 'unverifiable'
-  }
-  const code = (turn.error as { code?: unknown } | null)?.code
-  if (turn.writeError || code === 'OUTCOME_UNKNOWN' || status !== 'idle') return 'unverifiable'
-  return undefined
-}
-
-/**
- * P0C W10 drainQueuedPrompt: after a durable commit, claim the first pending
- * queued prompt (journal dequeue op is the idempotency token), verify its
- * payload fingerprint and start it as the next turn.
- */
-async function drainQueuedPrompt(sessionId: string): Promise<void> {
-  if (stopping || turns.has(sessionId) || sessionId.startsWith('cron-')) return
-  try {
-    const queued = await store.listQueuedPrompts(sessionId)
-    if (!queued.length) return
-    const next = queued[0]
-    const expectedFingerprint = promptPayloadFingerprint(next.prompt, next.attachments)
-    const claimed = await store.cancelQueuedPrompt(sessionId, { clientMessageId: next.clientMessageId })
-    if (!claimed) return
-    if (next.payloadFingerprint !== expectedFingerprint) {
-      logger.warn('HostQueue', 'Discarded queued prompt whose payload fingerprint no longer matches', { sessionId })
-      return void drainQueuedPrompt(sessionId)
-    }
-    const saved = await store.getSession(sessionId)
-    if (!saved || !saved.workspacePath) return
-    await submit({
-      sessionId,
-      prompt: next.prompt,
-      ...(next.attachments?.length ? { attachments: next.attachments } : {}),
-      workspace: saved.workspacePath,
-      queuePredecessor: { hostEpoch: epoch, lastRunId: queueCompletions.get(sessionId)?.lastRunId },
-    })
-  } catch (error) {
-    logger.error('HostQueue', 'Queued prompt drain failed', error)
-  }
-}
-
-async function callCatsMcpTool(p: {
-  name?: string
-  arguments?: Record<string, unknown>
-  workspace_path?: unknown
-  workspacePath?: unknown
-  tool_call_id?: string
-  run_id?: unknown
-  runId?: unknown
-  cat_id?: unknown
-  catId?: unknown
-}) {
-  const name = typeof p?.name === 'string' ? p.name.trim() : ''
-  if (!name) throw new Error('MCP tool name is required')
-  const args = p?.arguments && typeof p.arguments === 'object' && !Array.isArray(p.arguments) ? p.arguments : {}
-  // H1E P3-1: first non-blank field wins (empty workspace_path must not shadow
-  // workspacePath); invalid values and conflicting non-empty fields fail closed.
-  const resolved = resolveCatsCallWorkspace(p)
-
-  // J2Y/NEW-01: mcp.catsCall is not an unauthenticated tool gateway. Every
-  // call must carry the run_id/cat_id of a live AgentHost run context whose
-  // workspace matches the requested workspace; anything else fails closed.
-  const runId = readCatsMcpBindingId(p?.run_id, p?.runId, 'run_id')
-  const catId = readCatsMcpBindingId(p?.cat_id, p?.catId, 'cat_id')
-  if (!runId || !catId) {
-    throw Object.assign(
-      new Error('mcp.catsCall requires a bound run_id and cat_id permission context (fail-closed)'),
-      { code: 'CATS_MCP_CONTEXT_REQUIRED' }
-    )
-  }
-  const binding = findCatsMcpRunContext(runId, catId)
-  if (!binding) {
-    throw Object.assign(
-      new Error(`mcp.catsCall has no live permission context bound to run "${runId}" / cat "${catId}" (fail-closed)`),
-      { code: 'CATS_MCP_CONTEXT_UNBOUND' }
-    )
-  }
-  // WP3: audience gate for mcp.catsCall — the live run binding supplies the
-  // session; acts_for is read from the store (never the request payload) and
-  // a missing row is refused fail-closed even though the run owns the resource.
-  enforceCatsMcpAudience(binding.sessionId, binding.context.catId, 'mcp.catsCall')
-  const context = binding.context
-  const requestWorkspaceKey = canonicalCatsWorkspaceKey(resolved.root)
-  const boundEngineWorkspaceKey = canonicalCatsWorkspaceKey(getCatsEngineWorkspace(binding.entry) ?? '')
-  if (
-    !requestWorkspaceKey ||
-    requestWorkspaceKey !== context.workspaceKey ||
-    boundEngineWorkspaceKey !== context.workspaceKey
-  ) {
-    throw Object.assign(
-      new Error('mcp.catsCall workspace is not bound to the active run/cat (fail-closed)'),
-      { code: 'CATS_MCP_WORKSPACE_MISMATCH' }
-    )
-  }
-
-  if (resolved.explicit) {
-    const targetKey = normalizeCanonicalPath(resolved.root)
-    // P1-1: explicit workspace calls may only execute on an engine bound to that
-    // same workspace; never fall through to another workspace's same-named tool.
-    for (const entry of engines.values()) {
-      const engineWorkspace = getCatsEngineWorkspace(entry)
-      if (!engineWorkspace || normalizeCanonicalPath(engineWorkspace) !== targetKey) continue
-      const registry = entry.engine.getToolRegistry()
-      const manager = getMcpManager(registry)
-      if (!manager) continue
-      // H1E P3-2: refresh tools/list_changed before lookup, matching the catalog path.
-      await manager.refreshIfChanged().catch(() => undefined)
-      const tool = registry.getTool(name)
-      if (!tool || !tool.isMcp) continue
-      enforceCatsMcpCallPolicy(context, name, tool, binding.entry.engine, args)
-      return await tool.execute(args, {
-        workspaceRoot: resolved.root,
-        sessionId: 'cats-tool-rpc',
-        toolCallId: p.tool_call_id,
-      })
-    }
-    // P2-1: closed loop for fresh hosts / unmatched workspaces — execute through the
-    // same per-workspace bootstrap registry that produced the explicit catalog.
-    const bootstrap = await ensureCatsMcpBootstrap(resolved.root)
-    if (!bootstrap) throw new Error(`MCP tool "${name}" is not connected or not registered`)
-    await bootstrap.ready.then(manager => manager.refreshIfChanged()).catch(() => undefined)
-    const tool = bootstrap.registry.getTool(name)
-    if (!tool || !tool.isMcp) throw new Error(`MCP tool "${name}" is not connected or not registered`)
-    enforceCatsMcpCallPolicy(context, name, tool, binding.entry.engine, args)
-    return await tool.execute(args, {
-      workspaceRoot: resolved.root,
-      sessionId: 'cats-tool-rpc',
-      toolCallId: p.tool_call_id,
-    })
-  }
-
-  // Legacy path (no explicit workspace): traversal is restricted to engines
-  // bound to this run's workspace; cross-workspace engines are never used.
-  const legacyWorkspaceRoot =
-    resolved.root || config?.workspaceRoot || config?.indexDir || process.cwd()
-  for (const entry of engines.values()) {
-    const engineWorkspace = getCatsEngineWorkspace(entry)
-    if (!engineWorkspace || canonicalCatsWorkspaceKey(engineWorkspace) !== context.workspaceKey) continue
-    const registry = entry.engine.getToolRegistry()
-    const manager = getMcpManager(registry)
-    if (!manager) continue
-    const tool = registry.getTool(name)
-    if (!tool || !tool.isMcp) continue
-    enforceCatsMcpCallPolicy(context, name, tool, binding.entry.engine, args)
-    return await tool.execute(args, {
-      workspaceRoot: legacyWorkspaceRoot,
-      sessionId: 'cats-tool-rpc',
-      toolCallId: p.tool_call_id,
-    })
-  }
-  throw new Error(`MCP tool "${name}" is not connected or not registered`)
-}
-
 async function dispatch(method: string, p: any): Promise<unknown> {  if (method === 'init') {
     if (config) throw new Error('Host already initialized')
     config = p
     if (config.memoryConfigDir) process.env.NEXUS_CONFIG_DIR = config.memoryConfigDir
     logger.setLogDir(join(config.indexDir, 'logs'))
-    store = new SessionStore(config.sessionDir); await store.init(); await store.recoverInterruptedTurns(undefined, { endedAs: 'unverifiable' })
-    initCatsMetaStore(config)
+    store = new SessionStore(config.sessionDir); await store.init(); await store.recoverInterruptedTurns()
     composerHistory = new ComposerHistoryStore(config.composerHistoryPath ?? join(config.indexDir, '..', 'history.jsonl')); await composerHistory.init()
     // 先收敛上一个已退出 host 遗留的 running run，再启动新的调度器。
     // 另一实例正在写 ledger 时不阻塞 host 启动，下一次启动/调度周期再收敛。
@@ -1954,14 +760,7 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
     manager = new SessionManager({
       createEngine: (sessionId, ctx: any) => {
         const engine = createDefaultAgentEngine({ workspaceRoot: ctx.workspace, providerConfig: ctx.providerConfig, desktopRuntime: true, sessionId, memoryPolicy: ctx.providerConfig.memory, memoryJobStorePath: join(config.memoryConfigDir ?? config.indexDir, 'memory-jobs.json'), transcriptDir: config.sessionDir, docConflict: conflicts,
-          ...(ctx.systemPromptProfile ? { systemPromptProfile: ctx.systemPromptProfile } : {}),
-          ...(ctx.toolAllowlist ? { toolAllowlist: ctx.toolAllowlist } : {}),
-          ...(ctx.allowedMcpTools ? { allowedMcpTools: ctx.allowedMcpTools } : {}),
-          ...(ctx.allowedSkills ? { allowedSkills: ctx.allowedSkills } : {}),
-          ...(ctx.catsPermissionMode ? { catsPermissionMode: ctx.catsPermissionMode } : {}),
-          ...(ctx.workspaceContext ? { workspaceContext: ctx.workspaceContext } : {}),
           listOtherSessionsTouchedSince: async since => {
-            if (!ctx.workspace) return []
             const root = normalizeCanonicalPath(canonicalGitRoot(ctx.workspace))
             return (await store.listSessions()).filter(s => s.id !== sessionId && s.updatedAt > since && s.workspacePath && normalizeCanonicalPath(canonicalGitRoot(s.workspacePath)) === root).map(s => s.id)
           },
@@ -1974,18 +773,7 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
               return { fullContent: '', fullThinking: '', toolCalls: [{ id: randomUUID(), name: 'Bash', arguments: { command } }] }
             },
           } } : ctx.prompt.startsWith('__perf') ? { customProvider: createPerfLoadProvider({ totalChars: 6000, chunkChars: 120, delayMs: 25, burstEvery: 8, burstChars: 10240 }) } : {}) })
-        if (ctx.catsPermissionMode || ctx.systemPromptProfile?.kind === 'cats') {
-          registerCatsMailTools(engine.getToolRegistry(), async (action, payload, context) =>
-            desktop('cats.mail', { action, ...payload, cat_id: context.catId, run_id: context.runId })
-          )
-          registerCatsConnectorTools(engine.getToolRegistry(), async (action, payload, context) =>
-            desktop('cats.connector', { action, ...payload, cat_id: context.catId, run_id: context.runId })
-          )
-          registerCatsCollabTools(engine.getToolRegistry(), async (action, payload, context) =>
-            desktop('cats.connector', { action, ...payload, cat_id: context.catId, run_id: context.runId })
-          )
-        }
-        engines.set(sessionId, { engine, fingerprint: ctx.fingerprint, sessionPersistence: ctx.sessionPersistence, workspace: typeof ctx.workspace === 'string' ? ctx.workspace : undefined }); return adapt(sessionId, engine)
+        engines.set(sessionId, { engine, fingerprint: ctx.fingerprint }); return adapt(sessionId, engine)
       },
       onEvent: intercept,
       onOutbound: batch => send({ type: 'events', batch: batch.map(item => {
@@ -1998,17 +786,14 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
     return { ready: true, pid: process.pid, versions: process.versions }
   }
   if (!config) throw new Error('Host is not initialized')
-  // WP3: every RPC goes through the audience gate before dispatch (lifecycle
-  // frames init/shutdown are not RPC methods; turn.submit/send bootstrap their
-  // owner acts_for binding inside submitOnce).
-  enforceHostRpcAudience(method, p)
+  if (stopping && method.startsWith('provider.')) throw new Error('Agent Host is shutting down')
   switch (method) {
     case 'workspace.catalog': return workspaces.snapshot()
     case 'workspace.action': return workspaces.action(p)
     case 'workspace.path': return workspaces.path(p.id)
     case 'remote.capabilities': {
       const desktopPermissionMode = manager.getDefaultPermissionMode()
-      return { desktopPermissionMode, permissionModes: permittedRemoteModes(desktopPermissionMode), taskQueue: true, steer: true, planFeedback: true, runGuard: true, sessionRevision: true, history: TURN_HISTORY, groupJournalV2: true, files: { readOnly: true, textLimit: FILE_TEXT_LIMIT, imageLimit: FILE_IMAGE_LIMIT, pageSize: FILE_LIST_PAGE }, git: { readOnly: true, changeLimit: GIT_CHANGE_LIMIT, diffLimit: GIT_DIFF_LIMIT } }
+      return { desktopPermissionMode, permissionModes: permittedRemoteModes(desktopPermissionMode), taskQueue: true, steer: true, planFeedback: true, runGuard: true, sessionRevision: true, history: TURN_HISTORY, files: { readOnly: true, textLimit: FILE_TEXT_LIMIT, imageLimit: FILE_IMAGE_LIMIT, pageSize: FILE_LIST_PAGE }, git: { readOnly: true, changeLimit: GIT_CHANGE_LIMIT, diffLimit: GIT_DIFF_LIMIT } }
     }
     case 'remote.steer': return steer(p)
     case 'remote.receipt': {
@@ -2080,7 +865,19 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
     }
     case 'desktop.snapshot': applyDesktopSnapshot(p); return true
     case 'turn.submit':
-    case 'send': return submit(p)
+    case 'send': {
+      const { writingPath, writingImageIndex, writingTextRange, ...input } = p
+      if (writingTextRange !== undefined && (!writingPath || writingImageIndex !== undefined ||
+          !Array.isArray(writingTextRange) || writingTextRange.length !== 2 ||
+          !writingTextRange.every(Number.isSafeInteger) || writingTextRange[0] < 0 ||
+          writingTextRange[1] < writingTextRange[0])) throw new Error('NO_ANCHOR')
+      if (writingImageIndex !== undefined && (!writingPath || !Number.isSafeInteger(writingImageIndex) ||
+          writingImageIndex < 0)) throw new Error('NO_ANCHOR')
+      if (writingPath === undefined) return submit(input)
+      if (typeof writingPath !== 'string' || !isAbsolute(writingPath) || !/\.docx$/i.test(writingPath) ||
+          input.remoteCommandId || input.smokeScenario) throw new Error('WRONG_DOCUMENT')
+      return submit(input, writingPath, writingImageIndex, writingTextRange)
+    }
     case 'abort': {
       if (p?.workspaceId) await workspaces.assertSession(p.sessionId,p.workspaceId)
       if (!matchesRun(p)) throw Object.assign(new Error('任务已结束或已切换，请刷新会话后重试'), { code: 'STALE_RUN' })
@@ -2098,7 +895,6 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
           p.verdict?.approved !== false || typeof reason !== 'string' || !reason.trim() || reason.length > 2000) return false
       }
       if (p.sessionId) {
-        if (turns.get(p.sessionId)?.tidyUp) return false
         if (turns.get(p.sessionId)?.remotePermissionMode && !p.expectedRunId) return false
         return resolveApproval(p.sessionId, p.requestId, p.verdict)
       }
@@ -2256,29 +1052,8 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
     case 'composerHistory.migrate': return composerHistory.migrate(p.sessionId, p.entries)
     case 'session.delete': {
       const turn = turns.get(p.id); if (turn) turn.cancelled = true
-      manager.abort(p.id); await turn?.done
-      const existing = engines.get(p.id)
-      if (existing) {
-        if (engines.get(p.id) === existing) {
-          engines.delete(p.id)
-          manager.dropEngine(p.id)
-        }
-        await existing.engine.dispose()
-      }
+      manager.abort(p.id); await turn?.done; await engines.get(p.id)?.engine.dispose(); engines.delete(p.id); manager.dropEngine(p.id)
       const value = await workspaces.remove(p.id); queueCompletions.delete(p.id); updateIndex(); return value
-    }
-    case 'session.release': {
-      const { sessionId } = z.object({ sessionId: z.string().min(1).max(200) }).parse(p)
-      if (turns.has(sessionId)) return { released: false, reason: 'busy' }
-      const existing = engines.get(sessionId)
-      if (!existing) return { released: false, reason: 'not_found' }
-      if (existing.sessionPersistence !== 'external') return { released: false, reason: 'native_session' }
-      if (engines.get(sessionId) === existing) {
-        engines.delete(sessionId)
-        manager.dropEngine(sessionId)
-      }
-      await existing.engine.dispose()
-      return { released: true }
     }
     case 'session.fork': { const value = await workspaces.fork(p.sessionId, p.fromMessageId, p.title); updateIndex(); return value }
     case 'session.branch': if (turns.has(p.sessionId)) throw new Error('Cannot change branch while running'); return store.setActiveBranch(p.sessionId, p.leafId)
@@ -2382,9 +1157,13 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
       }
       return mcpHostStatuses()
     }
-    case 'mcp.catsTools': return { tools: await listCatsMcpTools(p?.workspacePath) }
-    case 'skills.catsCatalog': return { skills: await listCatsSkillsCatalog(p?.workspacePath) }
-    case 'mcp.catsCall': return { result: await callCatsMcpTool(p) }
+    case 'provider.codexAccount': {
+      const { account } = await probeCodexAccount()
+      if (config.providerConfig.providers?.some(provider => provider.id === 'codex' && provider.enabled)) {
+        invalidateAvailabilityCache()
+      }
+      return account
+    }
     case 'provider.test': return testProviderConnectivity(p)
     // 模型下拉的可用性校验:列表命中即确证,未命中逐个 1-token ping(见 providerAvailability.ts)
     case 'provider.availability': return probeProviderAvailability(config.providerConfig, { force: p?.force === true })
@@ -2401,8 +1180,10 @@ async function dispatch(method: string, p: any): Promise<unknown> {  if (method 
     case 'test.crash': if (process.env.NEXUS_HOST_SMOKE !== '1') throw new Error('Smoke capability is disabled'); process.exit(23)
     case 'shutdown': {
       stopping = true; stopCronRunner(); for (const turn of turns.values()) turn.cancelled = true
-      manager.abortAll(); await Promise.all([...turns.values()].map(t => t.done))
-      await Promise.all([...engines.values()].map(e => e.engine.dispose())); await disposeCatsMcpBootstraps(); await closeRuntimeProcesses(); closeHeadlessSessions(); manager.dispose(); await indexTail; await index.close(); try { catsMetaStore?.close() } catch (error) { logger.warn('HostPermissions', 'Failed to close cats meta store', error) }; catsMetaStore = null; return true
+      manager.abortAll()
+      shutdownCodexAppServers()
+      await Promise.all([...turns.values()].map(t => t.done))
+      await Promise.all([...engines.values()].map(e => e.engine.dispose())); await closeRuntimeProcesses(); closeHeadlessSessions(); manager.dispose(); await indexTail; await index.close(); return true
     }
     default: throw new Error(`Unknown Host method: ${method}`)
   }

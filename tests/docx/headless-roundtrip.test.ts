@@ -40,7 +40,7 @@ afterAll(() => {
 })
 
 describe('R8-B: headless 引擎往返（内存 → 落盘 → 重解析）', () => {
-  test('op 注册表 = GenOffice 全量 23 op（目录契约，防漂移）', async () => {
+  test('op 注册表 = GenOffice 全量 23 op + 本地单表排版（目录契约，防漂移）', async () => {
     // 注册名以引擎为准：splitTableCell 是单数（GenOffice table-ops.ts:719）
     const GENOFFICE_OPS = [
       'setFont', 'setMatchedFont', 'setParagraphFormat', 'setHeadingLevel',
@@ -50,7 +50,7 @@ describe('R8-B: headless 引擎往返（内存 → 落盘 → 重解析）', () 
       'deleteTableColumn', 'mergeTableCells', 'splitTableCell',
       'setTableCellFormat', 'setTableStyle', 'applyStyle',
     ].sort()
-    expect([...opNames()].sort()).toEqual(GENOFFICE_OPS)
+    expect([...opNames()].sort()).toEqual([...GENOFFICE_OPS, 'setTableLayout'].sort())
   })
 
   test('insert_content 无 afterBlockIndex = 追加文档末尾（headless 语义）', async () => {

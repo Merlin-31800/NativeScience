@@ -1,3 +1,5 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science DW-001: section handling adapted from 0688a850.
 import type {
   ParsedDoc,
   SectionInfo,
@@ -24,13 +26,23 @@ export const DEFAULT_SECTION: SectionSettings = {
 
 /** Vertical alignment of page content (sectPr w:vAlign); top/default returns undefined */
 function vAlignOf(xml: string): 'center' | 'both' | 'bottom' | undefined {
-  const v = /<w:vAlign w:val="(center|both|bottom)"\s*\/>/.exec(xml)?.[1]
-  return v as 'center' | 'both' | 'bottom' | undefined
+  const v = strAttr(/<w:vAlign[^>]*\/?>/.exec(xml)?.[0] ?? '', 'w:val')
+  return v === 'center' || v === 'both' || v === 'bottom' ? v : undefined
 }
 
+/** String attribute of a tag; matches either quote style. */
+function strAttr(tag: string, name: string): string | undefined {
+  return new RegExp(`${name}\\s*=\\s*["']([^"']*)["']`).exec(tag)?.[1]
+}
+
+/**
+ * Integer attribute of a tag; XML allows either quote style, so match both.
+ * Fractional twips (converter output like w:left="1987.1997") round like the
+ * paragraph spacing/indent readers do instead of dropping to the default.
+ */
 function intAttr(tag: string, name: string, fallback: number): number {
-  const m = new RegExp(`${name}="(-?\\d+)"`).exec(tag)
-  const v = m ? parseInt(m[1], 10) : NaN
+  const m = new RegExp(`${name}=["'](-?\\d+(?:\\.\\d+)?)["']`).exec(tag)
+  const v = m ? Math.round(parseFloat(m[1])) : NaN
   return Number.isFinite(v) ? v : fallback
 }
 
@@ -121,6 +133,15 @@ function pageBorderPropsOf(xml: string): SectionSettings['pageBorderProps'] {
   }
 }
 
+/** the margin a section's gutter widens: the top (settings.xml w:gutterAtTop), else the
+ *  binding side, which w:rtlGutter puts at the right (Word probe 2026-12-16: the section's
+ *  w:bidi alone leaves it at the left) */
+export function gutterSide(
+  settings: Pick<SectionSettings, 'gutterAtTop' | 'rtlGutter'>,
+): 'top' | 'left' | 'right' {
+  return settings.gutterAtTop ? 'top' : settings.rtlGutter ? 'right' : 'left'
+}
+
 /** Page setup from one w:sectPr XML slice. */
 export function sectionSettingsFromXml(
   xml: string,
@@ -161,23 +182,28 @@ export function sectionSettingsFromXml(
   const lineNumbers = lineNumberingOf(xml)
   const marginTop = intAttr(pgMar, 'w:top', DEFAULT_SECTION.marginTop)
   const marginBottom = intAttr(pgMar, 'w:bottom', DEFAULT_SECTION.marginBottom)
-  // Word widens the binding-side margin by the gutter (left, or top with gutterAtTop;
-  // mirrored inside margins are not modelled)
+  // Word widens the binding-side margin by the gutter (gutterSide; mirrored inside
+  // margins are not modelled)
   const gutter = Math.max(0, intAttr(pgMar, 'w:gutter', 0))
   const gutterAtTop = gutter > 0 && !!opts.gutterAtTop
+  const rtlGutter = xmlFlagOn(xml, 'w:rtlGutter')
+  const side = gutterSide({ gutterAtTop, rtlGutter })
 
   return {
     pageWidth: intAttr(pgSz, 'w:w', DEFAULT_SECTION.pageWidth),
     pageHeight: intAttr(pgSz, 'w:h', DEFAULT_SECTION.pageHeight),
-    orientation: pgSz.includes('w:orient="landscape"') ? 'landscape' : 'portrait',
-    marginTop: Math.abs(marginTop) + (gutterAtTop ? gutter : 0),
-    marginRight: intAttr(pgMar, 'w:right', DEFAULT_SECTION.marginRight),
+    orientation: strAttr(pgSz, 'w:orient') === 'landscape' ? 'landscape' : 'portrait',
+    marginTop: Math.abs(marginTop) + (side === 'top' ? gutter : 0),
+    marginRight:
+      intAttr(pgMar, 'w:right', DEFAULT_SECTION.marginRight) + (side === 'right' ? gutter : 0),
     marginBottom: Math.abs(marginBottom),
-    marginLeft: intAttr(pgMar, 'w:left', DEFAULT_SECTION.marginLeft) + (gutterAtTop ? 0 : gutter),
+    marginLeft:
+      intAttr(pgMar, 'w:left', DEFAULT_SECTION.marginLeft) + (side === 'left' ? gutter : 0),
     ...(marginTop < 0 ? { marginTopFixed: true } : {}),
     ...(marginBottom < 0 ? { marginBottomFixed: true } : {}),
     ...(gutter > 0 ? { gutter } : {}),
     ...(gutterAtTop ? { gutterAtTop: true } : {}),
+    ...(rtlGutter ? { rtlGutter: true } : {}),
     headerDist: intAttr(pgMar, 'w:header', 720),
     footerDist: intAttr(pgMar, 'w:footer', 720),
     ...(vAlignOf(xml) ? { vAlign: vAlignOf(xml) } : {}),
@@ -193,6 +219,7 @@ export function sectionSettingsFromXml(
     ...(textDirectionOf(xml) ? { textDirection: textDirectionOf(xml) } : {}),
     ...(footnotePr ? { footnotePr } : {}),
     ...(endnotePr ? { endnotePr } : {}),
+    ...(xmlFlagOn(xml, 'w:noEndnote') ? { noEndnote: true } : {}),
   }
 }
 
@@ -256,10 +283,35 @@ const SECT_PR_RE = /<w:sectPr[^>]*\/>|<w:sectPr[\s\S]*?<\/w:sectPr>/
  *  off: matches self-closing and paired forms, w:val="0|false|off" counts as off. */
 export function xmlFlagOn(xml: string, tag: string): boolean {
   for (const m of xml.matchAll(new RegExp(`<${tag}(?=[\\s/>])[^>]*>`, 'g'))) {
-    const val = /w:val="([^"]*)"/.exec(m[0])?.[1]
+    const val = strAttr(m[0], 'w:val')
     if (val === undefined || !/^(?:0|false|off)$/.test(val)) return true
   }
   return false
+}
+
+/**
+ * Header/footer reference elements of a sectPr, in document order. Matching is
+ * quote-agnostic and covers the empty element pair LibreOffice writes, so a
+ * reference a producer spelled differently still resolves: matching only
+ * self-closing double-quoted tags dropped the part from the model, the save
+ * plan and the section info at once.
+ */
+export function hfReferenceTags(xml: string, kind: 'header' | 'footer'): string[] {
+  return (
+    xml.match(
+      new RegExp(`<w:${kind}Reference\\b[^>]*(?:\\/>|>\\s*<\\/w:${kind}Reference>)`, 'g'),
+    ) ?? []
+  )
+}
+
+/** w:type of a header/footer reference element (undefined when undeclared) */
+export function hfReferenceType(tag: string): string | undefined {
+  return /\bw:type\s*=\s*["']([^"']*)["']/.exec(tag)?.[1]
+}
+
+/** r:id of a header/footer reference element (undefined when undeclared) */
+export function hfReferenceRId(tag: string): string | undefined {
+  return /\br:id\s*=\s*["']([^"']+)["']/.exec(tag)?.[1]
 }
 
 function hfRefs(
@@ -267,10 +319,11 @@ function hfRefs(
   kind: 'header' | 'footer',
 ): Partial<Record<'default' | 'first' | 'even', string>> {
   const refs: Partial<Record<'default' | 'first' | 'even', string>> = {}
-  for (const ref of xml.match(new RegExp(`<w:${kind}Reference[^>]*/>`, 'g')) ?? []) {
-    const type = /w:type="(default|first|even)"/.exec(ref)?.[1] ?? 'default'
-    const rId = /r:id="([^"]+)"/.exec(ref)?.[1]
-    if (rId) refs[type as 'default' | 'first' | 'even'] = rId
+  for (const ref of hfReferenceTags(xml, kind)) {
+    const declared = hfReferenceType(ref)
+    const type = declared === 'first' || declared === 'even' ? declared : 'default'
+    const rId = hfReferenceRId(ref)
+    if (rId) refs[type] = rId
   }
   return refs
 }
@@ -281,14 +334,21 @@ export function sectionFromSectPr(
   lastBlockIndex: number,
   gutterAtTop?: boolean,
 ): SectionInfo {
-  const type = /<w:type[^>]*w:val="(nextPage|continuous|evenPage|oddPage|nextColumn)"/.exec(
-    sectPrXml,
-  )?.[1]
-  const pgNumStart = /<w:pgNumType[^>]*w:start="(\d+)"/.exec(sectPrXml)?.[1]
-  const pgNumFmt = /<w:pgNumType[^>]*w:fmt="([^"]+)"/.exec(sectPrXml)?.[1]
+  const pgNumTag = /<w:pgNumType[^>]*\/?>/.exec(sectPrXml)?.[0] ?? ''
+  const type = strAttr(/<w:type[^>]*\/?>/.exec(sectPrXml)?.[0] ?? '', 'w:val')
+  const startType =
+    type === 'continuous' ||
+    type === 'evenPage' ||
+    type === 'oddPage' ||
+    type === 'nextColumn' ||
+    type === 'nextPage'
+      ? type
+      : 'nextPage'
+  const pgNumStart = /w:start\s*=\s*["'](\d+)["']/.exec(pgNumTag)?.[1]
+  const pgNumFmt = /w:fmt\s*=\s*["']([^"']+)["']/.exec(pgNumTag)?.[1]
   return {
     settings: sectionSettingsFromXml(sectPrXml, { gutterAtTop }),
-    startType: (type as SectionInfo['startType']) ?? 'nextPage',
+    startType,
     firstBlockIndex,
     lastBlockIndex,
     sectPrXml,
@@ -301,8 +361,18 @@ export function sectionFromSectPr(
 }
 
 /**
+ * Remove every occurrence of an element written either self-closing
+ * (<w:pgNumType .../>) or as an empty element pair (<w:pgNumType ...></w:pgNumType>).
+ * Both spellings are valid OOXML, and stripping only the self-closing one left the
+ * paired copy behind, so the tag got written twice into a single sectPr.
+ */
+function stripElement(xml: string, tag: string): string {
+  return xml.replace(new RegExp(`<${tag}[^>]*\\/>|<${tag}[^>]*>[\\s\\S]*?<\\/${tag}>`, 'g'), '')
+}
+
+/**
  * Rewrite the sectPr page numbering w:pgNumType (fmt = number format, start = starting
- * page number; undefined fields are omitted, and the tag is removed when both are unset).
+ * page number; the original chapter attributes remain when the page number changes).
  * Schema order: pgNumType comes after pgMar/pgBorders and before cols/docGrid.
  */
 export function applyPageNumType(
@@ -310,10 +380,26 @@ export function applyPageNumType(
   fmt: string | undefined,
   start: number | undefined,
 ): string {
-  const xml = sectPrXml.replace(/<w:pgNumType[^>]*\/>/, '')
-  if (fmt === undefined && start === undefined) return xml
-  const tag = `<w:pgNumType${fmt !== undefined ? ` w:fmt="${fmt}"` : ''}${start !== undefined ? ` w:start="${start}"` : ''}/>`
+  // Keep chapter numbering when the page setup only changes format or start.
+  const kept = (
+    /<w:pgNumType\b[^>]*>/.exec(sectPrXml)?.[0].match(/\sw:chap\w+=["'][^"']*["']/g) ?? []
+  ).join('')
+  const xml = stripElement(sectPrXml, 'w:pgNumType')
+  if (fmt === undefined && start === undefined && !kept) return xml
+  const tag = `<w:pgNumType${fmt !== undefined ? ` w:fmt="${fmt}"` : ''}${start !== undefined ? ` w:start="${start}"` : ''}${kept}/>`
   return insertBefore(xml, tag, PG_NUM_TYPE_FOLLOWERS)
+}
+
+/**
+ * Insert tag as the first child of a sectPr. A self-closing <w:sectPr/> is
+ * expanded to a pair first: the open-tag anchor matched that element whole, so
+ * the child was written after it, as a sibling inside w:body / w:pPr.
+ */
+export function injectIntoSectPr(xml: string, tag: string): string {
+  const m = /<w:sectPr(?:\s[^>]*?)?\/>|<w:sectPr(?:\s[^>]*?)?>/.exec(xml)
+  if (!m) return xml
+  const open = m[0].endsWith('/>') ? `${m[0].slice(0, -2)}>` : m[0]
+  return xml.replace(m[0], () => `${open}${tag}${m![0].endsWith('/>') ? '</w:sectPr>' : ''}`)
 }
 
 /** CT_SectPr children that follow pgNumType / titlePg, in schema order */
@@ -321,10 +407,16 @@ const PG_NUM_TYPE_FOLLOWERS =
   /<w:(?:cols|formProt|vAlign|noEndnote|titlePg|textDirection|bidi|rtlGutter|docGrid|printerSettings)[\s/>]/
 const TITLE_PG_FOLLOWERS = /<w:(?:textDirection|bidi|rtlGutter|docGrid|printerSettings)[\s/>]/
 
+function appendToSectPr(sectPrXml: string, tag: string): string {
+  const last = /<w15:footnoteColumns\b|<\/w:sectPr>/.exec(sectPrXml)
+  if (!last) return sectPrXml
+  return `${sectPrXml.slice(0, last.index)}${tag}${sectPrXml.slice(last.index)}`
+}
+
 function insertBefore(sectPrXml: string, tag: string, followers: RegExp): string {
   const m = followers.exec(sectPrXml)
   if (m) return `${sectPrXml.slice(0, m.index)}${tag}${sectPrXml.slice(m.index)}`
-  return sectPrXml.replace(/<\/w:sectPr>/, `${tag}</w:sectPr>`)
+  return appendToSectPr(sectPrXml, tag)
 }
 
 /**
@@ -358,12 +450,11 @@ export function applySectionSettings(sectPrXml: string, settings: SectionSetting
   if (/<w:pgSz[^>]*\/?>/.test(xml)) {
     xml = xml.replace(/<w:pgSz[^>]*\/?>/, pgSz)
   } else {
-    xml = xml.replace(/(<w:sectPr[^>]*>)/, `$1${pgSz}`)
+    xml = injectIntoSectPr(xml, pgSz)
   }
   const replaceMarAttr = (tag: string, name: string, value: number): string => {
-    if (new RegExp(`${name}="`).test(tag)) {
-      return tag.replace(new RegExp(`${name}="-?\\d+"`), `${name}="${value}"`)
-    }
+    const attribute = new RegExp(`\\s${name}\\s*=\\s*["']-?[\\d.]+["']`)
+    if (attribute.test(tag)) return tag.replace(attribute, ` ${name}="${value}"`)
     return tag.replace(/\/>$/, ` ${name}="${value}"/>`)
   }
   const marMatch = /<w:pgMar[^>]*\/>/.exec(xml)
@@ -371,9 +462,14 @@ export function applySectionSettings(sectPrXml: string, settings: SectionSetting
     let tag = marMatch[0]
     // the gutter was folded into the parsed margin; a user-set margin below it writes 0, not a negative value
     const gutter = settings.gutter ?? 0
-    const top = Math.max(0, settings.marginTop - (settings.gutterAtTop ? gutter : 0))
+    const side = gutterSide(settings)
+    const top = Math.max(0, settings.marginTop - (side === 'top' ? gutter : 0))
     tag = replaceMarAttr(tag, 'w:top', settings.marginTopFixed ? -top : top)
-    tag = replaceMarAttr(tag, 'w:right', settings.marginRight)
+    tag = replaceMarAttr(
+      tag,
+      'w:right',
+      Math.max(0, settings.marginRight - (side === 'right' ? gutter : 0)),
+    )
     tag = replaceMarAttr(
       tag,
       'w:bottom',
@@ -382,7 +478,7 @@ export function applySectionSettings(sectPrXml: string, settings: SectionSetting
     tag = replaceMarAttr(
       tag,
       'w:left',
-      Math.max(0, settings.marginLeft - (settings.gutterAtTop ? 0 : gutter)),
+      Math.max(0, settings.marginLeft - (side === 'left' ? gutter : 0)),
     )
     if (settings.headerDist !== undefined)
       tag = replaceMarAttr(tag, 'w:header', settings.headerDist)
@@ -392,11 +488,12 @@ export function applySectionSettings(sectPrXml: string, settings: SectionSetting
     xml = xml.replace(marMatch[0], tag)
   } else {
     const gutter = settings.gutter ?? 0
+    const side = gutterSide(settings)
     const pgMar =
-      `<w:pgMar w:top="${settings.marginTop - (settings.gutterAtTop ? gutter : 0)}" w:right="${settings.marginRight}"` +
-      ` w:bottom="${settings.marginBottom}" w:left="${settings.marginLeft - (settings.gutterAtTop ? 0 : gutter)}"` +
+      `<w:pgMar w:top="${settings.marginTop - (side === 'top' ? gutter : 0)}" w:right="${settings.marginRight - (side === 'right' ? gutter : 0)}"` +
+      ` w:bottom="${settings.marginBottom}" w:left="${settings.marginLeft - (side === 'left' ? gutter : 0)}"` +
       ` w:header="708" w:footer="708" w:gutter="${gutter}"/>`
-    xml = xml.replace(/<\/w:sectPr>/, `${pgMar}</w:sectPr>`)
+    xml = appendToSectPr(xml, pgMar)
   }
 
   // page border: single-line box measured from the page edge (pgBorders sits
@@ -422,9 +519,17 @@ export function applySectionSettings(sectPrXml: string, settings: SectionSetting
   const colsMatch = /<w:cols[^>]*\/>|<w:cols[^>]*>[\s\S]*?<\/w:cols>/.exec(xml)
   const numAttr = settings.columns > 1 ? ` w:num="${settings.columns}"` : ''
   const colsAnchor = (tag: string): string => {
-    const anchor = /(<w:pgBorders[\s\S]*?<\/w:pgBorders>|<w:pgMar[^>]*\/>)/.exec(xml)
-    if (anchor) return xml.replace(anchor[0], `${anchor[0]}${tag}`)
-    return xml.replace(/<\/w:sectPr>/, `${tag}</w:sectPr>`)
+    // w:cols follows whichever of these the section has last (CT_SectPr order)
+    const before = [
+      ...xml.matchAll(
+        /<w:pgBorders[\s\S]*?<\/w:pgBorders>|<w:(pgMar|lnNumType|pgNumType)\b[^>]*(?:\/>|>\s*<\/w:\1>)/g,
+      ),
+    ].at(-1)
+    if (before) {
+      const at = before.index + before[0].length
+      return `${xml.slice(0, at)}${tag}${xml.slice(at)}`
+    }
+    return appendToSectPr(xml, tag)
   }
   if (
     settings.colWidths !== undefined &&
@@ -526,17 +631,17 @@ export function applySectionStartType(
   sectPrXml: string,
   type: 'nextPage' | 'continuous' | 'evenPage' | 'oddPage' | 'nextColumn',
 ): string {
-  let xml = sectPrXml.replace(/<w:type[^>]*\/>/, '')
+  let xml = stripElement(sectPrXml, 'w:type')
   if (type === 'nextPage') return xml
   const tag = `<w:type w:val="${type}"/>`
   if (/<w:pgSz/.test(xml)) xml = xml.replace(/(<w:pgSz)/, `${tag}$1`)
-  else xml = xml.replace(/(<w:sectPr[^>]*>)/, `$1${tag}`)
+  else xml = injectIntoSectPr(xml, tag)
   return xml
 }
 
 /** set or remove w:titlePg (different first page) at its CT_SectPr position */
 export function applyTitlePg(sectPrXml: string, on: boolean): string {
-  const xml = sectPrXml.replace(/<w:titlePg[^>]*\/>/, '')
+  const xml = stripElement(sectPrXml, 'w:titlePg')
   return on ? insertBefore(xml, '<w:titlePg/>', TITLE_PG_FOLLOWERS) : xml
 }
 

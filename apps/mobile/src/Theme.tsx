@@ -1,13 +1,13 @@
 import React, { createContext, useContext, useMemo, useState } from "react";
 import { StyleSheet } from "react-native";
 
-const light = {
+export const light = {
   dark: false,
   canvas: "#ffffff",
-  ink: "#161616",
+  ink: "#1a1a1e",
   muted: "#5b5d60",
   subtle: "#8a8d91",
-  bubble: "#f1f3f5",
+  bubble: "#e4e4e7",
   code: "#f0f2f4",
   codeText: "#3c4043",
   card: "#f7f8fa",
@@ -22,13 +22,13 @@ const light = {
   link: "#1763c3",
 };
 export type Palette = typeof light;
-const night: Palette = {
+export const night: Palette = {
   dark: true,
-  canvas: "#111214",
-  ink: "#f1f2f4",
+  canvas: "#181B1A",
+  ink: "#fafafa",
   muted: "#a1a5ac",
   subtle: "#969ba4",
-  bubble: "#23252a",
+  bubble: "#434645",
   code: "#23262c",
   codeText: "#d7dce2",
   card: "#1a1c20",
@@ -43,7 +43,7 @@ const night: Palette = {
   link: "#91bfff",
 };
 
-const ThemeContext = createContext({
+export const ThemeContext = createContext({
   dark: false,
   colors: light,
   toggleTheme: () => {},

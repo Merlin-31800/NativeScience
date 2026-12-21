@@ -19,6 +19,8 @@ import {
 export const PAGE_TOKEN = '{PAGE}'
 export const TOTAL_TOKEN = '{NUMPAGES}'
 export const STYLE_TOKEN = '{STYLEREF}'
+/** Only built-in heading names can enter a new Word field instruction. */
+export const namedHeadingToken = /\{STYLEREF:((?:Heading|标题) [1-6])\}/g
 /** HF-03:DATE/TIME fields edit as visible tokens and render live on display */
 export const DATE_TOKEN = '{DATE}'
 export const TIME_TOKEN = '{TIME}'
@@ -73,10 +75,15 @@ export function hfEditText(value: HeaderFooter): string {
 export function applyHfText(value: HeaderFooter | null, text: string): HeaderFooter {
   const base = value ?? { text: '' }
   const paras = hfParasOf(base)
+  const styleRefs: string[] = []
   const lines = text
     .replace(/\n+$/, '')
     .replaceAll(PAGE_TOKEN, PAGE_MARK)
     .replaceAll(TOTAL_TOKEN, TOTAL_PAGES_MARK)
+    .replace(namedHeadingToken, (_, name: string) => {
+      styleRefs.push(name)
+      return STYLEREF_MARK
+    })
     .replaceAll(STYLE_TOKEN, STYLEREF_MARK)
     .replaceAll(DATE_TOKEN, DATE_MARK)
     .replaceAll(TIME_TOKEN, TIME_MARK)
@@ -97,5 +104,9 @@ export function applyHfText(value: HeaderFooter | null, text: string): HeaderFoo
   }
   nextParas.push(...edited.slice(ei))
   const nextText = edited.map((p) => p.runs.map((r) => r.text).join('')).join('')
-  return { ...base, text: nextText, paras: nextParas }
+  return {
+    ...base, text: nextText, paras: nextParas,
+    ...(base.pageNumber && !nextText.includes(PAGE_MARK) ? { pageNumber: false } : {}),
+    ...(styleRefs.length ? { styleRefs } : {}),
+  }
 }

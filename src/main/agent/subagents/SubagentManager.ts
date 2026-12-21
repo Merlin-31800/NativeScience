@@ -7,6 +7,7 @@ import { ApprovalStore } from '../permissions/codexPolicy'
 import type { ApprovalRequest, ApprovalVerdict, PermissionMode, ProviderConfig } from '@shared/types'
 import type { SubagentCommand, SubagentTrace, SubagentUiDetail } from '@shared/types'
 import { createProvider } from '../providers/ProviderFactory'
+import { findActiveModelAndProvider } from '@shared/models'
 import { SubagentEngine } from './SubagentEngine'
 import { resolveRole, type AgentRoleConfig } from './roles'
 import {
@@ -476,10 +477,22 @@ export class SubagentManager {
         `Unknown model '${requested}' for spawn_agent.${available.length ? ` Available models include: ${suggestions}` : ''}`
       )
     }
-    if (!(selected ? selected.apiKey : config.apiKey)?.trim() && selected?.id !== 'ollama') {
+    const model = selected?.models.find(m => m.id === requested && m.enabled !== false)
+    // A stale model id must not send the task or fork history to a different
+    // account. Only an explicit provider override can cross the Codex boundary.
+    const codex = selected?.id === 'codex'
+    if (!request.providerId && codex !== (config.activeProviderId === 'codex')) {
+      throw new Error('Changing the Codex account route requires an explicit provider_id')
+    }
+    const invalidRoute = codex
+      ? !findActiveModelAndProvider(config.providers, requested, 'codex')
+      : selected?.apiFormat === 'codex_app_server'
+    if (invalidRoute) {
+      throw new Error('Invalid Codex provider or model configuration')
+    }
+    if (!codex && !(selected ? selected.apiKey : config.apiKey)?.trim() && selected?.id !== 'ollama') {
       throw new Error('Cannot override the subagent model: the selected provider has no API key')
     }
-    const model = selected?.models.find(m => m.id === requested && m.enabled !== false)
     if (reasoningEffort) {
       const supported = model?.supportedReasoningEfforts
       if (supported && !supported.includes(reasoningEffort)) {
@@ -500,12 +513,16 @@ export class SubagentManager {
       }
     }
     const provider = (this.options.providerFactory ?? createProvider)({
-      ...config,
+      ...(codex ? { providerType: 'codex' as const } : config),
       ...(selected && {
         activeProviderId: selected.id,
         // ProviderFactory otherwise falls back to the parent's first enabled model.
-        providers: [{ ...selected, enabled: true, models: [{ ...model!, enabled: true }] }],
-        apiKey: selected.apiKey, baseURL: selected.baseURL,
+        providers: [{
+          ...selected, enabled: true, models: [{ ...model!, enabled: true }],
+          ...(codex && { apiKey: '', baseURL: '' }),
+        }],
+        apiKey: codex ? '' : selected.apiKey,
+        baseURL: codex ? '' : selected.baseURL,
       }),
       activeModelId: requested,
       model: requested,
@@ -1071,10 +1088,18 @@ export class SubagentManager {
   }
 
   private persistedRecordOf(record: SubagentRecord): PersistedSubagentRecord {
+    // Remember inherited account routes too. A follow-up after switching
+    // the active model must not silently re-send a transcript to another host.
+    const config = this.options.providerConfig
+    const inherited = record.model ? undefined : config?.providers?.find(p =>
+      p.id === config.activeProviderId && p.enabled &&
+      p.models?.some(m => m.id === (config.activeModelId ?? config.model) && m.enabled),
+    )
+    const model = record.model ?? (inherited ? config?.activeModelId ?? config?.model : undefined)
     return {
       run_id: record.runId,
       subscribed: record.subscribed,
-      provider_id: record.providerId,
+      provider_id: record.providerId ?? inherited?.id,
       recent_activity: [...record.activityLog],
       agent_id: record.id,
       agent_type: record.agentType,
@@ -1083,7 +1108,7 @@ export class SubagentManager {
       status: record.status,
       final_message: record.finalMessage,
       error: record.error,
-      ...(record.model ? { model: record.model } : {}),
+      ...(model ? { model } : {}),
       ...(record.reasoningEffort ? { reasoning_effort: record.reasoningEffort } : {}),
       ...(record.serviceTier ? { service_tier: record.serviceTier } : {}),
       ...(record.mailbox.length ? { mailbox: [...record.mailbox] } : {}),
@@ -1100,7 +1125,9 @@ export class SubagentManager {
     const saved = this.evicted.get(target)
     if (!saved) return undefined
     const role = resolveRole(this.options.roles, saved.agent_type)
-    if (!role) {
+    // Older inherited transcripts have no recorded recipient. They cannot
+    // be assumed to have been sent to the newly selected ChatGPT account.
+    if (!role || (!saved.provider_id && this.options.providerConfig?.activeProviderId === 'codex')) {
       this.unavailable.add(target)
       return undefined
     }

@@ -1,0 +1,15 @@
+// No socket. Only replace the end provider response; leave tickets and application checks intact.
+if(role==='main'){
+ let sequence=0
+ globalThis.fetch=async (url,options)=>{
+   if(url!=='http://127.0.0.1:49877/v1/chat/completions'||options?.method!=='POST'||options.redirect!=='error'||options.credentials!=='omit')
+     return deny('unexpected request')()
+   const body=JSON.parse(options.body)
+   if(++sequence>2||body.model!=='dw001-loopback'||body.stream!==false||body.messages?.length!==2)
+     return deny('unexpected model input')()
+   log('writer',{body})
+   const truncated=sequence===1||keep
+   const content=truncated?'<p>First result.</p><p>Broken tail':writerHtml
+   return Response.json({choices:[{index:0,message:{role:'assistant',content},finish_reason:truncated?'length':'stop'}]})
+ }
+}

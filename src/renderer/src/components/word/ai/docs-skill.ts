@@ -20,6 +20,9 @@ import {
 } from './tools'
 import type { AiNotesAccess } from './note-ops'
 
+const MEDIA_ANALYSIS_OFF_NOTE =
+  '\n\nNote: analyze_media is currently unavailable. You cannot see what a picture inside the document shows. Tell the user that instead of guessing at its content.'
+
 const IMAGE_GEN_OFF_NOTE =
   '\n\nNote: generate_image is currently unavailable (no image provider: signed out of Genspark or cloud tools off, and no media API key in Settings). Do not call or promise it; use image_search for imagery.'
 
@@ -42,23 +45,58 @@ export function createDocsSkill(
   /** styles.xml catalog + page watermark stores (define_style / applyStyle / set_watermark) */
   getExtras?: () => AiDocExtras | undefined,
   getNotes?: () => AiNotesAccess | undefined,
+  /** The live provider predicate can disable an existing host grant, never replace it. */
+  mediaAnalysisAvailable?: () => boolean,
 ): AgentSkill {
   // Selection frozen per run: tools act on the range the prompt described,
   // not on wherever the user's live selection has wandered mid-run. The doc
   // snapshot bounds the freeze's validity (see FrozenSelection).
   let frozen: FrozenSelection | null = null
+  const mediaAccess = () => {
+    try {
+      if (mediaAnalysisAvailable && mediaAnalysisAvailable() !== true) return undefined
+      const access = getExtras?.()?.mediaAnalysis
+      return typeof access?.analyzeAuthorized === 'function' &&
+        (!access.isCurrent || access.isCurrent() === true) &&
+        !getEditor().isDestroyed
+        ? access
+        : undefined
+    } catch {
+      // The settings store or document can disappear during a run.
+      return undefined
+    }
+  }
+  // Capture the exact capability, not just a login flag. On a document switch
+  // or grant replacement the pending approval and its response are obsolete.
+  const mediaExtras = (editor: Editor): AiDocExtras | undefined => {
+    const access = mediaAccess()
+    if (!access) return undefined
+    return {
+      mediaAnalysis: {
+        isCurrent: () => getEditor() === editor && mediaAccess() === access,
+        analyzeAuthorized: (request, signal, isCurrent) =>
+          access.analyzeAuthorized(request, signal, isCurrent),
+      },
+    }
+  }
   return {
     id: 'docx',
     // live: the predicate is re-read before every model request
     get systemPrompt() {
-      return imageGenAvailable?.() === false
-        ? AGENT_SYSTEM_PROMPT + IMAGE_GEN_OFF_NOTE
-        : AGENT_SYSTEM_PROMPT
+      return (
+        AGENT_SYSTEM_PROMPT +
+        (imageGenAvailable?.() === false ? IMAGE_GEN_OFF_NOTE : '') +
+        (mediaAccess() ? '' : MEDIA_ANALYSIS_OFF_NOTE)
+      )
     },
     get tools() {
-      return imageGenAvailable?.() === false
-        ? AGENT_TOOLS.filter((t) => t.name !== 'generate_image')
-        : AGENT_TOOLS
+      const generate = imageGenAvailable?.() !== false
+      const analyze = !!mediaAccess()
+      return AGENT_TOOLS.filter(
+        (tool) =>
+          (generate || tool.name !== 'generate_image') &&
+          (analyze || tool.name !== 'analyze_media'),
+      )
     },
     buildContext: () => {
       const editor = getEditor()
@@ -72,9 +110,10 @@ export function createDocsSkill(
         getPageSetup?.()?.list(),
       )
     },
-    executeTool: (call, signal) =>
-      executeTool(
-        getEditor(),
+    executeTool: (call, signal) => {
+      const editor = getEditor()
+      return executeTool(
+        editor,
         call,
         getNumIds(),
         getTrack?.(),
@@ -84,8 +123,9 @@ export function createDocsSkill(
         getHf?.(),
         getWriter?.(),
         getPageSetup?.(),
-        getExtras?.(),
+        call.name === 'analyze_media' ? mediaExtras(editor) : getExtras?.(),
         getNotes?.(),
-      ),
+      )
+    },
   }
 }

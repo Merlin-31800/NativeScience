@@ -312,13 +312,10 @@ ChatPane.handleAbort (345-351)
 - **影响**：用户无法从对话流区分「已取消」与「正常空闲」（转录里可从 reason 区分）；`turn.done` 挂死（Q8）时 abort promise reject、按钮无反馈。
 - **修复方向**：P3 产品决策（是否需要 cancelled 显示态）。
 
-### Q11【已处理 · batch J2N】preload `abortAgent()` 已删除，统一为 `abort(sessionId?)`
-- **历史背景**：原 `preload/index.ts` 的 `abortAgent()` 为死代码且无 sessionId → host 侧中止**全部**会话（`entry.ts:461`）；渲染层零调用（grep 证实）。无直接危害，但未来误用会「一键取消所有会话」。
-- **处理结果（batch J2N）**：
-  - `src/preload/index.ts` 与 `src/shared/types.ts` 的 `IElectronAPI` 均已移除 `abortAgent`；`abort: (sessionId?: string) => Promise<void>` 改为必需字段并成为唯一取消入口，内部调用 `ipcRenderer.invoke('agent:abort', sessionId)`。
-  - 唯一脚本调用方 `scripts/ai-browser-corpus-run.mjs` 已从 `abortAgent()` 改为 `abort()`。
-  - `src/main/index.ts` 的 `agent:abort` handler 语义保持不变：缺 `sessionId` 仍为全局中止；本批不引入 `abortAll` 新协议。
-  - 新增 `tests/node/PreloadSurfaceContract.test.ts` 静态契约测试覆盖清理结果，`src/**` 生产代码 `abortAgent` 命中已为 0。
+### Q11【源码已证实】preload `abortAgent()` 为死代码且有全局中止语义陷阱
+- **位置**：`preload/index.ts:29-31`（无 sessionId → host 侧中止**全部**会话，`entry.ts:461`）；渲染层零调用（grep 证实）。
+- **影响**：无直接危害，但未来误用会「一键取消所有会话」。
+- **修复方向**：删除或加注释，随 Batch 3。
 
 ### Q12【源码已证实】异常路径可观测性不足
 - **位置**：`LLMProvider.ts:201`、`AnthropicProvider.ts:210`（SSE 解析错误 `catch {}` 静默）；无超时/停滞相关事件类型与日志；`providerHttp.ts:76-79` 重试有日志但 body 阶段无。
@@ -339,7 +336,7 @@ ChatPane.handleAbort (345-351)
 | **P2** | Q9 | finishRun 无幂等锁（当前调用点安全，latent） |
 | **P2** | Q12 | 停滞/超时/解析错误可观测性不足 |
 | **P3** | Q10 | 取消无独立显示态；abort IPC 长等待无反馈 |
-| **P3** | Q11 | ~~abortAgent 死代码的全局中止陷阱~~ 已清理（batch J2N，统一 `abort(sessionId?)`） |
+| **P3** | Q11 | abortAgent 死代码的全局中止陷阱 |
 
 **未发现的问题类**（审计正面结论）：取消信号贯穿主链路（引擎/流/工具/Bash 进程树）【源码已证实】；回合槽与并发槽在三条终态路径上均释放【源码已证实】；终态单点发布 + 幂等提交结构健全【源码已证实】；UI 显示超时 ≠ 底层停止的担忧不成立——引擎层 abort 是真实信号传导到 fetch 与进程树，非仅 UI 动作。
 
@@ -427,7 +424,7 @@ ChatPane.handleAbort (345-351)
 ### Batch 3：边界竞争、日志与测试补强
 | 项 | 内容 |
 |---|---|
-| 范围 | E1-E3 三个 E2E 场景；Q12 日志（SSE 解析 catch 补 warn、watchdog 触发事件）；Q11 abortAgent 清理（已于 batch J2N 完成）；可选：Q7 宽限窗、Q8 store 看门狗、后台子代理「父已终止」提示 |
+| 范围 | E1-E3 三个 E2E 场景；Q12 日志（SSE 解析 catch 补 warn、watchdog 触发事件）；Q11 abortAgent 清理；可选：Q7 宽限窗、Q8 store 看门狗、后台子代理「父已终止」提示 |
 | 前置依赖 | Batch 1/2 合入 |
 | 回归风险 | 低（观测性与测试为主） |
 | 验收 | E2E 三场景绿；门禁保持既定基线（主门禁存量 13 红与本轮无关，见上轮审计 P0-4） |

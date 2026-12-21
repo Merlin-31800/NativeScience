@@ -51,8 +51,8 @@ export interface RibbonFormatState {
   shapeTextColor: string | null
   shapeTextAlign: string | null
   cellKey: number | null
-  cellHeightCm: number | null
-  cellWidthCm: number | null
+  cellHeightTwips: number | null
+  cellWidthPx: number | null
   cellVAlign: string | null
   bold: boolean
   italic: boolean
@@ -107,8 +107,8 @@ export const EMPTY_FORMAT_STATE: RibbonFormatState = {
   shapeTextColor: null,
   shapeTextAlign: null,
   cellKey: null,
-  cellHeightCm: null,
-  cellWidthCm: null,
+  cellHeightTwips: null,
+  cellWidthPx: null,
   cellVAlign: null,
   bold: false,
   italic: false,
@@ -204,8 +204,8 @@ export function computeFormatState(
 
   const inTable = !sub && isInTable(editor.state)
   let cellKey: number | null = null
-  let cellHeightCm: number | null = null
-  let cellWidthCm: number | null = null
+  let cellHeightTwips: number | null = null
+  let cellWidthPx: number | null = null
   let cellVAlign: string | null = null
   if (inTable) {
     try {
@@ -215,10 +215,8 @@ export function computeFormatState(
       const cellNode = editor.state.doc.nodeAt(rect.tableStart + cellPos)
       const colwidth = (cellNode?.attrs.colwidth as number[] | null) ?? null
       cellKey = rect.tableStart * 100000 + cellPos
-      cellHeightCm = rowNode?.attrs.heightTwips
-        ? ((rowNode.attrs.heightTwips as number) / 1440) * 2.54
-        : null
-      cellWidthCm = colwidth?.[0] ? (colwidth[0] / 96) * 2.54 : null
+      cellHeightTwips = (rowNode?.attrs.heightTwips as number | null) || null
+      cellWidthPx = colwidth?.[0] || null
       cellVAlign = (cellNode?.attrs.vAlign as string | null) ?? null
     } catch {
       /* degenerate selection: leave cell fields empty like the old activeCellInfo */
@@ -280,8 +278,8 @@ export function computeFormatState(
         : undefined,
     ),
     cellKey,
-    cellHeightCm,
-    cellWidthCm,
+    cellHeightTwips,
+    cellWidthPx,
     cellVAlign,
     bold: ed.isActive('bold'),
     italic: ed.isActive('italic'),

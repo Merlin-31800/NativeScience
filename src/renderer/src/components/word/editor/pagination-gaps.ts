@@ -1,10 +1,11 @@
+import { sectionNoteSlot } from './section-endnotes'
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { EditorView } from '@tiptap/pm/view'
 import type { LineAnchor } from '../pagination'
 import { rangeSlot } from '../dom-range'
-import { exitAllHfEditing } from './hf-dom'
+import { onHfGapRemoved } from './hf-dom'
 import { TopLevelPositions } from './top-level-pos'
 
 const anchorRange = rangeSlot()
@@ -328,6 +329,8 @@ export function setFloatVShifts(
 export interface GapMetrics {
   marginTop: number
   marginBottom: number
+  /** Excludes the unused page height and footnotes from the paper margin. */
+  bodyMarginBottom?: number
   /** bleed the gap needs to reach the paper edges: the next page's side margins for
    *  block gaps, the host block's / cell's offset from the paper for inline and
    *  in-cell gaps (that offset includes paragraph indents) */
@@ -363,6 +366,7 @@ export function makeGapEl(m: GapMetrics, kind: GapKind, cols?: number): HTMLElem
   }
   gap.style.height = `${m.marginBottom + GAP_BAND + m.marginTop}px`
   gap.style.setProperty('--gap-mb', `${m.marginBottom}px`)
+  gap.style.setProperty('--gap-body-mb', `${m.bodyMarginBottom ?? m.marginBottom}px`)
   gap.style.setProperty('--gap-mt', `${m.marginTop}px`)
   // written even when zero: a page without a header push must clear the previous one
   if (m.sectionMarginTop !== undefined)
@@ -418,6 +422,9 @@ export function bindGapHfDoubleClickHandler(el: HTMLElement, hfEls: HTMLElement[
   const dispatchHfDbl = (me: MouseEvent) => {
     me.stopPropagation()
     me.preventDefault()
+    // The second click already activated the strip. Its editor can change
+    // the bounds before the browser delivers the matching dblclick.
+    if (me.type === 'dblclick' && el.querySelector('.page-hf-editing')) return
     const rect = el.getBoundingClientRect()
     const relativeY = me.clientY - rect.top
     // Lower half of the inter-page gap is the top-margin/header band of the next page
@@ -425,7 +432,14 @@ export function bindGapHfDoubleClickHandler(el: HTMLElement, hfEls: HTMLElement[
     const targetKind = isLowerHalf ? 'header' : 'footer'
     // 无对应条(如仅页脚文档的页眉带)时不回退到另一部件——回退会让"双击
     // 页眉带"错误地打开页脚编辑(Word:页眉带双击进入页眉,没有就是无操作)
-    const targetEl = hfEls.find((h) => h.classList.contains(`page-hf-${targetKind}`))
+    // On short pages the gap includes unused body space. A footer can be
+    // well below the midpoint, so give the visible strip itself precedence.
+    const hit = hfEls.find((h) => {
+      const box = h.getBoundingClientRect()
+      return me.clientX >= box.left && me.clientX < box.right &&
+        me.clientY >= box.top && me.clientY < box.bottom
+    })
+    const targetEl = hit ?? hfEls.find((h) => h.classList.contains(`page-hf-${targetKind}`))
     if (targetEl) {
       targetEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
     }
@@ -456,9 +470,10 @@ export type PageGapSpec = {
    *  (the slicing engine already reserved their height on the new page) */
   repeatHeaderEls?: HTMLElement[]
   repeatHeaderKey?: string
-  /** page forced by an explicit break (w:br page / pageBreakBefore): Word drops the
-   *  lead block's space-before, so a node decoration zeroes its margin-top */
+  /** Drop paragraph space-before on the lead block of this page. */
   suppressLeadMt?: boolean
+  /** Retained portion when the previous paragraph has space-after. */
+  leadMtPx?: number
   /** mixed-column page above: pull the gap (and everything below) up over the
    *  vacated stacked-column space (negative margin-top, neutralized while measuring) */
   pullUp?: number
@@ -511,7 +526,13 @@ export function setPageGaps(
     const { metrics, notes, hfEls } = gap
     let pos: number
     let kind: GapKind
-    if ('el' in gap) {
+    let side = -1
+    const noteSlot = 'el' in gap ? sectionNoteSlot(view, gap.el) : null
+    if (noteSlot) {
+      // a page opening at a section-end endnote row: the gap goes right before that row's widget
+      kind = 'block'
+      ;({ pos, side } = noteSlot)
+    } else if ('el' in gap) {
       kind = 'block'
       try {
         let after: number
@@ -539,13 +560,16 @@ export function setPageGaps(
           )
           continue
         }
-        if (gap.suppressLeadMt)
+        if (gap.suppressLeadMt || gap.leadMtPx != null)
           decos.push(
             Decoration.node(
               pos,
               after,
-              { class: 'page-break-lead' },
-              { key: `page-lead-${ordinal}` },
+              {
+                class: 'page-break-lead',
+                ...(gap.leadMtPx != null ? { style: `--lead-mt:${gap.leadMtPx}px` } : {}),
+              },
+              { key: `page-lead-${ordinal}-${gap.leadMtPx ?? 0}` },
             ),
           )
       } catch {
@@ -584,7 +608,7 @@ export function setPageGaps(
           return el
         },
         {
-          side: -1,
+          side,
           // keyed by page ordinal, NOT pos: edits above a gap shift its mapped
           // position without changing the page, so an ordinal key lets sameGaps
           // skip the dispatch entirely and lets PM reuse the widget DOM when a
@@ -595,7 +619,7 @@ export function setPageGaps(
           // blur,必须在此收尾会话,否则 doc-mode-hf-active 永久残留(Word 对齐 P0-B2)
           destroy: (dom) => {
             if (dom instanceof Element && dom.querySelector('.page-hf-editing')) {
-              exitAllHfEditing()
+              onHfGapRemoved(dom)
             }
           },
         },
@@ -1202,6 +1226,7 @@ export function syncFloatShifts(
   floats: Array<{
     el: HTMLElement
     top: number
+    height?: number
     anchorTop?: number
     pinned?: boolean
     pageRelV?: boolean
@@ -1210,6 +1235,7 @@ export function syncFloatShifts(
   origin: number,
   factor: number,
   firstPagePush = 0,
+  picturePages: readonly { start: number; cut: number; bottom: number }[] = [],
 ): void {
   if (floats.length === 0) return
   const gaps: Array<{ v: number; h: number; push?: number }> = []
@@ -1248,7 +1274,16 @@ export function syncFloatShifts(
     // Y (Word): pinned tops already are page coords, pageRelV tops carry the
     // anchor position. Flow-positioned boxes keep their virtual Y.
     const abs = f.pinned || f.pageRelV
-    const ref = abs ? (f.anchorTop ?? f.top) + 0.5 : f.top
+    // An early section break can leave room below the anchor. A cropped
+    // overlay that fits there must not count the gap as part of its offset.
+    const anchor = (f.anchorTop ?? f.top) + 0.5
+    const fitsAnchorPage =
+      picturePages.length > 0 &&
+      f.el.matches('.doc-img-float-line > .doc-img-crop') &&
+      picturePages.some(
+        (p) => anchor >= p.start && anchor < p.cut && f.top + (f.height ?? 0) <= p.bottom + 1,
+      )
+    const ref = abs || fitsAnchorPage ? anchor : f.top
     for (const g of gaps) {
       if (g.v <= ref) {
         above += g.h

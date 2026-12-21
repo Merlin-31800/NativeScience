@@ -19,7 +19,7 @@ import { Text, TextInput } from "./Typography";
 import { themedStyles, useTheme } from "./Theme";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { t } from "./mobileText";
-import { Icon, IconButton } from "./Glass";
+import { Glass, Icon, IconButton } from "./Glass";
 import { GlassModal } from "./GlassModal";
 import { Conversation, isRunning } from "./Conversation";
 import { SessionList } from "./SessionList";
@@ -1219,6 +1219,13 @@ export default function App() {
     (kind) => !!selectedWorkspace && capabilities[kind]?.readOnly === true,
   );
   const currentTool = tools.includes(surface) ? surface : tools[0];
+  // A snapshot from a fully loaded Git review, scoped to the connected session.
+  const [reviewTotals, setReviewTotals] = useState<{ additions: number; deletions: number }>();
+  const canReview = online && tools.includes("git");
+  const editingFiles = panel === "right" && currentTool === "files";
+  useEffect(() => {
+    setReviewTotals(undefined);
+  }, [host?.id, phone?.device.id, workspace, workspaceId, sessionId, canReview, editingFiles, runtime, task?.runId]);
   const list = {
     sessions,
     query: sessionQuery,
@@ -1229,6 +1236,18 @@ export default function App() {
     draftScope: selectedWorkspace && workspaceKey(selectedWorkspace),
     drafts,
     selected: sessionId,
+    selectedStatus:
+      online && !sessionLoading && task
+        ? approvals.length || runtime === "awaiting_confirmation"
+          ? "需要处理"
+          : isRunning(runtime)
+            ? "进行中"
+            : runtime === "completed"
+              ? "已完成"
+              : runtime === "error"
+                ? "需要处理"
+                : undefined
+        : undefined,
     open: (id: string) => {
       void run(() => openSession(id));
     },
@@ -1287,18 +1306,8 @@ export default function App() {
     void run(() => refreshSessions(client.current, target));
   }
   function toolTabs(inSheet = false) {
-    return (
+    const content = (
       <View style={inSheet ? styles.actionGrid : styles.surfaces}>
-        {!inSheet && (
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityLabel={t("Session list")}
-            style={styles.surface}
-            onPress={() => panels.current?.show("center")}
-          >
-            <Text style={styles.surfaceText}>{t("Sessions")}</Text>
-          </Pressable>
-        )}
         {tools.map((kind) => (
           <Pressable
             key={kind}
@@ -1315,9 +1324,10 @@ export default function App() {
               pressed && styles.menuPressed,
             ]}
           >
-            {inSheet && (
-              <Icon name={kind === "files" ? "folder" : "changes"} size={20} />
-            )}
+            <Icon
+              name={kind === "files" ? "folder" : "changes"}
+              size={inSheet ? 20 : 16}
+            />
             <Text
               style={
                 inSheet
@@ -1332,8 +1342,25 @@ export default function App() {
             </Text>
           </Pressable>
         ))}
+        {!inSheet && (
+          <Pressable accessibilityRole="button" accessibilityLabel="添加工作区工具"
+            style={styles.surface} onPress={()=>showSheet("tools")}>
+            <Icon name="plus" size={15} />
+          </Pressable>
+        )}
+        {!inSheet && (
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityLabel={t("Session list")}
+            style={styles.closeTools}
+            onPress={() => panels.current?.show("center")}
+          >
+            <Icon name="close" size={17} />
+          </Pressable>
+        )}
       </View>
     );
+    return content;
   }
   const pendingHere =
     pending?.hostId === host?.id && pending?.sessionId === sessionId;
@@ -1447,6 +1474,7 @@ export default function App() {
                           workspaceId={workspaceId}
                           remote={client.current}
                           online={online}
+                          onTotals={setReviewTotals}
                           active={panel === "right" && currentTool === "git"}
                         />
                       </Retained>
@@ -1768,6 +1796,18 @@ export default function App() {
                     }
                     active={panel === "center" && !sheet && !settings}
                     navigation={{
+                      session: sessions.find((item) => item.id === sessionId),
+                      workspaceName: selectedWorkspace?.name,
+                      diffStat: canReview && !editingFiles ? reviewTotals : undefined,
+                      changes: tools.includes("git")
+                        ? () => {
+                            setSurface("git");
+                            panels.current?.show("right");
+                          }
+                        : undefined,
+                      openFiles: currentTool
+                        ? () => panels.current?.show("right")
+                        : undefined,
                       sessions: () => panels.current?.show("left"),
                       create: () => createChat(),
                       more: () => showSheet("more"),
@@ -2211,24 +2251,31 @@ const useStyles = themedStyles((c) => ({
   },
   toolLabel: { fontSize: 13, fontWeight: "500", color: c.ink },
   route: { flex: 1, minHeight: 0, minWidth: 0 },
+  closeTools: {
+    marginLeft: "auto",
+    width: 44,
+    height: 34,
+    justifyContent: "center",
+    alignItems: "center",
+  },
   surfaces: {
     flexDirection: "row",
-    paddingHorizontal: 14,
-    paddingTop: 5,
-    paddingBottom: 6,
-    gap: 5,
+    alignItems: "center",
+    paddingHorizontal: 6,
+    gap: 3,
     borderBottomWidth: 1,
     borderColor: c.line,
   },
   surface: {
-    minHeight: 44,
-    minWidth: 72,
-    paddingHorizontal: 18,
+    paddingHorizontal: 10,
+    minHeight: 28,
+    flexDirection: "row",
+    gap: 6,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 10,
+    borderRadius: 6,
   },
-  surfaceSelected: { backgroundColor: c.bubble },
+  surfaceSelected: { backgroundColor: c.dark ? "#272A29" : "#ebedef" },
   surfaceText: { color: c.muted, fontSize: 14 },
   surfaceTextSelected: { color: c.ink, fontWeight: "600" },
   safe: { flex: 1, backgroundColor: c.canvas },

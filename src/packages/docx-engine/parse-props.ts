@@ -1,5 +1,7 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0 (0688a850). Modified by Native Science for DW-001 table borders.
 // Pure XML -> value readers for paragraph, run and table-cell properties
 // (no document context, no recursion into block builders).
+import { eqLayoutOf } from './eq-field'
 import {
   attrsOf,
   childrenOf,
@@ -30,6 +32,7 @@ import type {
   Run,
   TableBorders,
   TableModel,
+  CellBorder,
   ThemeColors,
   ThemeFonts,
 } from './types'
@@ -62,20 +65,21 @@ export function hasLayoutRunContent(node: XNode): boolean {
 }
 
 /**
- * Cross-paragraph comment range endpoints: comment ids where only one end falls in this
- * paragraph (the other end is in a different paragraph). Ranges fully within one
- * paragraph are handled by run.commentIds; this only catches cross-paragraph ones so a
- * paragraph rebuild does not leave orphaned commentRangeEnd/Start markers.
+ * Preserve cross-paragraph endpoints and ranges without any run to carry them.
+ * Adapted from GenOffice 0688a850 (Mainfunc, Inc., Apache-2.0).
  */
-export function crossParaCommentMarkers(xml: string): {
+export function crossParaCommentMarkers(xml: string, carriedByRuns?: ReadonlySet<string>): {
   commentStarts: string[] | undefined
   commentEnds: string[] | undefined
 } {
   const ids = (re: RegExp) => [...xml.matchAll(re)].map((m) => m[1])
-  const starts = ids(/<w:commentRangeStart [^>]*w:id="([^"]+)"/g)
-  const ends = ids(/<w:commentRangeEnd [^>]*w:id="([^"]+)"/g)
-  const onlyStarts = starts.filter((id) => !ends.includes(id))
-  const onlyEnds = ends.filter((id) => !starts.includes(id))
+  const starts = ids(/<w:commentRangeStart\b[^>]*\bw:id\s*=\s*["']([^"']+)["']/g)
+  const ends = ids(/<w:commentRangeEnd\b[^>]*\bw:id\s*=\s*["']([^"']+)["']/g)
+  const around = carriedByRuns
+    ? starts.filter((id) => ends.includes(id) && !carriedByRuns.has(id))
+    : []
+  const onlyStarts = [...starts.filter((id) => !ends.includes(id)), ...around]
+  const onlyEnds = [...ends.filter((id) => !starts.includes(id)), ...around]
   return {
     commentStarts: onlyStarts.length ? onlyStarts : undefined,
     commentEnds: onlyEnds.length ? onlyEnds : undefined,
@@ -360,8 +364,10 @@ export function ptabDisplayStops(pNode: XNode): import('./types').TabStop[] {
  */
 /** paragraphs whose only fields are XE / REF stay editable (extractRuns round-trips them) */
 /** Simple instructions foldable into an editable inline-field run (the cached result is the display text) */
+export const MERGEFIELD_INSTR_RE = /^\s*MERGEFIELD\s+(?:"([^"]*)"|(\S+))/
+
 export const SIMPLE_INLINE_FIELD_RE =
-  /^\s*(DATE|TIME|CREATEDATE|SAVEDATE|NUMPAGES|FILENAME|AUTHOR|PAGE)\b/
+  /^\s*(DATE|TIME|CREATEDATE|SAVEDATE|NUMPAGES|FILENAME|AUTHOR|PAGEREF|PAGE)\b|^\s*SEQ\s+(?!MT(?:Eqn|Chap|Section))[\p{L}_][\p{L}\p{N}_]*(?:\s+\\(?:[cn]|r\s+\d{1,6}|\*\s+(?:ARABIC|ROMAN|roman|ALPHABETIC|alphabetic)))*\s*$/u
 
 /** Zotero Word fields. Their cached result is the visible citation/bibliography text. */
 export const ZOTERO_INLINE_FIELD_RE = /^\s*(?:ADDIN\s+)?(?:ZOTERO_|CSL_)(?:ITEM|BIBL|TEMP)\b/i
@@ -386,7 +392,75 @@ export function onlyOleFields(xml: string): boolean {
   )
 }
 
+// Word may size each part of an enclosure separately. Join only the code
+// runs belonging to one complete, non-nested field before classification.
+function layoutInstructions(xml: string): string[] | null {
+  const codes: string[] = []
+  let code: string | null = null
+  let result = false
+  for (const token of xml.matchAll(/<w:fldChar\b[^>]*\bw:fldCharType=["'](begin|separate|end)["'][^>]*>|<w:instrText\b[^>]*>([\s\S]*?)<\/w:instrText>/g)) {
+    if (token[1] === 'begin') {
+      if (code !== null) return null
+      code = ''
+      result = false
+    } else if (code === null) return null
+    else if (token[1] === 'separate') result = true
+    else if (token[1] === 'end') {
+      codes.push(code)
+      code = null
+    } else if (result) return null
+    else code += decodeEntities(token[2])
+  }
+  return code === null ? codes : null
+}
+
 export function onlyXeFields(xml: string): boolean {
+  // This editor has no inline lock attribute. Keep locked fields verbatim,
+  // including their cached values, so F9 and adjacent edits cannot unlock them.
+  if (/\bw:fldLock\s*=\s*["'](?:1|true|on)["']/i.test(xml)) return false
+  // A simple caption may share its paragraph with other fields. The run
+  // reader can retain only one cached format, never nested field boundaries.
+  if (/<w:instrText\b[^>]*>\s*SEQ\s/.test(xml)) {
+    if (/<w:(?:ins|del|moveFrom|moveTo|fldSimple|fldData|object|drawing|sdt)\b/.test(xml))
+      return false
+    // The native equation template places one inline math atom before the
+    // bookmarked number, never inside the SEQ instruction or cached result.
+    if (xml.includes('<m:oMath')) {
+      const close = xml.indexOf('</m:oMath>')
+      if (
+        close < 0 ||
+        close >= xml.indexOf('<w:fldChar') ||
+        xml.indexOf('<w:bookmarkStart', close) < 0 ||
+        xml.indexOf('<w:bookmarkEnd', xml.lastIndexOf('<w:fldChar')) < 0 ||
+        xml.includes('<m:oMathPara') ||
+        xml.indexOf('<m:oMath') !== xml.lastIndexOf('<m:oMath') ||
+        xml.indexOf('<w:instrText') !== xml.lastIndexOf('<w:instrText') ||
+        !/<w:instrText\b[^>]*>\s*SEQ NSeqEq[1-9]\d{0,5}(?: \\r [1-9]\d{0,5})?\s*<\/w:instrText>/.test(xml)
+      )
+        return false
+    }
+    let state: 'out' | 'code' | 'result' = 'out'
+    let codes = 0
+    let results = 0
+    for (const m of xml.matchAll(/<w:(fldChar|instrText|t)\b[^>]*>/g)) {
+      if (m[1] === 'instrText') {
+        if (state !== 'code' || ++codes > 1) return false
+      } else if (m[1] === 't') {
+        if (state === 'code' || (state === 'result' && ++results > 1)) return false
+      } else {
+        const kind = /\bw:fldCharType="([^"]+)"/.exec(m[0])?.[1]
+        if (kind === 'begin' && state === 'out') {
+          codes = results = 0
+          state = 'code'
+        } else if (kind === 'separate' && state === 'code' && codes === 1) {
+          state = 'result'
+        } else if (kind === 'end' && state === 'result' && results === 1) {
+          state = 'out'
+        } else return false
+      }
+    }
+    if (state !== 'out') return false
+  }
   // fldSimple instructions fold too (extractRuns turns XE / REF / simple
   // fields into the same runs as the fldChar form); one without w:instr can't
   const simple = [...xml.matchAll(/<w:fldSimple\b([^>]*)>/g)].map(
@@ -397,22 +471,36 @@ export function onlyXeFields(xml: string): boolean {
   if (instrs.length === 0 && simple.length === 0) return false
   const simpleOk = simple.every((raw) => {
     const text = decodeEntities(raw!)
-    return /^\s*XE[\s"]/.test(text) || /^\s*REF\s/.test(text) || SIMPLE_INLINE_FIELD_RE.test(text)
+    // Preserve w:fldSimple SEQ verbatim. It may contain nested or mixed-format results.
+    if (/^\s*SEQ\s/.test(text)) return false
+    return (
+      /^\s*XE[\s"]/.test(text) ||
+      /^\s*T[AC]\s+\S/.test(text) ||
+      /^\s*REF\s/.test(text) ||
+      SIMPLE_INLINE_FIELD_RE.test(text) ||
+      MERGEFIELD_INSTR_RE.test(text)
+    )
   })
   if (!simpleOk) return false
   let checkboxInstrs = 0
-  const ok = instrs.every((fragment) => {
-    const text = decodeEntities(fragment.replace(/<[^>]+>/g, ''))
+  const codes = /<w:instrText\b[^>]*>\s*EQ\b/i.test(xml)
+    ? layoutInstructions(xml)
+    : instrs.map((fragment) => decodeEntities(fragment.replace(/<[^>]+>/g, '')))
+  if (!codes) return false
+  const ok = codes.every((text) => {
     if (/^\s*FORMCHECKBOX\s*$/.test(text)) {
       checkboxInstrs++
       return true
     }
     return (
       /^\s*XE[\s"]/.test(text) ||
+      /^\s*T[AC]\s+\S/.test(text) ||
       /^\s*REF\s/.test(text) ||
       ZOTERO_INLINE_FIELD_RE.test(text) ||
       SIMPLE_INLINE_FIELD_RE.test(text) ||
-      convertibleHyperlink(text) !== null
+      MERGEFIELD_INSTR_RE.test(text) ||
+      convertibleHyperlink(text) !== null ||
+      eqLayoutOf(text) !== null
     )
   })
   if (!ok) return false
@@ -886,8 +974,10 @@ function sameStyle(a: Run, b: Run): boolean {
   if (a.refField !== undefined || b.refField !== undefined) return false
   if (a.instrField !== undefined || b.instrField !== undefined) return false
   if (a.sdtCheckboxXml !== undefined || b.sdtCheckboxXml !== undefined) return false
-  if (a.math || b.math) return false
-  if (a.sym || b.sym) return false
+  if (a.math || b.math || a.eqLayout || b.eqLayout) return false
+  if (a.mathTypeFieldXml !== undefined || b.mathTypeFieldXml !== undefined) return false
+  if (a.sym || b.sym || a.symbolSource || b.symbolSource) return false
+  if (a.symbolFallbackFont !== b.symbolFallbackFont) return false
   if (a.ruby || b.ruby) return false
   if (a.image || b.image) return false
   return (
@@ -907,6 +997,12 @@ function sameStyle(a: Run, b: Run): boolean {
     a.vertAlign === b.vertAlign &&
     (a.link?.href ?? '') === (b.link?.href ?? '') &&
     (a.link?.rId ?? '') === (b.link?.rId ?? '') &&
+    a.link?.anchor === b.link?.anchor &&
+    a.link?.tooltip === b.link?.tooltip &&
+    a.link?.history === b.link?.history &&
+    a.link?.targetFrame === b.link?.targetFrame &&
+    a.link?.docLocation === b.link?.docLocation &&
+    a.link?.plain === b.link?.plain &&
     (a.commentIds ?? []).join(',') === (b.commentIds ?? []).join(',') &&
     sameRevision(a.ins, b.ins) &&
     sameRevision(a.del, b.del)
@@ -928,6 +1024,14 @@ function blendHex(fg: string, bg: string, ratio: number): string {
       .toString(16)
       .padStart(2, '0')
   return (mix(0) + mix(2) + mix(4)).toUpperCase()
+}
+
+export function shdPatternOf(shd: XNode): { val: string; color?: string } | undefined {
+  const a = attrsOf(shd)
+  const val = a['w:val']
+  if (!val || val === 'clear' || val === 'nil') return undefined
+  const color = a['w:color'] && a['w:color'] !== 'auto' ? stripHash(a['w:color']) : undefined
+  return { val, ...(color ? { color } : {}) }
 }
 
 /**
@@ -1023,7 +1127,11 @@ function borderLinesOf(node: XNode | undefined, withInside: boolean): TableBorde
     if (!a['w:val']) continue
     borders[side] = {
       style: a['w:val'],
-      ...(a['w:sz'] ? { szEighths: Number(a['w:sz']) || undefined } : {}),
+      ...(a['w:themeColor'] ? {
+        themeColor: a['w:themeColor'], themeTint: a['w:themeTint'], themeShade: a['w:themeShade'],
+        declaredColor: a['w:color'],
+      } : {}),
+      ...(a['w:sz'] && Number.isFinite(Number(a['w:sz'])) ? { szEighths: Number(a['w:sz']) } : {}),
       ...(a['w:color'] ? { color: stripHash(a['w:color']) } : {}),
     }
   }
@@ -1054,11 +1162,12 @@ export function paraBorderSidesOf(
     if (!el) continue
     const a = attrsOf(el)
     const val = a['w:val']
+    const line: ParaBorderLine = {}
     if (val === 'none' || val === 'nil') {
-      sides[ch] = null
+      const space = parseInt(a['w:space'] ?? '', 10)
+      sides[ch] = Number.isFinite(space) && space > 0 ? { none: true, spacePt: space } : null
       continue
     }
-    const line: ParaBorderLine = {}
     const themed =
       theme && a['w:themeColor']
         ? resolveThemeColor(a['w:themeColor'], theme, a['w:themeTint'], a['w:themeShade'])
@@ -1069,33 +1178,49 @@ export function paraBorderSidesOf(
     if (Number.isFinite(sz) && sz > 0) line.szPt = sz / 8
     const space = parseInt(a['w:space'] ?? '', 10)
     if (Number.isFinite(space) && space > 0) line.spacePt = space
+    if (val && val !== 'single') line.val = val
+    if (a['w:shadow'] !== undefined && isOn(a['w:shadow'])) line.shadow = true
+    if (a['w:frame'] !== undefined && isOn(a['w:frame'])) line.frame = true
     sides[ch] = line
   }
   return Object.keys(sides).length > 0 ? sides : undefined
 }
 
 /** model form of the sides: drawn "tblr" subset + declared look, reset sides apart */
-export function paraBordersOf(
-  sides: ParaBorderSides,
-): Pick<ParaFormat, 'borders' | 'borderLines' | 'borderReset'> {
-  const out: Pick<ParaFormat, 'borders' | 'borderLines' | 'borderReset'> = {}
+export type ParaBorderModel = Pick<
+  ParaFormat,
+  'borders' | 'borderLines' | 'borderReset' | 'borderPad'
+>
+
+export function paraBordersOf(sides: ParaBorderSides): ParaBorderModel {
+  const out: ParaBorderModel = {}
   let borders = ''
   let reset = ''
   const lines: NonNullable<ParaFormat['borderLines']> = {}
+  const pad: NonNullable<ParaFormat['borderPad']> = {}
   for (const ch of ['t', 'b', 'l', 'r'] as const) {
     const line = sides[ch]
     if (line === undefined) continue
-    if (line === null) {
+    if (line === null || line.none) {
       reset += ch
+      if (line?.spacePt) pad[ch] = line.spacePt
       continue
     }
     borders += ch
-    if (line.color !== undefined || line.szPt !== undefined || line.spacePt !== undefined)
+    if (
+      line.color !== undefined ||
+      line.szPt !== undefined ||
+      line.spacePt !== undefined ||
+      line.val !== undefined ||
+      line.shadow ||
+      line.frame
+    )
       lines[ch] = line
   }
   if (borders) out.borders = borders
   if (borders && Object.keys(lines).length > 0) out.borderLines = lines
   if (reset) out.borderReset = reset
+  if (Object.keys(pad).length > 0) out.borderPad = pad
   return out
 }
 
@@ -1123,24 +1248,33 @@ export function mergedBorderLinesOf(
   parent: XNode | undefined,
   tag: string,
   withInside: true,
+  theme?: ThemeColors | null,
 ): TableBorders | undefined
 
 export function mergedBorderLinesOf(
   parent: XNode | undefined,
   tag: string,
   withInside: false,
+  theme?: ThemeColors | null,
 ): CellBorders | undefined
 
 export function mergedBorderLinesOf(
   parent: XNode | undefined,
   tag: string,
   withInside: boolean,
+  theme?: ThemeColors | null,
 ): TableBorders | undefined {
   if (!parent) return undefined
   let merged: TableBorders | undefined
   for (const node of findChildren(parent, tag)) {
     const b = borderLinesOf(node, withInside as true)
-    if (b) merged = { ...merged, ...b }
+    if (!b) continue
+    for (const edge of Object.values(b) as CellBorder[]) {
+      if (!edge.themeColor) continue
+      const resolved = theme && resolveThemeColor(edge.themeColor, theme, edge.themeTint, edge.themeShade)
+      if (resolved) edge.color = resolved
+    }
+    merged = { ...merged, ...b }
   }
   return merged
 }

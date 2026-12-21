@@ -1,3 +1,7 @@
+import { mathTypeLabels } from './math-type-labels'
+import { SectionEndnotesExtension } from './section-endnotes'
+import { FormattingMarksExtension } from './formatting-marks'
+import { DocEqLayout } from './eq-layout'
 import { Editor, Extension, Node } from '@tiptap/core'
 import type { ChainedCommands, RawCommands } from '@tiptap/core'
 import { Gapcursor, UndoRedo } from '@tiptap/extensions'
@@ -14,6 +18,9 @@ import {
   type Transaction,
 } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { blankRowBreaks } from './blank-row-breaks'
+import { isSongFace, latinPadScale } from '../text-layout/mixed-script'
+import { addRtlSeparators } from './rtl-separators'
 import { appendsAtEnd, touchedTopLevelBlocks } from './touched-blocks'
 import { installProseMirrorPerf } from './prosemirror-perf'
 import type { EditorView } from '@tiptap/pm/view'
@@ -34,10 +41,12 @@ import {
   cjkDeclaredLineFactor,
   cjkScriptRanges,
   cssAutoLineMult,
+  cssLeadTop,
   cssFontFamily,
   cssRunFontFamily,
   cssGridSpacingPt,
   cssLineHeight,
+  isCjk,
   isCjkFontName,
   lineHeightFactor,
   symbolBulletLinePt,
@@ -55,8 +64,9 @@ import {
 } from '../line-metrics'
 import { textAlignDecl } from './text-effects'
 import { noteMarkText } from '../note-format'
-import { t } from '../i18n/locale'
+import { getLang, t } from '../i18n/locale'
 import {
+  runPictureAltOf,
   ommlToMathML,
   parseLazyMediaUrl,
   patchMathTokens,
@@ -82,6 +92,7 @@ import {
   type ParaFrame,
   type TextFlowDirection,
 } from '@genoffice/docx-engine'
+import { planStrayTab } from '../text-layout/stray-tab-stop'
 import {
   bulletMarkerScale,
   computeListMarkerInfos,
@@ -90,9 +101,22 @@ import {
 } from './numbering'
 import { symbolFontCovers } from '../font-check'
 import { dropActiveSubEditor, notifySubEditorState, setActiveSubEditor } from './active-editor'
-import { type BorderLine, borderDrawnPx, borderTruePx } from './border-metrics'
-import { borderLineCss, paraBorderCss, paraBorderPadding, paraBorderPaddingDecls } from './hf-dom'
-import { paraFrameCss } from './para-frame'
+import { type BorderLine, cellDiagonalCss, borderDrawnPx, borderTruePx } from './border-metrics'
+import { borderLineCss } from './hf-dom'
+import {
+  PARA_BORDER_SHADOW,
+  paraBorderCss,
+  paraBorderLinesWithPad,
+  paraBorderOutset,
+  paraBorderOutsetDecls,
+  paraBorderPadding,
+  paraBorderPaddingDecls,
+  paraBorderShadowDecls,
+  type ParaBorderSideLines,
+} from './para-border-css'
+import { shadingHatchCss } from './shading-hatch'
+import { paraFrameCss, type FrameTextSide } from './para-frame'
+import { FrameGroupExtension } from './frame-group'
 
 installProseMirrorPerf()
 
@@ -106,7 +130,9 @@ import {
 import {
   DK_SIDE,
   darkPageColor,
+  darkPageBorderCss,
   dkBackground,
+  dkBackgroundImage,
   dkBorder,
   dkColor,
   dkTableBorders,
@@ -131,7 +157,11 @@ import { TableHandle } from './table-handle'
 import { TRACK_IGNORE, TrackChangesExtension } from './revisions'
 import { inlineToRuns, runsToInline, textboxParaSignature, type PmNode as PmJson } from './convert'
 import { inlineMathML } from './equation'
+import { mathWrapStyle, observeMathWrap } from './math-wrap'
+import { tableRowDrag } from './table-row-drag'
+import { tableColumnDrag } from './table-column-drag'
 import { constrainTableWidthAtCell } from './table-sizing'
+import { tableAccessPlugin } from './table-ops'
 
 /**
  * Custom schema mirroring the docx-engine Block model 1:1.
@@ -151,6 +181,8 @@ import {
   renderTextboxSpec,
   runSpanSpecs,
   textboxBoxStyle,
+  textboxCjkClass,
+  textboxFloatPlacement,
   textboxIsFilled,
   wireChartEditing,
 } from './protected-render'
@@ -188,11 +220,19 @@ import {
   WsRunLineHeightExtension,
 } from './decoration-extensions'
 import { JustifyShrinkExtension } from './justify-shrink'
+import { CellFitTextExtension } from './cell-fit-text'
 import { CjkPunctShrinkExtension } from './cjk-punct-shrink'
 import { AutoDirectionExtension } from './direction'
+import { FloatTableSpacingExtension } from './float-table-spacing'
+import { selectionHighlightOverlay } from './selection-highlight'
+import { CrossCellDrag } from './cross-cell-drag'
 import { InactiveSelectionExtension } from './inactive-selection'
 import { AiQueueAnchorsExtension } from './ai-queue-anchors'
 import { HeadingFolding } from './heading-folding'
+import { NumberRefsExtension } from './number-refs'
+import { MergePreviewExtension } from './merge-preview'
+import { FieldCodesExtension } from './field-codes'
+import { addCheckboxGlyphs, CHECKBOX_FACTOR, usesCheckboxFace } from './checkbox-glyphs'
 import { CheckboxToggleExtension } from './checkbox-toggle'
 import { PageGapNavExtension } from './page-gap-nav'
 import { F8ExtendSelectionExtension } from './extend-selection'
@@ -203,10 +243,12 @@ import { TrailingTableExitExtension } from './trailing-table-exit'
 import { moveBlocks } from './move-block'
 import {
   foldQuarterTurnMargins,
+  runPicturePaintDecls,
   pictureTransformFns,
   quarterTurnInsetPx,
   quarterTurnMarginCss,
 } from './image-rotation'
+import { wrapGroupDecos } from './wrap-group'
 export * from './marks'
 export * from './decoration-extensions'
 
@@ -249,6 +291,7 @@ const anchorAttrs = {
   /** render-only RTL inferred from run w:rtl / RTL script when w:bidi is absent
       (HTML-converted docs); align is the visual value as-is, never saved */
   bidiInferred: { default: false },
+  bidiInherited: { default: false },
   /** CJK↔Latin letters auto spacing (w:autoSpaceDE); null = Word default on */
   autoSpaceDE: { default: null as boolean | null },
   /** CJK↔digits auto spacing (w:autoSpaceDN); null = Word default on */
@@ -260,6 +303,8 @@ const anchorAttrs = {
   /** paragraph-style chain w:lang w:eastAsia; runs without their own value inherit it */
   eaLang: { default: null as string | null },
   shadingFill: { default: null as string | null },
+  shadingPattern: { default: null as string | null },
+  borderPad: { default: null as string | null },
   /** display-only pattern-shading blend (w:shd pctNN); never saved back */
   shadingDisplay: { default: null as string | null },
   /** explicit w:shd fill=auto: cancels the style's shading (display-only) */
@@ -282,6 +327,7 @@ const anchorAttrs = {
   dropCap: { default: null as string | null },
   /** positioned frame: JSON ParaFrame (w:framePr with a width) */
   frame: { default: null as string | null },
+  frameTextSide: { default: null as string | null },
   /** w:pPr w:textDirection: tbRl | tbRlV | btLr (rendered inside frames) */
   textDirection: { default: null as string | null },
   /** SDT shell: JSON SdtShell (alias, tag, controlType, openXml, closeXml) */
@@ -365,8 +411,12 @@ function latinParaFactor(
     // ascii face, so an eastAsia-only declaration (attrs.font) must not drag
     // its factor onto a Latin line (EA "Arial Unicode MS" = 1.74, sample 13)
     const family = attrs?.fontAscii as string | null | undefined
-    if (family) declaredMax = Math.max(declaredMax, lineHeightFactor(family))
-    else undeclared = true
+    if (family) {
+      const factor = /^segoe ui symbol$/i.test(family) && usesCheckboxFace(child)
+        ? CHECKBOX_FACTOR
+        : lineHeightFactor(family)
+      declaredMax = Math.max(declaredMax, factor)
+    } else undeclared = true
     return false
   })
   if (declaredMax <= 0) return scriptVar
@@ -466,7 +516,7 @@ type RunFactorRange = { from: number; to: number; style: string }
  * boxes on the line, so a line grows only when a CJK stretch lands on it.
  * Pure-CJK paragraphs keep the paragraph-level factor. exact lines never lift.
  */
-function perLineFactors(node: PmNode): { strut: string; runs: RunFactorRange[] } | null {
+function perLineFactors(node: PmNode): { strut: string; runs: RunFactorRange[]; song: boolean } | null {
   const text = node.textContent
   if (node.attrs.lineRule === 'exact' || !textHasCjk(text) || !textHasLatinInk(text)) return null
   const scriptVar = paraLineFactorCss(text)
@@ -476,6 +526,7 @@ function perLineFactors(node: PmNode): { strut: string; runs: RunFactorRange[] }
     node.attrs.lineSpacing ? Number(node.attrs.lineSpacing) : undefined,
   )
   const runs: RunFactorRange[] = []
+  let song = true
   let offset = 0
   node.forEach((child) => {
     if (child.isText && child.text) {
@@ -484,18 +535,19 @@ function perLineFactors(node: PmNode): { strut: string; runs: RunFactorRange[] }
         mark?.attrs.eaSlotEmpty === true
           ? null
           : ((mark?.attrs.font ?? mark?.attrs.fontAscii) as string | null | undefined)
+      if (!isSongFace(family)) song = false
       const factor =
         family && isCjkFontName(family)
           ? String(cjkDeclaredLineFactor(family) ?? lineHeightFactor(family))
           : scriptVar
-      const style = `--doc-line-factor:${factor}${lh ? `;line-height:${lh}` : ''}`
+      const style = `--doc-line-factor:${isSongFace(family) ? 1.3 : factor}${lh ? `;line-height:${lh}` : ''}`
       for (const r of cjkScriptRanges(child.text)) {
         runs.push({ from: offset + r.from, to: offset + r.to, style })
       }
     }
     offset += child.nodeSize
   })
-  return { strut: latinParaFactor(node, 'var(--doc-line-factor-latin,1.2)', true), runs }
+  return { strut: latinParaFactor(node, 'var(--doc-line-factor-latin,1.2)', true), runs, song }
 }
 
 /**
@@ -524,11 +576,14 @@ const CLIPBOARD_PARA_ATTR_TYPES: Record<string, 'string' | 'number' | 'boolean'>
   pageBreakBefore: 'boolean',
   bidi: 'boolean',
   bidiInferred: 'boolean',
+  bidiInherited: 'boolean',
   autoSpace: 'boolean',
   wordWrap: 'boolean',
   overflowPunct: 'boolean',
   eaLang: 'string',
   shadingFill: 'string',
+  shadingPattern: 'string',
+  borderPad: 'string',
   shadingDisplay: 'string',
   shadingClear: 'boolean',
   borderReset: 'string',
@@ -541,6 +596,7 @@ const CLIPBOARD_PARA_ATTR_TYPES: Record<string, 'string' | 'number' | 'boolean'>
   tabStops: 'string',
   dropCap: 'string',
   frame: 'string',
+  frameTextSide: 'string',
   textDirection: 'string',
   // docListItem identity (paragraphs never set them; ProseMirror drops attrs
   // unknown to the parsing node type). numId stays out: a pasted copy pointing
@@ -557,7 +613,10 @@ function clipboardParaPayload(attrs: Record<string, unknown>): string | null {
     if (v == null) continue
     // false IS meaningful for snapToGrid/autoSpace (explicit opt-out); for the
     // false-by-default flags it's just the default and stays out of the payload
-    if (v === false && (key === 'pageBreakBefore' || key === 'bidi' || key === 'bidiInferred')) {
+    if (
+      v === false &&
+      (key === 'pageBreakBefore' || key === 'bidi' || key === 'bidiInferred' || key === 'bidiInherited')
+    ) {
       continue
     }
     clip[key] = v
@@ -667,9 +726,12 @@ function blockAttrs(
       styles.push('word-break:keep-all', 'overflow-wrap:anywhere')
     }
     styles.push(`--doc-line-factor:${paraLineFactor(node)}`)
+    const cjk = textHasCjk(node.textContent)
+    if (cjk) styles.push('--doc-lead-gap:0px')
     const fam = paraDeclaredFontFamily(node)
     if (fam) styles.push(`font-family:${fam}`)
     else if (paraMixedDeclaredCjk(node)) classes.push('doc-grid-strut')
+    else if (cjk) classes.push('doc-ea-strut')
     // Word's line strut follows run sizes; without this the paragraph inherits the
     // body size (often larger than table-cell runs) and every line box inflates.
     // Mixed sizes shrink-only, a uniform run size sizes every line (strutFontCss)
@@ -696,10 +758,16 @@ function blockAttrs(
   const lineSpacing = node.attrs.lineSpacing ? Number(node.attrs.lineSpacing) : undefined
   const lh = cssLineHeight(lineRule, lineRawTwips, lineSpacing)
   if (lh) styles.push(`line-height:${lh}`)
+  if (lineRule === 'exact' && lineRawTwips) {
+    styles.push(`--doc-lh-cap:${(lineRawTwips / 20).toFixed(1)}pt`)
+  } else if (lineRule === 'atLeast') styles.push('--doc-lh-cap:initial')
+  const leadTop = cssLeadTop(lineRule, lineRawTwips, lineSpacing)
+  if (leadTop) styles.push(`--doc-lead-top:${leadTop}`)
   // grid-doc span snapping (doc-style-css): fixed-height lines opt out (atLeast
   // never snaps, including the line="0" opt-out form), multiples scale
   if ((lineRule === 'exact' && lineRawTwips) || lineRule === 'atLeast') {
     classes.push('doc-lh-fixed')
+    if (lineRule === 'exact') classes.push('doc-lh-exact')
     attrs['class'] = classes.join(' ')
   } else {
     const mult =
@@ -757,38 +825,64 @@ function blockAttrs(
   if (node.attrs.contextualSpacing === true) classes.push('ctx-sp')
   else if (node.attrs.contextualSpacing === false) classes.push('ctx-sp-off')
   if (classes.length > 0) attrs['class'] = classes.join(' ')
-  const shdBg = node.attrs.shadingDisplay ?? node.attrs.shadingFill
+  const hatch = paraHatchCss(node.attrs.shadingPattern)
+  const shdBg = hatch
+    ? node.attrs.shadingFill
+    : (node.attrs.shadingDisplay ?? node.attrs.shadingFill)
+  if (hatch) styles.push(`background-image:${hatch}`, `--dk-hatch:${darkPageBorderCss(hatch)}`)
   // authored colors stay the declaration; the --dk-* twins feed the dark page (dark-page.ts)
-  if (shdBg) styles.push(`background-color:#${shdBg}`, dkBackground(`#${shdBg}`))
-  else if (node.attrs.shadingClear) styles.push('background-color:transparent')
-  const ink = fillInk(shdBg ? String(shdBg) : null)
+  if (shdBg)
+    styles.push(
+      `background-color:#${shdBg}`,
+      dkBackground(`#${shdBg}`),
+      `--pbdr-fill:#${shdBg}`,
+      `box-shadow:${PARA_BORDER_SHADOW}`,
+    )
+  else if (node.attrs.shadingClear)
+    styles.push('background-color:transparent', '--pbdr-fill:transparent')
+  const inkFill = node.attrs.shadingDisplay ?? shdBg
+  const ink = fillInk(inkFill ? String(inkFill) : null)
   if (ink) attrs['data-ink'] = ink
-  if (node.attrs.borders) {
-    const borders = String(node.attrs.borders)
-    let borderLines: Partial<Record<string, { color?: string; szPt?: number; spacePt?: number }>> =
-      {}
-    if (node.attrs.borderLines) {
-      try {
-        borderLines = JSON.parse(String(node.attrs.borderLines))
-      } catch {
-        /* malformed attr: fall back to legacy line */
-      }
+  const borderPad = parseJsonAttr<Partial<Record<'t' | 'b' | 'l' | 'r', number>>>(
+    node.attrs.borderPad,
+  )
+  if (node.attrs.borderReset) {
+    for (const side of ['top', 'bottom', 'left', 'right'] as const) {
+      const key = DK_SIDE[side]
+      if (!String(node.attrs.borderReset).includes(key)) continue
+      styles.push(`border-${side}:none`)
+      // list items indent through padding-inline-start, so their reset l/r sides keep it
+      if ((!listGeometry || side === 'top' || side === 'bottom') && !borderPad?.[key])
+        styles.push(`padding-${side}:0`)
     }
+  }
+  if (node.attrs.borders || borderPad) {
+    const borders = String(node.attrs.borders ?? '')
+    const borderLines = paraBorderLinesWithPad(
+      parseJsonAttr<ParaBorderSideLines>(node.attrs.borderLines),
+      borderPad,
+    )
     for (const side of ['top', 'bottom', 'left', 'right'] as const) {
       const key = DK_SIDE[side]
       if (!borders.includes(key)) continue
-      const line = paraBorderCss(borderLines[key])
+      const line = paraBorderCss(borderLines[key] ?? undefined)
       styles.push(`border-${side}:${line}`, dkBorder(key, line))
     }
-    styles.push(...paraBorderPaddingDecls(paraBorderPadding(borders, borderLines)))
-  }
-  if (node.attrs.borderReset) {
-    for (const side of ['top', 'bottom', 'left', 'right'] as const) {
-      if (!String(node.attrs.borderReset).includes(DK_SIDE[side])) continue
-      styles.push(`border-${side}:none`)
-      // list items indent through padding-inline-start, so their reset l/r sides keep it
-      if (!listGeometry || side === 'top' || side === 'bottom') styles.push(`padding-${side}:0`)
+    const padding = paraBorderPadding(borders, borderLines)
+    // list items indent through padding-inline-start; a border must not replace it
+    if (listGeometry) {
+      delete padding.paddingLeft
+      delete padding.paddingRight
     }
+    styles.push(...paraBorderPaddingDecls(padding), ...paraBorderShadowDecls(borderLines))
+    const outset = paraBorderOutset(borders, borderLines)
+    if (outset)
+      styles.push(
+        ...paraBorderOutsetDecls(styles, outset, {
+          rtl: styles.includes('direction:rtl'),
+          list: listGeometry,
+        }),
+      )
   }
   // a positioned frame (below) models the same w:framePr; frameBox only covers frames without a width
   if (node.attrs.frameBox && !node.attrs.frame)
@@ -804,7 +898,11 @@ function blockAttrs(
     try {
       const frame = JSON.parse(String(node.attrs.frame)) as ParaFrame
       if (frame && frame.wTwips > 0) {
-        const fc = paraFrameCss(frame, node.attrs.textDirection as TextFlowDirection | null)
+        const fc = paraFrameCss(
+          frame,
+          node.attrs.textDirection as TextFlowDirection | null,
+          node.attrs.frameTextSide as FrameTextSide | null,
+        )
         attrs['class'] = [attrs['class'], ...fc.classes].filter(Boolean).join(' ')
         styles.push(...fc.styles)
       }
@@ -848,6 +946,9 @@ export const DocNoteRef = Node.create({
       kind: { default: 'footnote' as 'footnote' | 'endnote' },
       id: { default: '' },
       num: { default: 1 },
+      fmt: { default: null, rendered: false },
+      mark: { default: null, rendered: false },
+      rawRPr: { default: null, rendered: false },
     }
   },
   parseHTML() {
@@ -858,12 +959,14 @@ export const DocNoteRef = Node.create({
       'sup',
       {
         'data-note-ref': String(node.attrs.id),
+        ...(node.attrs.fmt ? { 'data-note-fmt': node.attrs.fmt } : {}),
+        ...(node.attrs.mark != null ? { 'data-note-custom': '1' } : {}),
         'data-note-kind': String(node.attrs.kind),
         class: 'doc-note-ref',
         title: node.attrs.kind === 'footnote' ? t('editorFootnote') : t('editorEndnote'),
       },
       // bare superscript number, matching Word; hover/selection accents live in CSS
-      noteMarkText(node.attrs.kind as 'footnote' | 'endnote', Number(node.attrs.num) || 1),
+      node.attrs.mark ?? noteMarkText(node.attrs.kind, node.attrs.num ?? 1, node.attrs.fmt),
     ]
   },
 })
@@ -876,7 +979,11 @@ export const DocXeMark = Node.create({
   atom: true,
   selectable: true,
   addAttributes() {
-    return { term: { default: '' } }
+    return {
+      term: { default: '', rendered: false, parseHTML: (el: HTMLElement) => el.dataset.xeTerm ?? '' },
+      tc: { default: null, rendered: false, parseHTML: (el: HTMLElement) => el.dataset.tc ?? null },
+      ta: { default: null, rendered: false, parseHTML: (el: HTMLElement) => el.dataset.ta ?? null },
+    }
   },
   parseHTML() {
     return [{ tag: 'span[data-xe-term]' }]
@@ -886,8 +993,10 @@ export const DocXeMark = Node.create({
       'span',
       {
         'data-xe-term': String(node.attrs.term),
-        class: 'doc-xe-mark',
-        title: t('editorIndexEntry', { term: String(node.attrs.term) }),
+        ...(node.attrs.tc ? { 'data-tc': String(node.attrs.tc) } : {}),
+        ...(node.attrs.ta ? { 'data-ta': String(node.attrs.ta) } : {}),
+        class: node.attrs.tc ? 'doc-xe-mark doc-tc-mark' : node.attrs.ta ? 'doc-xe-mark doc-ta-mark' : 'doc-xe-mark',
+        title: node.attrs.tc ? 'TC ' + node.attrs.tc : node.attrs.ta ? 'TA ' + node.attrs.ta : t('editorIndexEntry', { term: String(node.attrs.term) }),
       },
     ]
   },
@@ -939,6 +1048,7 @@ export const DocInlineImage = Node.create({
   addAttributes() {
     return {
       dataUrl: { default: '' },
+      altText: { default: null as string | null, rendered: false },
       widthPx: { default: null as number | null },
       heightPx: { default: null as number | null },
       xml: { default: '' },
@@ -989,6 +1099,7 @@ export const DocInlineImage = Node.create({
     const attrs: Record<string, string> = {
       'data-inline-image': '1',
       class: 'doc-inline-img',
+      alt: String(node.attrs.altText ?? runPictureAltOf(node.attrs.xml ?? '') ?? ''),
       src: String(node.attrs.dataUrl),
     }
     const w = Number(node.attrs.widthPx)
@@ -1002,6 +1113,7 @@ export const DocInlineImage = Node.create({
         `border:${((ib.widthPt * 96) / 72).toFixed(1)}px solid #${String(ib.color).replace(/[^0-9A-Fa-f]/g, '')}`,
       )
     }
+    styles.push(...runPicturePaintDecls(String(node.attrs.xml ?? '')))
     const xf = pictureTransformFns(node.attrs.rotDeg, node.attrs.flipH, node.attrs.flipV)
     const px = (v: number) => `${v.toFixed(1)}px`
     const wrap = node.attrs.wrap as string | null
@@ -1122,11 +1234,25 @@ export const DocInlineImage = Node.create({
   },
 })
 
-/**
- * Atomic inline formula flowing with the text. `omml` is the exact <m:oMath>
- * fragment that saves verbatim; `mathml` renders natively in Chromium;
- * `latex` is kept for editor-created formulas so double-click can re-edit.
- */
+/** Keep a complete equation numbering field atomic across nearby text edits. */
+export const DocMathTypeField = Node.create({
+  name: 'docMathTypeField',
+  inline: true,
+  group: 'inline',
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return { xml: { default: '', rendered: false }, text: { default: '', rendered: false } }
+  },
+  renderText({ node }) {
+    return String(node.attrs.text ?? '')
+  },
+  renderHTML({ node }) {
+    return ['span', { 'data-doc-mathtype-field': '1' }, String(node.attrs.text ?? '')]
+  },
+})
+
+/** Preserve the original OMML or MathType run until explicitly edited. */
 export const DocInlineMath = Node.create({
   name: 'docInlineMath',
   inline: true,
@@ -1135,6 +1261,8 @@ export const DocInlineMath = Node.create({
   selectable: true,
   addAttributes() {
     return {
+      oleRunXml: { default: null, rendered: false },
+      oleSizeHalfPoints: { default: null, rendered: false },
       omml: { default: '' },
       mathml: { default: '' },
       latex: { default: null as string | null },
@@ -1156,6 +1284,7 @@ export const DocInlineMath = Node.create({
       let currentNode = node
       const dom = document.createElement('span')
       const render = () => {
+        dom.style.removeProperty('font-size')
         for (const [key, value] of Object.entries(inlineMathDomAttrs(currentNode))) {
           dom.setAttribute(key, value)
         }
@@ -1165,13 +1294,13 @@ export const DocInlineMath = Node.create({
       }
       render()
       dom.addEventListener('dblclick', () => {
-        // only editor-created formulas carry LaTeX and can be re-edited
+        // MathType is only converted after confirmation in the equation dialog.
         const latex = currentNode.attrs.latex
         const pos = (getPos as () => number | undefined)()
         if (latex && typeof pos === 'number') {
           window.dispatchEvent(
             new CustomEvent('ai-docs-edit-inline-math', {
-              detail: { pos, latex: String(latex), kind: 'inline' },
+              detail: { pos, latex: String(latex), kind: 'inline', isMathType: !!currentNode.attrs.oleRunXml },
             }),
           )
         }
@@ -1192,8 +1321,11 @@ export const DocInlineMath = Node.create({
 function inlineMathDomAttrs(node: { attrs: Record<string, unknown> }): Record<string, string> {
   return {
     'data-inline-math': '1',
+    ...(Number(node.attrs.oleSizeHalfPoints) > 0
+      ? { style: 'font-size:' + Number(node.attrs.oleSizeHalfPoints) / 2 + 'pt' }
+      : {}),
     class: 'doc-inline-math',
-    title: node.attrs.latex
+    title: node.attrs.oleRunXml && node.attrs.latex ? mathTypeLabels().EditHint : node.attrs.latex
       ? t('editorEquationEditHint', { latex: String(node.attrs.latex) })
       : t('editorEquation'),
   }
@@ -1418,12 +1550,23 @@ export const WordEditorShortcuts = Extension.create({
   },
 })
 
+// Paragraphs and headings use blockAttrs(node) directly. Avoid Tiptap
+// constructing and merging unused HTMLAttributes for each attribute on
+// every render. Schema defaults, paste parsing and split rules stay intact.
+const blockAnchorAttrs = Object.fromEntries(
+  Object.entries(anchorAttrs).map(([name, spec]) => [name, { ...spec, rendered: false }]),
+)
+
 export const DocParagraph = Node.create({
   name: 'docParagraph',
   group: 'block',
   content: 'inline*',
   addAttributes() {
-    return { ...anchorAttrs }
+    return {
+      ...blockAnchorAttrs,
+      // Native Science DW-001. Never persist a synthetic table exit as authored text.
+      tableExitPlaceholder: { default: false, rendered: false, keepOnSplit: false },
+    }
   },
   parseHTML() {
     // getAttrs null = match with defaults (foreign HTML); data-para restores formatting
@@ -1440,7 +1583,7 @@ export const DocHeading = Node.create({
   content: 'inline*',
   addAttributes() {
     return {
-      ...anchorAttrs,
+      ...blockAnchorAttrs,
       level: { default: 1 },
       /** level from a direct w:outlineLvl on a non-heading style (body formatting) */
       outlineOnly: { default: null as boolean | null },
@@ -1586,6 +1729,9 @@ interface DocListCommands {
 }
 
 export interface ListNumberingStorage {
+  /** Numbering tab grid and compatibility mode of the open document. */
+  defaultTabTwips?: number
+  indentNotTabStop?: boolean
   /** numId -> definition, from the open document's numbering.xml */
   defs: Map<string, NumberingDef>
   /** style/docDefaults display info: marker measurement reads the same font
@@ -1619,10 +1765,16 @@ declare module '@tiptap/core' {
 const LINE_FACTOR_BLOCKS = new Set(['docParagraph', 'docHeading', 'docListItem'])
 const lineFactorCache = new WeakMap<
   PmNode,
-  { style: string; cls?: string; runs?: RunFactorRange[] }
+  { style: string; cls?: string; mixed?: string; runs?: RunFactorRange[] }
 >()
 
-const autospaceRangesCache = new WeakMap<PmNode, Array<{ from: number; to: number }>>()
+type AutospaceRange = { from: number; to: number; keep: boolean; scale?: number | null; punctuation?: true }
+
+// In a Chinese document Chromium adds 1/8 em before narrow punctuation.
+// Older Electron builds do not implement text-autospace at all.
+const needsPunctuationGap = typeof CSS !== 'undefined' && CSS.supports?.('text-autospace: normal') === false
+const narrowPunctuation = /[!#%&,.:;?@\\]/g
+const autospaceRangesCache = new WeakMap<PmNode, AutospaceRange[]>()
 
 const simsunGapCache = new WeakMap<PmNode, Array<{ from: number; to: number }>>()
 
@@ -1657,27 +1809,46 @@ function simsunGapRanges(node: PmNode): Array<{ from: number; to: number }> {
 
 /**
  * ranges (relative to the block's content start) of the character after each
- * CJK-Latin pad boundary; that character carries the pad margin (.doc-autospace-pad)
+ * CJK-Latin pad boundary; that character carries the pad (.doc-autospace-pad)
  */
-function autospaceRanges(node: PmNode): Array<{ from: number; to: number }> {
+function autospaceRanges(node: PmNode): AutospaceRange[] {
   let ranges = autospaceRangesCache.get(node)
   if (ranges === undefined) {
     const flags = {
       de: node.attrs.autoSpaceDE as boolean | null,
       dn: node.attrs.autoSpaceDN as boolean | null,
     }
-    const found: Array<{ from: number; to: number }> = []
+    const found: AutospaceRange[] = []
     let offset = 0
+    let prevFace: string | undefined
     let prevText = '' // reset by non-text inlines: pads need direct adjacency
     node.forEach((child) => {
       if (child.isText && child.text) {
         const text = child.text
+        const attr = child.marks.find((m) => m.type.name === 'docTextStyle')?.attrs
+        const face = attr?.fontAscii ?? attr?.font
+        if (needsPunctuationGap && flags.de !== false) {
+          for (const m of text.matchAll(narrowPunctuation)) {
+            const i = m.index!
+            const left = i ? text[i - 1] : prevText.slice(-1)
+            if (!/\p{Script=Han}/u.test(left)) continue
+            const to = offset + i
+            found.push({ from: to - 1, to, keep: true, punctuation: true })
+          }
+        }
         const cuts = autospaceBoundaries(text, flags)
         if (autospacePadBetween(prevText, text, flags)) cuts.unshift(0)
         for (const i of cuts) {
-          found.push({ from: offset + i, to: offset + i + codePointLengthAt(text, i) })
+          // Korean word wrapping must not gain a break at the boundary.
+          const pair = (i ? text[i - 1] : prevText.slice(-1)) + text[i]
+          const keep = node.attrs.wordWrap !== false && textHasHangul(pair)
+          // At a mark boundary it is the preceding run that owns the Latin face.
+          const left = i ? face : prevFace
+          const scale = isCjk(text.codePointAt(i)!) ? (left ? latinPadScale(left) : null) : undefined
+          found.push({ from: offset + i, to: offset + i + codePointLengthAt(text, i), keep, scale })
         }
         prevText = text
+        prevFace = face
       } else {
         prevText = ''
       }
@@ -1746,45 +1917,119 @@ function updateLineFactorDecos(old: DecorationSet, tr: Transaction): DecorationS
 /** decorations of one node; returns whether to descend into its children */
 function pushLineFactorDecos(node: PmNode, pos: number, decos: Decoration[]): boolean {
   if (!LINE_FACTOR_BLOCKS.has(node.type.name)) return true
+  // A blank row uses the break's run metrics instead of the paragraph strut.
+  const rows = blankRowBreaks(node)
+  const wrap = (off: number, cls: string) => {
+    // A block splits the paragraph and would indent its continuation again.
+    // For a style-derived indent the stylesheet applies this guard instead.
+    if (off >= rows.leadingEnd) {
+      const first = node.attrs.indentFirstLine
+      if (node.type.name === 'docListItem' ? first > 0 : !!first) return
+      if (first == null && node.type.name !== 'docListItem') cls += ' doc-br-mid'
+    }
+    decos.push(Decoration.inline(pos + 1 + off, pos + 2 + off, { nodeName: 'span', class: cls }))
+  }
+  for (const off of rows.sized) wrap(off, 'doc-br-line')
+  if (rows.inherited.length && (paraDeclaredFontFamily(node) || explicitStrutHalfPoints(node))) {
+    for (const off of rows.inherited) wrap(off, 'doc-br-line doc-br-inherit')
+  }
   // a class decoration instead of a stylesheet :has(): Blink's :has()
   // invalidation crashed the renderer (OOM) on long picture-heavy documents
+  const group = wrapGroupDecos(node)
   if (hostsAnchoredPicture(node)) {
     decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'doc-anchor-origin' }))
+  } else if (group) {
+    // Paragraph-relative groups follow the text baseline, including CJK leading.
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { style: 'position:relative' }))
+  }
+  for (const g of group ?? []) {
+    decos.push(Decoration.node(pos + 1 + g.offset, pos + 1 + g.offset + 1, { style: g.style }))
   }
   if (node.textContent && !isSpaceOnlyParagraph(node)) {
+    addRtlSeparators(node, pos, decos)
+    addCheckboxGlyphs(node, pos, decos)
     let cached = lineFactorCache.get(node)
     if (cached === undefined) {
       const perLine = perLineFactors(node)
       let style = `--doc-line-factor:${perLine ? perLine.strut : paraLineFactor(node)}`
+      const cjk = textHasCjk(node.textContent)
+      if (cjk) style += ';--doc-lead-gap:0px'
       let cls: string | undefined
       const fam = paraDeclaredFontFamily(node)
       if (fam) style += `;font-family:${fam}`
       else if (paraMixedDeclaredCjk(node)) cls = 'doc-grid-strut'
+      else if (cjk) cls = 'doc-ea-strut'
+      // Only lift an exact Latin line whose strut inherits the paragraph
+      // font. Declared mixed-font lines have their own ascent/descent.
+      else if (node.attrs.lineRule === 'exact' && textHasLatinInk(node.textContent))
+        cls = 'doc-latin-exact'
+      // Pin only paragraphs whose runs share the Song slot or inherit
+      // the unstyled document slots. Other faces keep their own metrics.
+      let mixed: string | undefined
+      if (perLine && !textHasHangul(node.textContent)) {
+        if (fam && perLine.song) {
+          cls = 'doc-mixed-song'
+          style += `;--doc-mixed-tail:${fam}`
+        } else if (!fam && cls === 'doc-ea-strut') {
+          mixed = node.attrs.styleId ? 'style' : 'default'
+        }
+      }
       const strut = explicitStrutHalfPoints(node)
       if (strut) style += `;${strutFontCss(strut).join(';')}`
-      cached = { style, ...(cls ? { cls } : {}), ...(perLine ? { runs: perLine.runs } : {}) }
+      cached = { style, mixed, ...(cls ? { cls } : {}), ...(perLine ? { runs: perLine.runs } : {}) }
       lineFactorCache.set(node, cached)
     }
     decos.push(
       Decoration.node(pos, pos + node.nodeSize, {
         style: cached.style,
         ...(cached.cls ? { class: cached.cls } : {}),
+        ...(cached.mixed ? { 'data-doc-mixed': cached.mixed } : {}),
       }),
     )
     if (cached.runs) {
       for (const r of cached.runs) {
         decos.push(
           Decoration.inline(pos + 1 + r.from, pos + 1 + r.to, {
-            class: 'doc-run-lf',
+            class: 'doc-run-lf doc-mixed-ea',
             style: r.style,
           }),
         )
       }
     }
+    // GenOffice Docs 0688a850 script-fonts.ts (Apache-2.0). An inherited
+    // East Asian face contributes its own inline box alongside the Latin strut.
+    // Mixed paragraphs already have script decorations. Leave styled runs alone.
+    if (
+      !cached.runs && cached.cls === 'doc-ea-strut' && !node.attrs.styleId &&
+      node.attrs.lineRule !== 'exact' && !textHasHangul(node.textContent)
+    ) {
+      node.forEach((child, offset) => {
+        if (!child.isText || !child.text) return
+        const style = child.marks.find(m => m.type.name === 'docTextStyle')?.attrs
+        if (style?.font || style?.fontAscii || style?.styleId) return
+        const start = pos + 1 + offset
+        for (const { from, to } of cjkScriptRanges(child.text)) {
+          decos.push(Decoration.inline(start + from, start + to, { class: 'doc-east-asian-font' }))
+        }
+      })
+    }
     if (node.attrs.autoSpaceDE !== false || node.attrs.autoSpaceDN !== false) {
       for (const r of autospaceRanges(node)) {
+        if (r.punctuation) {
+          if (getLang().startsWith('zh')) {
+            decos.push(Decoration.inline(pos + 1 + r.from, pos + 1 + r.to, {
+              class: 'doc-punctuation-gap',
+            }))
+          }
+          continue
+        }
         decos.push(
-          Decoration.inline(pos + 1 + r.from, pos + 1 + r.to, { class: 'doc-autospace-pad' }),
+          Decoration.inline(pos + 1 + r.from, pos + 1 + r.to, {
+            class: r.keep ? 'doc-autospace-pad' : 'doc-autospace-pad doc-autospace-break',
+            ...(r.scale !== undefined
+              ? { style: `--doc-pad-scale:${r.scale ?? 'var(--doc-latin-pad,2)'}` }
+              : {}),
+          }),
         )
       }
     }
@@ -1870,6 +2115,7 @@ export const LineFactorExtension = Extension.create({
           },
         },
       }),
+      selectionHighlightOverlay(),
     ]
   },
 })
@@ -1902,6 +2148,13 @@ function firstRunSizeHalfPoints(node: PmNode): number | null {
   return sz
 }
 
+function defaultParagraphDisplay(storage: ListNumberingStorage): StyleDisplay | undefined {
+  for (const info of storage.styles?.values() ?? []) {
+    if (info.isDefault && info.type === 'paragraph' && info.display) return info.display
+  }
+  return undefined
+}
+
 /** the font the ::before marker actually inherits: the item's [data-style] rule,
  *  else the .doc-page baseline (Normal / docDefaults) — same chain as doc-style-css */
 function markerParagraphFont(
@@ -1909,13 +2162,7 @@ function markerParagraphFont(
   storage: ListNumberingStorage,
 ): { family: string; sizeHalf: number; bold: boolean } {
   const style = typeof styleId === 'string' ? storage.styles?.get(styleId)?.display : undefined
-  let normal: StyleDisplay | undefined
-  for (const info of storage.styles?.values() ?? []) {
-    if (info.isDefault && info.type === 'paragraph' && info.display) {
-      normal = info.display
-      break
-    }
-  }
+  const normal = defaultParagraphDisplay(storage)
   const dd = storage.docDefaults
   return {
     // ascii slot first: dual-slot font-family rules put the Latin face first,
@@ -1976,6 +2223,7 @@ function markerClippedByCell(
   attrs: Record<string, unknown>,
   level: NumberingLevel,
   szHalfPoints: number,
+  storage: ListNumberingStorage,
 ): boolean {
   const align = attrs.align as string | null | undefined
   const startSide = attrs.bidi || attrs.bidiInferred ? 'right' : 'left'
@@ -1991,7 +2239,7 @@ function markerClippedByCell(
     attrs.indentLeft != null
       ? Number(attrs.indentLeft)
       : (level.indentLeft ?? 792 + 432 * Number(attrs.ilvl || 0))
-  const firstLine = specialIndentTw(attrs, level) ?? -360
+  const firstLine = specialIndentTw(attrs, level, storage) ?? -360
   return left + firstLine + szHalfPoints * 5 <= 0
 }
 
@@ -2000,10 +2248,21 @@ function markerClippedByCell(
  * explicit firstLine="0" included) replaces the level's special indent.
  * null = the level carries no indent at all and the CSS default hang applies.
  */
-function specialIndentTw(attrs: Record<string, unknown>, level: NumberingLevel): number | null {
+function specialIndentTw(
+  attrs: Record<string, unknown>,
+  level: NumberingLevel,
+  storage: ListNumberingStorage,
+): number | null {
   if (attrs.indentFirstLine != null) return Number(attrs.indentFirstLine)
   if (level.hanging) return -level.hanging
-  return level.firstLine ?? (level.indentLeft !== undefined ? 0 : null)
+  if (level.firstLine !== undefined) return level.firstLine
+  if (level.indentLeft === undefined) return null
+  // With a level indent but no special indent, retain the paragraph style's first line.
+  const display =
+    typeof attrs.styleId === 'string'
+      ? storage.styles?.get(attrs.styleId)?.display
+      : defaultParagraphDisplay(storage)
+  return display?.indentFirstLineTwips ?? 0
 }
 
 function cssString(text: string): string {
@@ -2083,25 +2342,60 @@ function strayLineCss(spec: DomSpec, strayAttrs: Record<string, string>): string
     .join(';')
 }
 
-/** Chromium expands a tab to the next multiple of tab-size from the content
- *  edge, so the first custom stop past the indent sizes that grid: exact for the
- *  one-stop operator rows PDF converters emit, a plain grid beyond it */
-function strayTabCss(line: Record<string, unknown>, ind: StrayIndent | null): string {
-  let stops: TabStop[] = []
-  if (typeof line.tabStops === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(line.tabStops)
-      if (Array.isArray(parsed)) stops = parsed as TabStop[]
-    } catch {
-      /* malformed attr: default grid */
-    }
+// Derived from GenOffice Docs 0688a850, Apache-2.0. Adapted for Native Science DW-001.
+function strayLineSpecs(runs: Run[]): DomSpec[] {
+  return runs.flatMap((run) => runSpanSpecs(run))
+}
+
+function strayTabStops(line: Record<string, unknown>): TabStop[] {
+  if (typeof line.tabStops !== 'string') return []
+  try {
+    const parsed: unknown = JSON.parse(line.tabStops)
+    return Array.isArray(parsed) ? (parsed as TabStop[]) : []
+  } catch {
+    return []
   }
+}
+
+/** the stray line's tab: a Chromium tab-size grid, or (one right stop) the
+ *  runs after the tab boxed flush to the stop (planStrayTab); the box width
+ *  counts from the line's indent and is clamped at the column edge like Word */
+function strayTabSpecs(
+  runs: Run[],
+  line: Record<string, unknown>,
+  ind: StrayIndent | null,
+  listed: boolean,
+): { css: string; specs: DomSpec[] } {
   const left = ind?.leftTwips ?? (typeof line.indentLeft === 'number' ? line.indentLeft : 0)
-  const next = stops
-    .filter((s) => s.val !== 'clear' && s.val !== 'bar' && !s.rel && s.pos > left)
-    .map((s) => s.pos)
-    .sort((a, b) => a - b)[0]
-  return `white-space:pre-wrap;tab-size:${((next ?? left + 720) - left) / 20}pt`
+  const tabCount = runs.reduce((n, r) => n + (r.text.match(/\t/g)?.length ?? 0), 0)
+  const plan = planStrayTab(strayTabStops(line), left, tabCount)
+  const at = runs.findIndex((r) => r.text.includes('\t'))
+  if (plan.kind === 'grid' || runs[at].image || runs.some((r) => r.text.includes('\n')))
+    return {
+      css: `white-space:pre-wrap;tab-size:${(plan.kind === 'grid' ? plan.tabSizeTwips : plan.stopTwips - left) / 20}pt`,
+      specs: strayLineSpecs(runs),
+    }
+  const i = runs[at].text.indexOf('\t')
+  const before = [...runs.slice(0, at), { ...runs[at], text: runs[at].text.slice(0, i) }]
+  const after = [{ ...runs[at], text: runs[at].text.slice(i + 1) }, ...runs.slice(at + 1)]
+  // a listed line keeps the indent as padding, so the box origin is the column edge
+  const widthPt = (plan.stopTwips - (listed ? 0 : left)) / 20
+  return {
+    css: 'white-space:pre-wrap',
+    specs: [
+      ...strayLineSpecs(before.filter((r) => r.text || r.image)),
+      [
+        'span',
+        { class: 'doc-stray-rtab', style: `width:min(${widthPt}pt,100%)` },
+        ...strayLineSpecs(after.filter((r) => r.text || r.image)),
+      ],
+    ],
+  }
+}
+
+function reservesPictureBand(a: PmNode['attrs']): boolean {
+  return a.imageBand === true && /-(?:left|right)$/.test(String(a.imageWrap ?? '')) &&
+    a.imageOffsetXEmu != null && Number(a.imageHeightPx) > 0
 }
 
 export function anchorLineSpec(line: Record<string, unknown>): DomSpec {
@@ -2130,13 +2424,14 @@ export const AnchorLineExtension = Extension.create({
         if (
           line &&
           !node.attrs.invisibleMarker &&
+          !reservesPictureBand(node.attrs) &&
           /-(?:left|right)$/.test(String(node.attrs.imageWrap ?? ''))
         ) {
           decos.push(
             Decoration.widget(
               pos + node.nodeSize,
               () => DOMSerializer.renderSpec(document, anchorLineSpec(line) as never).dom,
-              { side: -1, key: `anchor-line-${String(node.attrs.docxIndex)}` },
+              { side: -1, key: `anchor-line-${String(node.attrs.docxIndex)}-${JSON.stringify(line)}` },
             ),
           )
         }
@@ -2233,7 +2528,7 @@ export const ListNumberingExtension = Extension.create<object, ListNumberingStor
           }
           const ownFirst =
             nodeAttrs.indentFirstLine == null ? null : Number(nodeAttrs.indentFirstLine)
-          const firstTw = specialIndentTw(nodeAttrs, level)
+          const firstTw = specialIndentTw(nodeAttrs, level, storage)
           const runSizeHalf =
             (stray
               ? (nodes[i].node.attrs.strayRuns as Run[] | null)?.[0]?.sizeHalfPoints
@@ -2255,6 +2550,7 @@ export const ListNumberingExtension = Extension.create<object, ListNumberingStor
             // a Symbol bullet's ascent tops every Latin text face, so the box
             // (bottom-aligned, the glyph stays on the baseline) sets that height
             const textPt = (runSizeHalf ?? para.sizeHalf) / 2
+            const lineMult = effectiveLineRule(nodeAttrs, storage) === 'atLeast' ? '1' : 'var(--doc-line-mult,1)'
             const linePt = symbolBulletLinePt(
               marker.symbolFont,
               (szHalf ?? para.sizeHalf) / 2,
@@ -2263,7 +2559,7 @@ export const ListNumberingExtension = Extension.create<object, ListNumberingStor
             )
             if (linePt) {
               styles.push(
-                `--li-marker-lh:calc(${linePt}pt * var(--doc-line-mult,1))`,
+                `--li-marker-lh:calc(${linePt}pt + (${lineMult} - 1) * var(--doc-line-factor,1.2) * ${textPt}pt)`,
                 '--li-marker-va:bottom',
               )
             }
@@ -2275,7 +2571,7 @@ export const ListNumberingExtension = Extension.create<object, ListNumberingStor
             )
           }
           if (level.suff === 'space' || level.suff === 'nothing') attrs['data-suff'] = level.suff
-          if (markerClippedByCell(doc, nodes[i].pos, nodeAttrs, level, szHalf ?? 20))
+          if (markerClippedByCell(doc, nodes[i].pos, nodeAttrs, level, szHalf ?? 20, storage))
             attrs['data-marker-clip'] = ''
 
           // Word's default tab after the marker: a marker that escapes the hanging
@@ -2286,7 +2582,8 @@ export const ListNumberingExtension = Extension.create<object, ListNumberingStor
           if (
             text &&
             firstTw != null &&
-            (level.lvlJc !== undefined || (tabSuff && (firstTw >= 0 || leftTw > 0)))
+            (level.lvlJc !== undefined ||
+              (tabSuff && (firstTw >= 0 || leftTw > 0 || storage.indentNotTabStop)))
           ) {
             // no level/run size -> the marker renders at the li's 1em; family
             // inherits from the li unless the level declares a text font
@@ -2316,14 +2613,26 @@ export const ListNumberingExtension = Extension.create<object, ListNumberingStor
           }
           if (tabSuff && widthTw !== null && firstTw != null) {
             const boxStart = leftTw + firstTw - shift
-            // without a hanging area nothing can "fit": the tab always runs to a stop
-            const adv = markerTabAdvance(
+            // Adapted from GenOffice Docs 0688a850, Apache-2.0.
+            const stops = paragraphTabStops(nodeAttrs, storage)
+            if (level.tabStop !== undefined) stops.push(level.tabStop)
+            const defaultTab = storage.defaultTabTwips ?? 720
+            // without a hanging area nothing can "fit": the tab always runs to a stop.
+            // w:doNotUseIndentAsNumberingTabStop (Word probe 2026-11-03): custom stops
+            // replace the hanging stop outright; without any, the default grid and the
+            // hanging indent both stop the tab, whichever comes first
+            const hangStop = firstTw < 0 && (!storage.indentNotTabStop || stops.length === 0)
+            let adv = markerTabAdvance(
               boxStart,
               widthTw,
-              firstTw < 0 ? leftTw : boxStart,
-              720,
-              paragraphTabStops(nodeAttrs, storage),
+              hangStop ? leftTw : boxStart,
+              defaultTab,
+              stops,
             )
+            if (adv === null && hangStop && storage.indentNotTabStop && defaultTab > 0) {
+              const next = (Math.floor((boxStart + widthTw) / defaultTab) + 1) * defaultTab
+              if (next < leftTw) adv = next - boxStart
+            }
             if (adv !== null) styles.push(`--li-tab:${adv / 20}pt`)
           }
         }
@@ -2368,6 +2677,7 @@ const tableCellAttrs = {
   cellRevision: { default: null as Record<string, string> | null },
   cellMar: { default: null as Record<string, number> | null },
   textDirection: { default: null as string | null },
+  fitText: { default: null as boolean | null },
   /** inner clip-box height (twips) when the row is hRule="exact" (computed in convert.ts) */
   clipHeightTwips: { default: null as number | null },
   /** display placeholder for the row's w:gridBefore/w:gridAfter columns (borderless, not saved as w:tc) */
@@ -2410,7 +2720,23 @@ export function tableRowEatCss(borders: TableBordersAttr | null, cellSpacing: bo
 export function rowHeightCss(
   heightTwips: number,
   cellBorders: Array<{ top?: BorderLine; bottom?: BorderLine } | null | undefined>,
+  row?: PmNode,
 ): string {
+  // Fixed heights include the gridline, plus the largest bottom cell margin.
+  if (row?.attrs.heightRule === 'exact') {
+    let explicit = -1
+    let inherits = false
+    row.forEach(cell => {
+      if (cell.attrs.gridGap) return
+      const bottom = cell.attrs.cellMar?.bottom
+      if (bottom === undefined) inherits = true
+      else explicit = Math.max(explicit, bottom)
+    })
+    const fallback = 'var(--doc-cell-pad-b,0px)'
+    const px = `${(explicit / 15).toFixed(2)}px`
+    const pad = explicit < 0 ? fallback : inherits ? `max(${px}, ${fallback})` : px
+    return `height:calc(${Math.round((heightTwips / 15) * 1000) / 1000}px + ${pad})`
+  }
   let explicit = 0
   let inherits = false
   for (const b of cellBorders) {
@@ -2452,6 +2778,11 @@ function tableCellHtml(node: PmNode): Record<string, string> {
       : `${css};${bdDeltaCss(side, cellBorders?.[side])}`
   }
   const mar = node.attrs.cellMar as Record<string, number> | null
+  // w:tl2br / w:tr2bl cross the whole cell, so they paint as background layers
+  // over the fill rather than through the border box
+  const diagonalLayers = (['tl2br', 'tr2bl'] as const)
+    .map((side) => cellDiagonalCss(cellBorders?.[side], side))
+    .filter((v): v is string => v !== null)
   const styles = [
     // gridBefore/gridAfter placeholder: bare grid space (inline border beats the --doc-b-* cell rules)
     node.attrs.gridGap ? 'border:none;background:none' : '',
@@ -2485,13 +2816,11 @@ function tableCellHtml(node: PmNode): Record<string, string> {
     Array.isArray(node.attrs.colwidth)
       ? `width:${(node.attrs.colwidth as number[]).reduce((sum, width) => sum + width, 0)}px`
       : '',
-    cellBorders?.tl2br || cellBorders?.tr2bl
-      ? `--diag-color:${(cellBorders.tl2br || cellBorders.tr2bl)?.color ? `#${(cellBorders.tl2br || cellBorders.tr2bl)!.color}` : '#000000'}`
-      : '',
-    cellBorders?.tl2br || cellBorders?.tr2bl
-      ? `--diag-width:${Math.max(1, borderWidthPx(cellBorders.tl2br || cellBorders.tr2bl))}px`
+    diagonalLayers.length
+      ? `background-image:${diagonalLayers.join(',')};${dkBackgroundImage(diagonalLayers.join(','))}`
       : '',
   ].filter(Boolean)
+  if (node.attrs.fitText) attrs['data-fit-text'] = '1'
   if (cellBorders?.tl2br && cellBorders?.tr2bl) attrs['data-diagonal'] = 'both'
   else if (cellBorders?.tl2br) attrs['data-diagonal'] = 'tl2br'
   else if (cellBorders?.tr2bl) attrs['data-diagonal'] = 'tr2bl'
@@ -2677,6 +3006,7 @@ export const DocTable = Node.create({
       tblFixedLayout: { default: false },
       indentTwips: { default: null as number | null },
       tblStyleId: { default: null as string | null },
+      tblStyleCleared: { default: false },
       tblLook: { default: null as Record<string, boolean> | null },
       tblLookEdited: { default: false },
       /** SDT shell JSON when the table is a content-control member (chrome hit-testing) */
@@ -2695,6 +3025,9 @@ export const DocTable = Node.create({
     const attrs: Record<string, string> = { class: 'doc-table' }
     if (node.attrs.docxIndex !== null) attrs['data-idx'] = String(node.attrs.docxIndex)
     if (node.attrs.tblStyleId) attrs['data-tbl-style'] = String(node.attrs.tblStyleId)
+    const look = node.attrs.tblLook as Record<string, boolean> | null
+    if (look?.bandedRows === false) attrs['data-tbl-nohband'] = '1'
+    if (look?.firstRow === false) attrs['data-tbl-nofirstrow'] = '1'
     const autoFit = node.attrs.tblAutoFit as 'contents' | 'window' | 'fixed'
     // Imported auto-layout tables may carry a display-only expanded width from
     // the fidelity pass. Keep that measured grid until the user explicitly
@@ -2708,6 +3041,12 @@ export const DocTable = Node.create({
     if (node.attrs.bidiVisual) attrs.dir = 'rtl'
     const styles: string[] = []
     let centerMargin: string | null = null
+    // A table without side room still keeps its margin-relative center when flowed inline.
+    const tblpCentered =
+      !!node.attrs.tblFloatSource &&
+      node.attrs.tblFloatXSpec === 'center' &&
+      node.attrs.tblFloatHorzAnchor !== 'page'
+    const centered = tblpCentered || (node.attrs.tblAlign === 'center' && !tblFloated)
     // --doc-content-w: per-block section content width (differing-width sections); defaults to the page content box
     const contentW = 'var(--doc-content-w,100%)'
     // bidiVisual start alignment (w:jc absent/left): the table hangs from the
@@ -2715,6 +3054,7 @@ export const DocTable = Node.create({
     const rtlStart =
       node.attrs.bidiVisual === true &&
       !tblFloated &&
+      !tblpCentered &&
       node.attrs.tblAlign !== 'center' &&
       node.attrs.tblAlign !== 'right'
     const spillMargin = rtlStart ? 'var(--doc-margin-left,0px)' : 'var(--doc-margin-right,0px)'
@@ -2750,9 +3090,9 @@ export const DocTable = Node.create({
       if (holdWidth) {
         widthExpr = `${widthPx}px`
         styles.push(`width:${widthExpr}`, 'max-width:none')
-        if (node.attrs.tblAlign === 'center' && !tblFloated)
+        if (centered)
           centerMargin = `margin-left:calc((${contentW} - ${widthPx}px)/2)`
-      } else if (node.attrs.tblAlign === 'center' && !tblFloated) {
+      } else if (centered) {
         const paper = `calc(${contentW} + var(--doc-margin-left,var(--doc-margin-right,0px)) + var(--doc-margin-right,0px))`
         styles.push(`width:min(${widthPx}px,${paper})`)
         centerMargin = `margin-left:calc((${contentW} - min(${widthPx}px,${paper}))/2)`
@@ -2845,7 +3185,8 @@ export const DocTable = Node.create({
         ? `calc(${x.toFixed(1)}px - var(--doc-margin-left,0px))`
         : `${x.toFixed(1)}px`
       if (node.attrs.tblFloat === 'left') {
-        if (xSpec === 'center' && tblWidth > 0 && !node.attrs.widthPct) {
+        if (tblpCentered && centerMargin) styles.push(centerMargin)
+        else if (xSpec === 'center' && tblWidth > 0 && !node.attrs.widthPct) {
           styles.push(
             `margin-left:max(0px,calc((var(--doc-content-w,100%) - ${tblWidth.toFixed(1)}px) / 2))`,
           )
@@ -2869,7 +3210,7 @@ export const DocTable = Node.create({
           )
         }
       }
-    } else if (node.attrs.tblAlign === 'center') {
+    } else if (centered) {
       if (centerMargin) styles.push(centerMargin)
       else styles.push('margin-left:auto', 'margin-right:auto')
     } else if (node.attrs.tblAlign === 'right') styles.push('margin-left:auto')
@@ -2924,19 +3265,51 @@ export const DocTable = Node.create({
         ['tbody', 0],
       ]
     }
-    return ['table', attrs, ['tbody', 0]]
+    // Table view adapted from GenOffice 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0.
+    // the resize plugin previews drag widths on the table's first child, so a
+    // table without a percentage grid still needs a (bare) colgroup there
+    return ['table', attrs, ['colgroup', {}], ['tbody', 0]]
+  },
+  addNodeView() {
+    return ({ node }) => {
+      let current = node
+      const { dom, contentDOM } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node))
+      const table = dom as HTMLElement
+      return {
+        dom,
+        contentDOM,
+        update: (next) => {
+          if (!next.sameMarkup(current)) return false
+          current = next
+          return true
+        },
+        // prosemirror-tables previews a column drag by writing px widths onto the
+        // colgroup and table; without this ProseMirror treats that as foreign DOM
+        // and redraws the table from the model on every mousemove (genoffice#1156)
+        ignoreMutation: (mutation) => {
+          if (mutation.type === 'selection') return false
+          const { target } = mutation
+          if (target === table) return mutation.type === 'attributes'
+          const colgroup = table.firstElementChild
+          return colgroup?.tagName === 'COLGROUP' && colgroup.contains(target)
+        },
+      }
+    }
   },
 })
 
 export const DocTableRow = Node.create({
   name: 'docTableRow',
-  content: '(docTableCell | docTableHeader)+',
+  // A row wholly covered by earlier rowspans has no physical PM cells.
+  // tableAccessPlugin verifies its original shape and complete logical coverage.
+  content: '(docTableCell | docTableHeader)*',
   addAttributes() {
     return {
       heightTwips: { default: null as number | null },
       heightRule: { default: null as 'atLeast' | 'exact' | null },
       repeatHeader: { default: false },
       repeatHeaderEdited: { default: false },
+      cantSplit: { default: false },
       rawTrPr: { default: null as string | null },
       /** trPr w:ins/w:del row-level revision ({kind, author, ...} | null) */
       rowRevision: { default: null as Record<string, string> | null },
@@ -2956,10 +3329,11 @@ export const DocTableRow = Node.create({
         if (!cell.attrs.gridGap)
           cellBorders.push(cell.attrs.borders as Record<string, BorderLine> | null)
       })
-      attrs.style = rowHeightCss(h, cellBorders)
+      attrs.style = rowHeightCss(h, cellBorders, node)
       if (node.attrs.heightRule === 'exact') classes.push('row-h-exact')
     }
     attrs['data-repeat-header'] = node.attrs.repeatHeader ? '1' : '0'
+    attrs['data-cant-split'] = node.attrs.cantSplit ? '1' : '0'
     if (rev?.kind) {
       classes.push(`row-rev-${rev.kind}`)
       if (rev.author) attrs.title = rev.author
@@ -3208,13 +3582,17 @@ export const NativeTableSupport = Extension.create({
   },
   addProseMirrorPlugins() {
     return [
+      // DW-001: a structural table edit cannot silently bypass forced change tracking.
+      tableAccessPlugin(() => !this.editor.isDestroyed && this.editor.isEditable &&
+        !this.editor.view.composing && !this.editor.storage.trackChanges?.enabled),
       new Plugin({
         props: {
           handleDOMEvents: {
             mouseup: (view) => {
               const resizeState = columnResizingPluginKey.getState(view.state) as
-                { dragging?: unknown; activeHandle?: number } | undefined
-              if (resizeState?.dragging == null) return false
+                { dragging?: { gridPreview?: boolean }; activeHandle?: number } | undefined
+              // Only the library fallback (tables without a colgroup) needs this second pass.
+              if (!resizeState?.dragging || resizeState.dragging.gridPreview) return false
               const handle = resizeState.activeHandle ?? -1
               if (handle < 0) return false
               // The resize plugin commits its final width in its window-level mouseup,
@@ -3232,6 +3610,8 @@ export const NativeTableSupport = Extension.create({
           },
         },
       }),
+      tableColumnDrag(),
+      tableRowDrag(rowHeightCss),
       columnResizing({ View: null, cellMinWidth: 40, lastColumnResizable: true }),
       tableEditing({ allowTableNodeSelection: true }),
       // Word never ends a body with a table: without a paragraph below it the
@@ -3246,8 +3626,10 @@ export const NativeTableSupport = Extension.create({
           // only when this edit made the table last: imported bodies that already
           // end with a table stay byte-identical on unrelated edits
           if (oldState.doc.lastChild?.type.name === 'docTable') return null
+          const exit = newState.schema.nodes.docParagraph.createAndFill({ tableExitPlaceholder: true })
+          if (!exit) return null
           return newState.tr
-            .insert(newState.doc.content.size, newState.schema.nodes.docParagraph.create())
+            .insert(newState.doc.content.size, exit)
             .setMeta(TRACK_IGNORE, true)
         },
       }),
@@ -3309,6 +3691,20 @@ export function pictureFilterCss(fx: ImageEffects | null | undefined): string {
     fns.push(...affineFilterCss(1000, 0.5 - Math.max(0, Math.min(1, fx.biLevelThresh))))
   }
   return fns.length ? `filter:${fns.join(' ')}` : ''
+}
+
+function paraHatchCss(raw: unknown): string | null {
+  const pattern = parseJsonAttr<{ val?: string; color?: string }>(raw)
+  return typeof pattern?.val === 'string' ? shadingHatchCss(pattern.val, pattern.color) : null
+}
+
+function parseJsonAttr<T>(raw: unknown): T | undefined {
+  if (!raw) return undefined
+  try {
+    return JSON.parse(String(raw)) as T
+  } catch {
+    return undefined
+  }
 }
 
 /** w:framePr box: the paragraph lays out at the frame size, floating beside the text when it wraps */
@@ -3427,6 +3823,8 @@ export const DocProtected = Node.create({
       label: { default: '' },
       previewText: { default: '' },
       imageDataUrl: { default: null as string | null },
+      // undefined inherits genImage.altText on imported nodes, null explicitly clears it.
+      imageAlt: { default: undefined, rendered: false },
       oleProgId: { default: null as string | null },
       /** display size in CSS px (blockType === 'image'), editable via drag handles */
       imageWidthPx: { default: null as number | null },
@@ -3467,15 +3865,18 @@ export const DocProtected = Node.create({
       imageOffsetXEmu: { default: null as number | null },
       /** wp:anchor locked="1": keep the anchor paragraph fixed while dragging */
       imageAnchorLocked: { default: false },
+      imageDrawingId: { default: null as string | null, rendered: false },
       /** margin-relative wp:align preset (Word position gallery) */
       imagePosH: { default: null as string | null },
       imagePosV: { default: null as string | null },
       imageOffsetYEmu: { default: null as number | null },
+      imageRelH: { default: null as string | null },
       imageRelV: { default: null as string | null },
       /** display-only table structure (blockType === 'table') */
       table: { default: null as TableModel | null },
       /** display-only rendering for field passthrough paragraphs */
       fieldDisplay: { default: null as FieldDisplay | null },
+      pageBreakBefore: { default: false },
       /** decorative rule drawing: render as a horizontal line, not a chip */
       decorative: { default: false },
       /** stroke display of a decorative rule; null = default 1px full-width line */
@@ -3490,6 +3891,7 @@ export const DocProtected = Node.create({
       anchorLine: { default: null as Record<string, unknown> | null },
       /** display-only anchored textboxes (code boxes, callout cards) */
       textboxes: { default: null as TextboxDisplay[] | null },
+      textboxCanTurn: { default: false },
       anchorSnapToGrid: { default: null as false | null },
       /** the anchor paragraph's own runs next to content textboxes (display-only) */
       strayRuns: { default: null as Run[] | null },
@@ -3612,6 +4014,7 @@ export const DocProtected = Node.create({
           textboxes ?? table ?? field ?? formula ?? chart,
         ),
         wireFormulaLatexEdit(dom, getNode, pos),
+        observeMathWrap(dom, (node.attrs.formulaDisplay as FormulaDisplay | null)?.mathBreaks),
         table?.cleanup,
         field?.cleanup,
         formula?.cleanup,
@@ -3666,7 +4069,7 @@ export const DocProtected = Node.create({
     }
   },
   addProseMirrorPlugins() {
-    return [imageResizePlugin(), floatingObjectDragPlugin()]
+    return [shapeRotatePlugin(), imageResizePlugin(), floatingObjectDragPlugin()]
   },
 })
 
@@ -3767,7 +4170,7 @@ function diagramSpecOf(diagram: DiagramDisplay): DomSpec {
  *  anchor's clearance; a paragraph-relative offset below the anchor top starts
  *  the float (and its exclusion) there — above it Word would clamp the box
  *  onto the page, which the flow cannot express */
-function sideWrappedBoxSpec(box: TextboxDisplay): DomSpec {
+function sideWrappedBoxSpec(box: TextboxDisplay, chrome = false): DomSpec {
   const px = (v: number) => `${v.toFixed(1)}px`
   const top = px(Math.max(0, (box.offsetYEmu ?? 0) / EMU_PER_PX))
   const edge = px(box.wrapEdgePx ?? 0)
@@ -3778,7 +4181,48 @@ function sideWrappedBoxSpec(box: TextboxDisplay): DomSpec {
   return [
     'div',
     { class: 'doc-textbox-side', style: `float:${box.wrapSide};margin:${margin}${shape}` },
-    renderTextboxSpec(box),
+    chrome
+      ? shapeRotatorSpec(box, renderTextboxSpec(box, { editorChrome: true }))
+      : renderTextboxSpec(box),
+  ]
+}
+
+/**
+ * Inline style of the chrome rotator: the box's float slot plus its paint rank
+ * and turn, so the rotator's own rect mirrors the shape. A floating box goes
+ * static inside it (its float slot moves up to the rotator); without the slot
+ * the rotator would collapse to the zero-size anchor point and the turn would
+ * orbit the column instead of the shape. An inline box sizes the rotator by
+ * flow, so its only style is the turn.
+ */
+function shapeRotatorStyle(box: TextboxDisplay): string {
+  const parts: string[] = []
+  if (box.floating) {
+    parts.push(textboxFloatPlacement(box))
+    // a static box cannot paint its own rank: the rotator carries it
+    if (box.behind) parts.push(`z-index:${Math.min(-1, -1000 + (box.z ?? 0))}`)
+    else if (box.z !== undefined) parts.push(`z-index:${Math.max(1, 2 + box.z)}`)
+  }
+  if (box.rotDeg) parts.push(`transform:rotate(${box.rotDeg}deg)`)
+  return parts.join(';')
+}
+
+/**
+ * The chrome layer of a single shape: a div that mirrors the box rect and
+ * carries the rotation transform (the box spec itself renders unturned in the
+ * editor), with the resize and rotate handles inside it — so selection frame,
+ * handles and shape all turn together, like Word's. The box's own transform
+ * still carries the rotation everywhere chrome-free (pagination preview,
+ * cells, HTML export), which is why the editor spec suppresses it.
+ */
+function shapeRotatorSpec(box: TextboxDisplay, boxSpec: DomSpec): DomSpec {
+  const style = shapeRotatorStyle(box)
+  return [
+    'div',
+    { class: 'box-rotator', ...(style ? { style } : {}) },
+    boxSpec,
+    ['span', { class: 'box-resize-handle', contenteditable: 'false' }],
+    ['span', { class: 'box-rotate-handle', contenteditable: 'false' }],
   ]
 }
 
@@ -3855,6 +4299,10 @@ function protectedDomSpec(node: PmNode): DomSpec {
   // field/TOC paragraphs keep their paragraph style so document CSS
   // (TOC1 spacing etc.) reaches the wrapper like any styled paragraph
   if (node.attrs.styleId) attrs['data-style'] = String(node.attrs.styleId)
+  if (node.attrs.pageBreakBefore) {
+    attrs.class += ' page-break-before'
+    attrs['data-page-break-label'] = t('editorPageBreak')
+  }
   if (node.attrs.invisibleMarker) {
     if (node.attrs.anchorLine) {
       attrs.class += ' doc-protected-anchor-line'
@@ -3872,6 +4320,22 @@ function protectedDomSpec(node: PmNode): DomSpec {
     if (ruleThicknessPx) style += `height:${Number(ruleThicknessPx)}px;`
     if (ruleWidthPx) style += `width:${Number(ruleWidthPx)}px;max-width:100%;`
     const lineAttrs: Record<string, string> = { class: 'doc-rule-line' }
+    // floating rule: the paragraph keeps its own empty line (Word), the stroke
+    // overlays it at the anchor's paragraph offset
+    if (node.attrs.anchorLine) {
+      attrs.class += ' doc-protected-rule-anchored'
+      const offX = Number(node.attrs.imageOffsetXEmu ?? 0)
+      const offY = Number(node.attrs.imageOffsetYEmu ?? 0)
+      if (offX) style += `left:${Math.round((offX / 12700) * 100) / 100}pt;`
+      if (offY) style += `top:${Math.round((offY / 12700) * 100) / 100}pt;`
+      if (style) lineAttrs.style = style
+      return [
+        'div',
+        attrs,
+        anchorLineSpec(node.attrs.anchorLine as Record<string, unknown>),
+        ['span', lineAttrs],
+      ]
+    }
     if (style) lineAttrs.style = style
     return ['div', attrs, ['span', lineAttrs]]
   }
@@ -3892,6 +4356,7 @@ function protectedDomSpec(node: PmNode): DomSpec {
     const floatingBoxes = boxes.filter((b) => b.floating)
     const anyFloating = floatingBoxes.length > 0 && (!diagram || diagram.floating)
     const allFloating = anyFloating && floatingBoxes.length === boxes.length
+    if (!anyFloating) attrs.class += ' doc-img-para'
     const strayRuns = node.attrs.strayRuns as Run[] | null
     let strayStyle = ''
     const sideBox = boxes.length === 1 && !diagram && boxes[0].wrapSide ? boxes[0] : null
@@ -3959,9 +4424,16 @@ function protectedDomSpec(node: PmNode): DomSpec {
         strayStyle = `transform:translate(${-dx}px,${-dy}px)`
       }
     }
+    const singleBox =
+      boxes.length === 1 &&
+      !diagram &&
+      !boxes[0].readOnly &&
+      (node.attrs.textboxCanTurn || node.attrs.genXml?.includes('<wps:spPr'))
     const children: DomSpec[] = sideBox
-      ? [sideWrappedBoxSpec(sideBox)]
-      : boxes.map((b) => renderTextboxSpec(b))
+      ? [sideWrappedBoxSpec(sideBox, singleBox)]
+      : singleBox
+        ? [shapeRotatorSpec(boxes[0], renderTextboxSpec(boxes[0], { editorChrome: true }))]
+        : boxes.map((b) => renderTextboxSpec(b))
     // the anchor paragraph's own text (e.g. a heading sharing its paragraph
     // with a sidebar box) renders as a display-only line before the boxes
     if (strayRuns?.length) {
@@ -3990,12 +4462,35 @@ function protectedDomSpec(node: PmNode): DomSpec {
       const alignCss = align === 'center' || align === 'right' ? `text-align:${align}` : ''
       const line = node.attrs.anchorLine as Record<string, unknown> | null
       const lineCss = line ? strayLineCss(anchorLineSpec(line), strayAttrs) : ''
-      const tabCss =
-        line && strayRuns.some((r) => r.text.includes('\t')) ? strayTabCss(line, ind) : ''
-      const strayCss = [lineCss, tabCss, strayStyle, indCss, alignCss].filter(Boolean).join(';')
+      const tab =
+        line && strayRuns.some((r) => r.text.includes('\t'))
+          ? strayTabSpecs(strayRuns, line, ind, listed)
+          : { css: '', specs: strayLineSpecs(strayRuns) }
+      // The parser marks pictures whose union leaves too little room for
+      // text as a column-wide band. Its min-height protects the next block,
+      // but text in this block must also clear every picture, including a
+      // taller neighbour. Match the Docs obstacle clearance of 2 CSS px.
+      const pictureBand =
+        allFloating &&
+        !diagram &&
+        boxes.length > 1 &&
+        boxes.every(
+          (b) =>
+            b.fillImageDataUrl &&
+            b.wrapSides &&
+            !b.behind &&
+            textboxBandTop(b) <= 0 &&
+            textboxBandBottom(b) > 0,
+        )
+          ? Number(attrs['data-band'])
+          : 0
+      const bandCss = pictureBand > 0 ? 'padding-top:' + (pictureBand + 2) + 'px' : ''
+      const strayCss = [lineCss, tab.css, strayStyle, indCss, alignCss, bandCss]
+        .filter(Boolean)
+        .join(';')
       if (strayCss) strayAttrs.style = strayCss
       if (node.attrs.strayStyleId) strayAttrs['data-style'] = String(node.attrs.strayStyleId)
-      const stray: DomSpec = ['div', strayAttrs, ...strayRuns.flatMap((run) => runSpanSpecs(run))]
+      const stray: DomSpec = ['div', strayAttrs, ...tab.specs]
       // a float shortens only the lines laid out after it
       if (sideBox) children.push(stray)
       else children.unshift(stray)
@@ -4018,7 +4513,8 @@ function protectedDomSpec(node: PmNode): DomSpec {
     }
     if (diagram?.shapes?.length) children.push(diagramSpecOf(diagram))
     // corner resize handle; multi-box nodes keep per-box autogrow semantics only
-    if (boxes.length === 1 && !diagram) {
+    if (singleBox && boxes[0].rotDeg) attrs.class += ' has-turned-box'
+    if (!singleBox && boxes.length === 1 && !diagram) {
       children.push(['span', { class: 'box-resize-handle', contenteditable: 'false' }])
     }
     // page-type w:br the anchor paragraph carries next to the boxes: Word keeps
@@ -4035,6 +4531,7 @@ function protectedDomSpec(node: PmNode): DomSpec {
   // shows nothing here, so render a near-invisible strip (hover reveals it)
   if (label === 'Section break paragraph' && !previewText) {
     attrs.class += ' doc-protected-sectbreak'
+    attrs['data-sect-break'] = '1'
     return ['div', attrs, ['span', { class: 'doc-sectbreak-label' }, t('editorSectionBreak')]]
   }
   // TOC field boundary paragraphs (fldChar begin + instruction / lone fldChar
@@ -4067,13 +4564,10 @@ function protectedDomSpec(node: PmNode): DomSpec {
     }
     // a side-wrapped picture no text fits beside floats at its offset with the
     // wrapper reserving its band (a CSS float would drop below the neighbour)
-    const banded =
-      node.attrs.imageBand === true &&
-      /-(?:left|right)$/.test(String(imageWrap ?? '')) &&
-      node.attrs.imageOffsetXEmu != null &&
-      Number(imageHeightPx) > 0
+    const banded = reservesPictureBand(node.attrs)
     if (banded) attrs.class += ' doc-img-float img-wrap-band'
     else if (imageWrap) attrs.class += ` img-wrap-${String(imageWrap)}`
+    else attrs.class += ' doc-img-para'
     const imageLeadingText = String(node.attrs.imageLeadingText ?? '')
     const cjkFixedLeadingSpaces =
       !imageWrap &&
@@ -4118,9 +4612,6 @@ function protectedDomSpec(node: PmNode): DomSpec {
             ],
           ]
         : []
-    // no-wrap / behind-text anchors leave the flow like floating textboxes:
-    // zero-height wrapper (doc-img-float), absolutely positioned inner wrap
-    // (Word overlays them on the text instead of reserving a line)
     const explicitSpaceWidthPx = Number(node.attrs.imageLeadingExplicitSpaceWidthPx ?? 0)
     const implicitSpaceCount = Number(
       node.attrs.imageLeadingImplicitSpaceCount ??
@@ -4131,6 +4622,7 @@ function protectedDomSpec(node: PmNode): DomSpec {
       : ''
     let imgFloatPos = ''
     const imgWrapData: Record<string, string> = {}
+    const relH = node.attrs.imageRelH as string | null
     const relV = node.attrs.imageRelV as string | null
     const pageRelV = relV === 'page' || relV === 'margin'
     // a quarter-turned picture keeps its extent box (turned about its centre)
@@ -4140,8 +4632,19 @@ function protectedDomSpec(node: PmNode): DomSpec {
     // the vertical posOffset margin must not be clobbered by a wrap-distance
     // margin-top below (distT is clearance, the offset is position — position wins)
     let hasOffsetTopMargin = false
+    // the overlay picture's anchor paragraph keeps its own (empty) line in
+    // the flow (Word); the picture positions against that line's top
+    const overlayLine =
+      (imageWrap === 'front' || imageWrap === 'behind') && node.attrs.anchorLine
+        ? [anchorLineSpec(node.attrs.anchorLine as Record<string, unknown>)]
+        : []
+    // leading spaces/tabs replace the br on the paragraph-mark line (Word: one
+    // line box); the zero-width space keeps the box if the run has no advance
+    if (overlayLine.length && imageLeadingSpecs.length) {
+      overlayLine[0].splice(2, 1, ...imageLeadingSpecs.splice(0), '\u200B')
+    }
     if (imageWrap === 'front' || imageWrap === 'behind') {
-      attrs.class += ' doc-img-float'
+      attrs.class += overlayLine.length ? ' doc-img-float doc-img-float-line' : ' doc-img-float'
       // z-index bands keep behind-text pictures under the body text and
       // front pictures over it, while imageZOrder ranks overlapping anchors
       // within each band (Word bring-forward / send-back).
@@ -4173,7 +4676,16 @@ function protectedDomSpec(node: PmNode): DomSpec {
       } else if (posH === 'right') {
         imgFloatPos = `right:0;top:${topCss}${imgZIndexCss}`
       } else {
-        imgFloatPos = `left:${tx.toFixed(1)}px;top:${topCss}${imgZIndexCss}`
+        // A page offset starts at the paper edge, even after margin changes.
+        const leftCss =
+          relH === 'page'
+            ? `calc(${tx.toFixed(1)}px - var(--doc-margin-left,0px))`
+            : `${tx.toFixed(1)}px`
+        if (relH === 'page' || relH === 'margin') {
+          imgWrapData['data-page-rel-x'] = '1'
+          if (relH === 'page') imgWrapData['data-page-rel-x-from'] = 'page'
+        }
+        imgFloatPos = `left:${leftCss};top:${topCss}${imgZIndexCss}`
       }
     } else if (banded) {
       const tx = Number(node.attrs.imageOffsetXEmu) / EMU_PER_PX
@@ -4276,6 +4788,7 @@ function protectedDomSpec(node: PmNode): DomSpec {
     const imgAttrs: Record<string, string> = {
       src: String(imageDataUrl),
       class: 'doc-protected-img',
+      alt: String((node.attrs.imageAlt === undefined ? node.attrs.genImage?.altText : node.attrs.imageAlt) ?? ''),
     }
     const filterCss = pictureFilterCss(node.attrs.imageEffects as ImageEffects | null)
     if (imageWidthPx) {
@@ -4341,11 +4854,17 @@ function protectedDomSpec(node: PmNode): DomSpec {
         attrs,
         moveHandleSpec(t('editorMoveImage')),
         ...(imageWrap ? [imageAnchorMarkerSpec()] : []),
+        ...overlayLine,
         ...imageLeadingSpecs,
         [
           'span',
           {
             class: 'doc-img-wrap doc-img-crop',
+            // Cropped overlays use the anchor line for Y. Only X needs the
+            // paper-origin margin override on this viewport.
+            ...(imgWrapData['data-page-rel-x-from'] === 'page'
+              ? { 'data-page-rel-x-from': 'page' }
+              : {}),
             style: `position:${imgFloatPos ? `absolute;${imgFloatPos}` : 'relative'};display:inline-block;width:${W}px;height:${H}px${wrapXf.length ? `;transform:${wrapXf.join(' ')}` : ''}${cropWrapMargins ? `;${cropWrapMargins}` : ''}${borderCss ? `;${borderCss}` : ''}`,
           },
           [
@@ -4378,6 +4897,7 @@ function protectedDomSpec(node: PmNode): DomSpec {
       attrs,
       moveHandleSpec(t('editorMoveImage')),
       ...(imageWrap ? [imageAnchorMarkerSpec()] : []),
+      ...overlayLine,
       ...imageLeadingSpecs,
       [
         'span',
@@ -4423,12 +4943,26 @@ function protectedDomSpec(node: PmNode): DomSpec {
       const field = fieldDisplay as FieldDisplay
       if (field.deleted && field.markDeleted) attrs.class += ' doc-para-del-collapse'
       if (field.kind === 'text') attrs.class += ' doc-protected-field-text'
+      if (field.kind === 'tocLine') {
+        attrs.class += ' doc-protected-field-toc'
+        if (field.indentLeftTwips != null) {
+          // The computed indent already includes the paragraph style. Move
+          // the hit area with it and keep the tab relative to the column.
+          attrs.style = (attrs.style || '') + ';--doc-toc-start:' + field.indentLeftTwips / 20 + 'pt'
+        }
+      }
       return ['div', attrs, spec]
     }
   }
   if ((formulaDisplay as FormulaDisplay | null)?.tokens?.length) {
     attrs.class += ' doc-protected-formula'
-    if ((formulaDisplay as FormulaDisplay).mathml) attrs.class += ' doc-protected-formula-display'
+    const formula = formulaDisplay as FormulaDisplay
+    if (formula.oleAlign) attrs.style = 'text-align:' + formula.oleAlign
+    if (formula.mathml) attrs.class += ' doc-protected-formula-display'
+    if (formula.mathml && formula.mathBreaks) {
+      attrs['data-math-para'] = 'true'
+      attrs.style = mathWrapStyle(formula.mathBreaks)
+    }
     return [
       'div',
       attrs,
@@ -4624,6 +5158,7 @@ function wireProtectedInteractionMode(
     }
     // 缩放柄与图片本体交给 resize/drag 插件(view.dom bubble 层)接管:
     // 捕获层吞掉 mousedown 会让图片的鼠标缩放/整体拖动在选中态永远不可达
+    if (target.closest('.box-resize-handle, .box-rotate-handle')) return
     if (target.closest('.img-resize-handle') || (handle && target.closest('img'))) return
     const content = target.closest(EDITABLE_PROTECTED_SELECTOR)
     if (content && dom.contains(content)) {
@@ -4881,14 +5416,14 @@ function wireFormulaLatexEdit(
   const host = dom.querySelector('.doc-formula-wrap') ?? dom
   const button = document.createElement('button')
   button.className = 'doc-formula-edit'
-  button.title = t('editorEditFormulaLatex')
+  button.title = formula.oleAlign ? mathTypeLabels().EditHint : t('editorEditFormulaLatex')
   button.textContent = t('editorEdit')
   button.setAttribute('contenteditable', 'false')
   button.addEventListener('mousedown', (e) => {
     e.preventDefault()
     e.stopPropagation()
   })
-  button.addEventListener('click', (e) => {
+  const openModal = (e: Event) => {
     e.preventDefault()
     e.stopPropagation()
     const pos = getPos()
@@ -4896,13 +5431,18 @@ function wireFormulaLatexEdit(
     if (typeof pos === 'number' && latex) {
       window.dispatchEvent(
         new CustomEvent('ai-docs-edit-inline-math', {
-          detail: { pos, latex, kind: 'block' },
+          detail: { pos, latex, kind: 'block', isMathType: !!formula.oleAlign },
         }),
       )
     }
-  })
+  }
+  button.addEventListener('click', openModal)
+  if (formula.oleAlign) host.addEventListener('dblclick', openModal)
   host.appendChild(button)
-  return () => button.remove()
+  return () => {
+    if (formula.oleAlign) host.removeEventListener('dblclick', openModal)
+    button.remove()
+  }
 }
 
 /** Edit OMML leaf tokens while keeping formula structure outside the editor. */
@@ -4913,7 +5453,7 @@ function wireFormulaEditing(
   view: EditorView,
 ): (ProtectedContentEditor & { cleanup(): void }) | null {
   const formula = getNode().attrs.formulaDisplay as FormulaDisplay | null
-  if (!formula?.tokens.length) return null
+  if (!formula?.tokens.length || formula.oleAlign) return null
   const targets = Array.from(dom.querySelectorAll<HTMLElement>('.doc-formula-token'))
   if (targets.length !== formula.tokens.length) return null
 
@@ -4941,6 +5481,8 @@ function wireFormulaEditing(
     const nextFormula: FormulaDisplay = omml
       ? { tokens, omml, mathml: ommlToMathML(omml) }
       : { tokens }
+    if (currentFormula.mathBreaks) nextFormula.mathBreaks = currentFormula.mathBreaks
+    if (currentFormula.sizeHalfPoints) nextFormula.sizeHalfPoints = currentFormula.sizeHalfPoints
     const attrs: Record<string, unknown> = { ...current.attrs, formulaDisplay: nextFormula }
     if (current.attrs.genXml) {
       attrs.genXml = patchMathTokens(String(current.attrs.genXml), tokens)
@@ -4981,6 +5523,9 @@ function textboxDocJson(box: TextboxDisplay): Record<string, unknown> {
   const paras = box.paras.map((para) => ({
     type: 'docParagraph',
     attrs: {
+      pPrChangeInfo: para.pPrChangeInfo ?? null,
+      pPrChangeOld: para.pPrChangeOld ?? null,
+      pPrResolved: para.pPrResolved ?? null,
       styleId: para.styleId ?? null,
       align: para.align ?? null,
       lineSpacing: para.lineSpacing ?? null,
@@ -5017,6 +5562,7 @@ function subEditorParas(sub: Editor): TextboxPara[] {
     const para: TextboxPara = { runs: inlineToRuns(p.content ?? []) }
     const attrs = p.attrs ?? {}
     const keys = [
+      'pPrChangeInfo', 'pPrChangeOld', 'pPrResolved',
       'styleId',
       'align',
       'lineSpacing',
@@ -5067,6 +5613,8 @@ function mountTextboxEditors(
 
   const editors: Editor[] = []
   const boxEls = Array.from(dom.querySelectorAll('.doc-textbox')) as HTMLElement[]
+  const boxStyle = (box: TextboxDisplay, el: HTMLElement) =>
+    textboxBoxStyle(box, { editorChrome: el.parentElement?.classList.contains('box-rotator') })
   const minHeights = knownBoxes.map((box) => box.minHeightPx ?? box.heightPx)
   const measuredHeights = knownBoxes.map((box) => box.heightPx)
   const resizeFrames: Array<number | undefined> = []
@@ -5136,7 +5684,7 @@ function mountTextboxEditors(
     })
     // TipTap initializes the host element and may clear attributes emitted by
     // the static DOM spec, so reapply the shape geometry after mounting.
-    el.setAttribute('style', textboxBoxStyle(box))
+    el.setAttribute('style', boxStyle(box, el))
     el.classList.toggle('doc-textbox-filled', textboxIsFilled(box))
     editors[i] = sub
   })
@@ -5190,7 +5738,7 @@ function mountTextboxEditors(
       if (sub && !sub.isDestroyed) sub.commands.setContent(textboxDocJson(box))
       const el = boxEls[i]
       if (el) {
-        el.setAttribute('style', textboxBoxStyle(box))
+        el.setAttribute('style', boxStyle(box, el))
         el.classList.toggle('doc-textbox-filled', textboxIsFilled(box))
       }
       // corner resize only rewrites the attrs; without refreshing the minimum
@@ -5198,6 +5746,22 @@ function mountTextboxEditors(
       minHeights[i] = box.minHeightPx ?? box.heightPx
       measuredHeights[i] = box.heightPx
     })
+    const rotator = dom.querySelector<HTMLElement>(
+      ':scope > .box-rotator, :scope > .doc-textbox-side > .box-rotator',
+    )
+    const single = boxes[0]
+    if (rotator && single && boxes.length === 1) {
+      // the float slot and rank move with the turn: a drag commit, wrap change
+      // or undo re-renders the box inside, so the rotator reseats around it.
+      // syncFloatShifts parks the canvas page-gap display shift on this layer
+      // (--page-float-dy): keep it across the reseat.
+      const pageFloatDy = rotator.style.getPropertyValue('--page-float-dy')
+      const style = shapeRotatorStyle(single)
+      if (style) rotator.setAttribute('style', style)
+      else rotator.removeAttribute('style')
+      if (pageFloatDy) rotator.style.setProperty('--page-float-dy', pageFloatDy)
+      dom.classList.toggle('has-turned-box', !!single.rotDeg)
+    }
     refreshBand()
   }
 
@@ -5221,6 +5785,108 @@ function mountTextboxEditors(
   return { cleanup, sync, setEditable, commit }
 }
 
+// Rotation and shape chrome adapted from GenOffice Docs 0688a850 (Apache-2.0), Mainfunc, Inc.
+/**
+ * Round rotation grip of a selected shape: drag around the box centre to turn
+ * it (PowerPoint parity). Shift snaps the angle to 15° steps. The live preview
+ * rewrites the visual box transform; the commit stores the angle as the box's
+ * model rotDeg (a:xfrm@rot), so saving and the node view's own textbox style
+ * keep the shape turned.
+ */
+function shapeRotatePlugin(): Plugin {
+  let cancel: (() => void) | null = null
+  return new Plugin({
+    view: () => ({ destroy: () => cancel?.() }),
+    props: {
+      handleDOMEvents: {
+        mousedown: (view, event) => {
+          if (event.button !== 0) return false
+          const target = event.target as HTMLElement
+          if (!target.classList?.contains('box-rotate-handle')) return false
+          // read-only docs offer no rotation: swallow the press on the grip so
+          // it cannot fall through to the move/resize handlers
+          if (!view.editable) return true
+          const wrapper = target.closest('.doc-protected') as HTMLElement | null
+          // the chrome rotator carries the rotation in the editor; the box
+          // under it only anchors the centre when no rotator wraps it
+          const turnEl = (wrapper?.querySelector('.box-rotator') ??
+            wrapper?.querySelector('.doc-textbox')) as HTMLElement | null
+          const boxEl = wrapper?.querySelector('.doc-textbox') as HTMLElement | null
+          if (!wrapper || !boxEl || !turnEl) return false
+          // the node view's document position (same walk as the resize handle)
+          let pos = -1
+          view.state.doc.descendants((node, p) => {
+            if (pos !== -1) return false
+            if (node.type.name === 'docProtected' && view.nodeDOM(p) === wrapper) pos = p
+            return pos === -1
+          })
+          if (pos === -1) return false
+          const node = view.state.doc.nodeAt(pos)
+          const boxes = node?.attrs.textboxes as TextboxDisplay[] | null
+          if (!node || !Array.isArray(boxes) || boxes.length !== 1) return false
+          event.preventDefault()
+          view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)))
+
+          // client coordinates make the gesture zoom-independent (CSS zoom scales
+          // the rect and the pointer alike); the box centre stays the pivot even
+          // when the box is already turned (a centred-origin rotation keeps it)
+          const rect = boxEl.getBoundingClientRect()
+          const centreX = rect.left + rect.width / 2
+          const centreY = rect.top + rect.height / 2
+          const startRot = Number(boxes[0].rotDeg ?? 0)
+          const pointerAngle = (e: MouseEvent): number =>
+            (Math.atan2(e.clientY - centreY, e.clientX - centreX) * 180) / Math.PI
+          const startAngle = pointerAngle(event)
+          const angleAt = (e: MouseEvent): number => {
+            const raw = Math.round(startRot + pointerAngle(e) - startAngle)
+            const deg = ((raw % 360) + 360) % 360
+            // Shift snaps to the 15° grid, like Word/PowerPoint
+            return e.shiftKey ? (Math.round(deg / 15) * 15) % 360 : deg
+          }
+          cancel?.()
+          const baseTransform = turnEl.style.transform
+          const onMove = (e: MouseEvent) => {
+            if (view.isDestroyed || !view.editable || view.state.doc.nodeAt(pos) !== node) {
+              stop()
+              return
+            }
+            const deg = angleAt(e)
+            turnEl.style.transform = `rotate(${deg}deg)`
+          }
+          const stop = () => {
+            window.removeEventListener('mousemove', onMove)
+            window.removeEventListener('mouseup', onUp)
+            window.removeEventListener('blur', stop)
+            cancel = null
+            if (view.isDestroyed || view.state.doc.nodeAt(pos) === node)
+              turnEl.style.transform = baseTransform
+          }
+          const onUp = (e: MouseEvent) => {
+            stop()
+            if (view.isDestroyed || !view.editable || view.state.doc.nodeAt(pos) !== node) return
+            const deg = angleAt(e)
+            if (deg === startRot) return
+            const box = boxes[0]
+            // 0 is the cleared state: drop rotDeg so save strips a:xfrm@rot
+            const turned = deg === 0 ? { ...box, rotDeg: undefined } : { ...box, rotDeg: deg }
+            const tr = view.state.tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              textboxes: [turned],
+            })
+            // keep the shape selected so the handles stay reachable
+            view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)))
+          }
+          cancel = stop
+          window.addEventListener('blur', stop)
+          window.addEventListener('mousemove', onMove)
+          window.addEventListener('mouseup', onUp)
+          return true
+        },
+      },
+    },
+  })
+}
+
 /** drag the corner handle of a selected image to resize it */
 function imageResizePlugin(): Plugin {
   return new Plugin({
@@ -5229,6 +5895,7 @@ function imageResizePlugin(): Plugin {
         mousedown: (view, event) => {
           const target = event.target as HTMLElement
           if (target.classList?.contains('box-resize-handle')) {
+            if (event.button !== 0 || !view.editable) return true
             const boxWrapper = target.closest('.doc-protected') as HTMLElement | null
             const isChart = !!boxWrapper?.classList.contains('doc-protected-chart')
             const boxEl = boxWrapper?.querySelector(
@@ -5670,9 +6337,9 @@ function floatingObjectDragPlugin(): Plugin {
           // Visual feedback: apply CSS translate during drag. Cropped pictures put
           // rot/flip (and the front/behind offset) on the overflow-hidden crop
           // wrapper — translate that, or the image slides inside the fixed window
-          const visual = wrapper.querySelector(
-            isTextbox ? '.doc-textbox' : '.doc-img-crop, .doc-protected-img',
-          ) as HTMLElement | null
+          const visual = wrapper.querySelector<HTMLElement>(
+            isTextbox ? '.box-rotator, .doc-textbox' : '.doc-img-crop, .doc-protected-img',
+          )
           // Images may already carry a rotation/flip transform: the drag translate
           // must compose with it (prepended = applied in screen space) and the
           // original must come back on mouseup, or the orientation vanishes
@@ -5824,6 +6491,9 @@ const TextboxParagraph = Node.create({
   content: 'inline*',
   addAttributes() {
     return {
+      pPrChangeInfo: { default: null, rendered: false, keepOnSplit: false },
+      pPrChangeOld: { default: null, rendered: false, keepOnSplit: false },
+      pPrResolved: { default: null, rendered: false, keepOnSplit: false },
       styleId: { default: null as string | null },
       align: { default: null as string | null },
       lineSpacing: { default: null as number | null },
@@ -5869,6 +6539,7 @@ const TextboxParagraph = Node.create({
       fontStyles.push(`--doc-line-factor:${paraLineFactor(node)}`)
       const fam = paraDeclaredFontFamily(node)
       if (fam) fontStyles.push(`font-family:${fam}`)
+      attrs.class += textboxCjkClass(node.textContent, fam)
       const strut = explicitStrutHalfPoints(node)
       if (strut) fontStyles.push(...strutFontCss(strut))
     } else if (node.textContent) {
@@ -5967,6 +6638,9 @@ const textboxSubExtensions = [
   TextStyleMark,
   FormatOffClearExtension,
   CommentMark,
+  InsMark,
+  DelMark,
+  RprChangeMark,
   UndoRedo,
 ]
 
@@ -6026,6 +6700,7 @@ export const AutoLinkOnDelimiter = Extension.create({
 })
 
 export const editorExtensions = [
+  FormattingMarksExtension,
   DocDocument,
   DocText,
   DocHardBreak,
@@ -6033,6 +6708,8 @@ export const editorExtensions = [
   DocXeMark,
   DocRuby,
   DocInlineImage,
+  DocEqLayout,
+  DocMathTypeField,
   DocInlineMath,
   DocParagraph,
   DocHeading,
@@ -6051,6 +6728,9 @@ export const editorExtensions = [
   LinkMark,
   RefFieldMark,
   InstrFieldMark,
+  FieldCodesExtension,
+  MergePreviewExtension,
+  NumberRefsExtension,
   SymMark,
   CtrlCheckboxMark,
   RprChangeMark,
@@ -6064,6 +6744,7 @@ export const editorExtensions = [
   PendingCommentHighlightExtension,
   ResolvedCommentsExtension,
   NativeTableSupport,
+  CrossCellDrag,
   TableHandle,
   TrackChangesExtension,
   LineFactorExtension,
@@ -6072,6 +6753,7 @@ export const editorExtensions = [
   PaginationGapsExtension,
   RowFillsExtension,
   FloatVShiftsExtension,
+  FloatTableSpacingExtension,
   InactiveSelectionExtension,
   AiQueueAnchorsExtension,
   CheckboxToggleExtension,
@@ -6092,9 +6774,11 @@ export const editorExtensions = [
   TabStopExtension,
   JustifyShrinkExtension,
   CjkPunctShrinkExtension,
+  CellFitTextExtension,
   WsRunLineHeightExtension,
   EaHintQuotesExtension,
   DropCapExtension,
+  FrameGroupExtension,
   ParaBorderMergeExtension,
   SdtExtension,
   MoveRevisionExtension,
@@ -6102,5 +6786,6 @@ export const editorExtensions = [
   ParaMarkDelExtension,
   RevisionOriginalExtension,
   AutoDirectionExtension,
+  SectionEndnotesExtension,
   HeadingFolding,
 ]

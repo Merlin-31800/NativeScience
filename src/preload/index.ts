@@ -1,48 +1,9 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron'
-import { AgentEvent, ProviderConfig, IElectronAPI, PermissionMode, CronRun, ChatAttachment, ApprovalVerdict } from '../shared/types'
-import type { GroupTurnRecord } from '../shared/catsRelay'
-import type { CatsApprovalUpdatedEvent } from '../shared/catsApproval'
-import type { CatsAutomationRunFilter } from '../shared/catsAutomation'
-import { CATS_ITEMS_CHANNELS, type CatsItemsBridge } from '../shared/catsItems'
-import type { CatsSseEventPayload, CatsSseErrorPayload, CatsHostRuntimeStatus } from '../shared/catsBridgeTypes'
+import { AgentEvent, ProviderConfig, IElectronAPI, PermissionMode, CronRun, ApprovalVerdict } from '../shared/types'
 import { encodeMemoryApiError } from '../shared/memory'
 import { encodeLibraryApiError } from '../shared/library'
 import { sourceFiles } from './sourceFiles'
-
-// Cats bridge contracts live in `src/shared/catsBridgeTypes.ts` so preload and
-// renderer share one source of truth (including the `IElectronAPI` module
-// augmentation and the `catsAutomation` surface). Re-exported here for existing
-// imports. The declaration-only `src/preload/index.d.ts` shadow declaration was
-// deleted (batch J2N); the module augmentation is maintained only in
-// `src/shared/catsBridgeTypes.ts`, and this file is the sole preload implementation.
-export type {
-  CatsBridgeState,
-  CatsBridgeStatus,
-  CatsHttpMethod,
-  CatsBridgeRequest,
-  CatsBridgeErrorInfo,
-  CatsBridgeResponse,
-  CatsSseOpenParams,
-  CatsSseEventPayload,
-  CatsSseErrorPayload,
-  CatsBridge,
-  CatsRelayBridgeWithEvents,
-  CatsMetaBridge,
-  CatsHostPassthroughEnvelope,
-  CatsTidyBridge,
-  CatsTidyErrorDetail,
-  CatsTidyWriteRecord,
-  CatsTidyResult,
-  CatsTidyRunRecord,
-  CatsTidyRunsResponse,
-  CatsMemoryBridge,
-  CatsMemoryHistoryRecordView,
-  CatsMemoryHistoryResult,
-  CatsMemoryUndoResult,
-  CatsHostBridge,
-  CatsHostRuntimeStatus,
-  CatsSetCatPermissionModeResult,
-} from '../shared/catsBridgeTypes'
+import { DOCX_WRITING_CHANNELS, WRITING_MENU_COMMANDS, type DocxWritingApi, type WritingMenuCommand, type WritingReceipt } from '../shared/docxWriting'
 
 async function memoryInvoke(method: string, params: unknown): Promise<any> {
   const response = await ipcRenderer.invoke(`memory:${method}`, params)
@@ -62,147 +23,21 @@ async function gitQuery<T>(name:'status'|'diff'|'mutate', input:unknown): Promis
   return reply.value
 }
 
-// P2-C (B-ITEMS-HOST): typed Orca Items bridge. Each method maps 1:1 to one
-// `cats-items:*` IPC channel and resolves with the `{ok,data}|{ok,error}`
-// envelope. No arbitrary path/method/header entry is exposed; identity headers
-// are injected by the main process only.
-const catsItemsBridge: CatsItemsBridge = {
-  list: query => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.list, { query }),
-  show: (id, page) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.show, { id, page }),
-  add: (input, idempotencyKey) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.add, { input, idempotencyKey }),
-  set: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.set, { id, input }),
-  comment: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.comment, { id, input }),
-  done: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.done, { id, input }),
-  cancel: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.cancel, { id, input }),
-  link: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.link, { id, input }),
-  unlink: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.unlink, { id, input }),
-  reassign: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.reassign, { id, input }),
-  snooze: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.snooze, { id, input }),
-  unsnooze: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.unsnooze, { id, input }),
-  decide: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.decide, { id, input }),
-  reopen: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.reopen, { id, input }),
-  opened: (id, input) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.opened, { id, input }),
-  events: (id, page) => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.events, { id, page }),
-  listOwedMail: query => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.mailOwed, { query }),
-  markMailSent: eventId => ipcRenderer.invoke(CATS_ITEMS_CHANNELS.mailSent, { eventId }),
-}
-
 const api: IElectronAPI = {
+  paperReader: {
+    invoke: input => {
+      const payload = input.op === 'copy'
+        ? { ...input, userAction: input.userAction === true && navigator.userActivation.isActive }
+        : input
+      return ipcRenderer.invoke('paper:v1', payload)
+    },
+    onProgress: listener => {
+      const receive = (_: Electron.IpcRendererEvent, progress: import('../shared/paperReader').PaperProgress) => listener(progress)
+      ipcRenderer.on('paper:v1:progress', receive)
+      return () => ipcRenderer.removeListener('paper:v1:progress', receive)
+    }
+  },
   sourceFiles,
-  catsItems: catsItemsBridge,
-  cats: {
-    getStatus: () => ipcRenderer.invoke('cats:status'),
-    ensureStarted: () => ipcRenderer.invoke('cats:ensure-started'),
-    request: req => ipcRenderer.invoke('cats:request', req),
-    openSse: params => ipcRenderer.invoke('cats:sse-open', params),
-    closeSse: subId => ipcRenderer.invoke('cats:sse-close', subId),
-    onSseEvent: callback => {
-      const handler = (_event: unknown, payload: CatsSseEventPayload) => callback(payload)
-      ipcRenderer.on('cats:sse-event', handler)
-      return () => {
-        ipcRenderer.removeListener('cats:sse-event', handler)
-      }
-    },
-    onSseError: callback => {
-      const handler = (_event: unknown, payload: CatsSseErrorPayload) => callback(payload)
-      ipcRenderer.on('cats:sse-error', handler)
-      return () => {
-        ipcRenderer.removeListener('cats:sse-error', handler)
-      }
-    },
-    // Wave 6A B-PRELOAD-UI: expose the RPC_META-gated tidy / memory / host status /
-    // cat permission channels on the existing `window.electronAPI.cats` bridge.
-    // Channel shapes match src/main/index.ts; no renderer path/header building.
-    tidy: {
-      get: (catId: string, limit?: number) => ipcRenderer.invoke('cats-tidy:get', catId, limit),
-      runs: (catId: string, limit?: number) => ipcRenderer.invoke('cats-tidy:runs', catId, limit),
-      now: (catId: string, payload?: Record<string, unknown>) =>
-        ipcRenderer.invoke('cats-tidy:now', catId, payload),
-      undo: (catId: string, payload?: Record<string, unknown>) =>
-        ipcRenderer.invoke('cats-tidy:undo', catId, payload),
-    },
-    memory: {
-      history: (catId: string, limit?: number) => ipcRenderer.invoke('cats-memory:history', catId, limit),
-      undo: (catId: string, payload: { row_id: string } & Record<string, unknown>) =>
-        ipcRenderer.invoke('cats-memory:undo', catId, payload),
-    },
-    host: {
-      getStatus: () => ipcRenderer.invoke('cats-host:status'),
-      onStatusChanged: callback => {
-        const handler = (_event: unknown, payload: CatsHostRuntimeStatus) => {
-          if (payload && typeof payload === 'object') callback(payload)
-        }
-        ipcRenderer.on('cats-host:status-changed', handler)
-        return () => {
-          ipcRenderer.removeListener('cats-host:status-changed', handler)
-        }
-      },
-    },
-    setCatPermissionMode: (catId, permissionMode) =>
-      ipcRenderer.invoke('cats-meta:set-cat-permission-mode', catId, permissionMode),
-  },
-  catsWorktree: {
-    prepare: input => ipcRenderer.invoke('cats:worktree:prepare', input),
-    archive: input => ipcRenderer.invoke('cats:worktree:archive', input),
-    status: input => ipcRenderer.invoke('cats:worktree:status', input),
-    mergeWorktree: input => ipcRenderer.invoke('cats:worktree:merge', input),
-  },
-  catsMeta: {
-    listTemplates: () => ipcRenderer.invoke('cats-meta:list-templates'),
-    saveCustomTemplate: input => ipcRenderer.invoke('cats-meta:save-custom-template', input),
-    deleteCustomTemplate: templateId => ipcRenderer.invoke('cats-meta:delete-custom-template', templateId),
-    listCatMeta: () => ipcRenderer.invoke('cats-meta:list-cat-meta'),
-    getCatMeta: catId => ipcRenderer.invoke('cats-meta:get-cat-meta', catId),
-    upsertCatMeta: input => ipcRenderer.invoke('cats-meta:upsert-cat-meta', input),
-    uploadAvatar: input => ipcRenderer.invoke('cats-meta:upload-avatar', input),
-    uploadAvatarBytes: input => ipcRenderer.invoke('cats-meta:upload-avatar-bytes', input),
-    getAvatarDataUrl: hash => ipcRenderer.invoke('cats-meta:get-avatar-data-url', hash),
-    deleteCatMeta: catId => ipcRenderer.invoke('cats-meta:delete-cat-meta', catId),
-    reconcileOrphans: liveCatIds => ipcRenderer.invoke('cats-meta:reconcile-orphans', liveCatIds),
-    listGroupMeta: () => ipcRenderer.invoke('cats-meta:list-group-meta'),
-    upsertGroupMeta: input => ipcRenderer.invoke('cats-meta:upsert-group-meta', input),
-    deleteGroupMeta: groupId => ipcRenderer.invoke('cats-meta:delete-group-meta', groupId),
-    getCatPreferences: catId => ipcRenderer.invoke('cats-meta:get-cat-preferences', catId),
-    updateCatPreferences: input => ipcRenderer.invoke('cats-meta:update-cat-preferences', input),
-    markGroupUserMessage: (groupId, messageId) =>
-      ipcRenderer.invoke('cats-meta:mark-group-user-message', groupId, messageId),
-    listGroupUserMessages: groupId => ipcRenderer.invoke('cats-meta:list-group-user-messages', groupId),
-    listGroupMessageDurations: groupId => ipcRenderer.invoke('cats-meta:list-group-message-durations', groupId),
-    listGroupMessageRuns: groupId => ipcRenderer.invoke('cats-meta:list-group-message-runs', groupId),
-  },
-  catsRelay: {
-    getPrefs: groupId => ipcRenderer.invoke('cats-relay:get-prefs', groupId),
-    setPrefs: input => ipcRenderer.invoke('cats-relay:set-prefs', input),
-    startTurn: input => ipcRenderer.invoke('cats-relay:start-turn', input),
-    startMentionsTurn: input => ipcRenderer.invoke('cats-relay:start-mentions-turn', input),
-    cancelTurn: turnId => ipcRenderer.invoke('cats-relay:cancel-turn', turnId),
-    listTurns: (groupId, limit) => ipcRenderer.invoke('cats-relay:list-turns', groupId, limit),
-    onTurnUpdated: callback => {
-      const handler = (_event: unknown, turn: GroupTurnRecord) => callback(turn)
-      ipcRenderer.on('cats:group-turn-updated', handler)
-      return () => {
-        ipcRenderer.removeListener('cats:group-turn-updated', handler)
-      }
-    },
-  },
-  catsApproval: {
-    listPending: catId => ipcRenderer.invoke('cats-approval:list-pending', catId),
-    listHistory: catId => ipcRenderer.invoke('cats-approval:list-history', catId),
-    decide: input => ipcRenderer.invoke('cats-approval:decide', input),
-    cancel: approvalId => ipcRenderer.invoke('cats-approval:cancel', approvalId),
-    onUpdated: callback => {
-      const handler = (_event: unknown, payload: CatsApprovalUpdatedEvent) => callback(payload)
-      ipcRenderer.on('cats-approval:updated', handler)
-      return () => {
-        ipcRenderer.removeListener('cats-approval:updated', handler)
-      }
-    },
-  },
-  catsAutomation: {
-    // D1: read-only ledger view; exposes no internal credentials or write action.
-    listRuns: (filter?: CatsAutomationRunFilter) =>
-      ipcRenderer.invoke('cats-automation:list-runs', filter),
-  },
   workspaceGit: {
     mutate: input => gitQuery('mutate',input),
     status: (workspace,workspaceId,mode='uncommitted',base) =>
@@ -238,11 +73,13 @@ const api: IElectronAPI = {
   libraryImport: dir => libraryInvoke('import', { dir }),
   libraryReveal: path => libraryInvoke('reveal', { path }),
   libraryAbsPath: path => libraryInvoke('abs-path', { path }),
-  sendMessage: (prompt: string, workspacePath?: string, sessionId?: string, displayPrompt?: string, attachments?: ChatAttachment[], workspaceId?: string | null) => {
-    return ipcRenderer.invoke('agent:send-message', prompt, workspacePath, sessionId, displayPrompt, attachments, workspaceId)
+  sendMessage: (prompt, workspacePath, sessionId, displayPrompt, attachments, workspaceId, writing) => {
+    return ipcRenderer.invoke('agent:send-message', prompt, workspacePath, sessionId, displayPrompt,
+      attachments, workspaceId, ...(writing === undefined ? [] : [writing]))
   },
-  // Sole cancellation entry (legacy duplicate no-arg entry was removed in batch J2N).
-  // Omitting sessionId keeps main's existing global-abort semantics for agent:abort.
+  abortAgent: () => {
+    return ipcRenderer.invoke('agent:abort')
+  },
   abort: (sessionId?: string) => {
     return ipcRenderer.invoke('agent:abort', sessionId)
   },
@@ -261,7 +98,7 @@ const api: IElectronAPI = {
   switchModel: (modelId: string, providerId?: string) => {
     return ipcRenderer.invoke('agent:switch-model', modelId, providerId)
   },
-  setReasoningEffort: (effort?: 'low' | 'medium' | 'high' | 'max') => {
+  setReasoningEffort: (effort?: string) => {
     return ipcRenderer.invoke('agent:set-reasoning-effort', effort)
   },
   getProviderConfig: () => {
@@ -270,6 +107,7 @@ const api: IElectronAPI = {
   saveProviderConfig: (config: ProviderConfig) => {
     return ipcRenderer.invoke('agent:save-config', config)
   },
+  codexAccount: () => ipcRenderer.invoke('agent:codex-account'),
   testProviderConnectivity: (params: any) => {
     return ipcRenderer.invoke('agent:test-provider-connectivity', params)
   },
@@ -465,6 +303,16 @@ const api: IElectronAPI = {
       ipcRenderer.removeListener('terminal:data', handler)
     }
   },
+  onWordDraftSaved: (callback) => {
+    const handler = (_: unknown, detail: import('../shared/types').WordDraftSaved) => callback(detail)
+    ipcRenderer.on('docs:draft-saved', handler)
+    return () => { ipcRenderer.removeListener('docs:draft-saved', handler) }
+  },
+  onWordDraftStreaming: (callback) => {
+    const handler = (_: unknown, detail: import('../shared/types').WordDraftStreaming) => callback(detail)
+    ipcRenderer.on('docs:draft-stream', handler)
+    return () => { ipcRenderer.removeListener('docs:draft-stream', handler) }
+  },
   onWordFocus: (callback: (detail: { filePath: string }) => void) => {
     const handler = (_: any, detail: any) => callback(detail)
     ipcRenderer.on('agent:word-focus', handler)
@@ -534,7 +382,147 @@ const api: IElectronAPI = {
   }
 }
 
+// Tool approval and generation share the same one-use gesture. Keep it isolated
+// from the page. WR/TL check the actual control, preview and frozen selection.
+let writingGestureAt = -Infinity
+let writingClick: WeakRef<MouseEvent> | undefined
+window.addEventListener('click', event => {
+  if (event.isTrusted) {
+    writingGestureAt = performance.now()
+    writingClick = new WeakRef(event)
+  }
+}, true)
+
+function consumeWritingGesture(duringClick: boolean) {
+  const recent = performance.now() - writingGestureAt < 5000
+  const click = writingClick?.deref()
+  writingGestureAt = -Infinity
+  writingClick = undefined
+  // eventPhase returns to NONE after dispatch. A later timer must not approve a tool.
+  return recent && (!duringClick || (click && click.eventPhase > 0)) &&
+    navigator.userActivation?.isActive && navigator.onLine !== false
+}
+
+const docxWriting: DocxWritingApi = {
+  bindSession: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.bindSession, input),
+  async approveTool(input) {
+    const requestId = input?.requestId
+    if (!consumeWritingGesture(true)) return { requestId, ok: false, code: 'GRANT_DENIED' }
+    try {
+      return await ipcRenderer.invoke(DOCX_WRITING_CHANNELS.approveTool, input)
+    } catch {
+      return { requestId, ok: false, code: 'IPC_FAILED' }
+    }
+  },
+  async unlock(input) {
+    // Pass the dialog's original document reference directly to FS. Never echo IPC exceptions.
+    try {
+      return await ipcRenderer.invoke(DOCX_WRITING_CHANNELS.unlock, input)
+    } catch {
+      return { ok: false, code: 'IPC_FAILED' }
+    }
+  },
+  menu: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.menu, input),
+  confirmClose: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.confirmClose, input),
+  model: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.model, input),
+  authorize: input => {
+    // Additional isolated-world gate. WR verifies the trusted confirmation event and TL
+    // rechecks the frozen selection. Never turn a background call into a fresh grant.
+    if (!consumeWritingGesture(false)) {
+      return Promise.resolve({ requestId: input?.requestId, ok: false, code: 'GRANT_DENIED' })
+    }
+    return ipcRenderer.invoke(DOCX_WRITING_CHANNELS.authorize, input)
+  },
+  generate: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.generate, input),
+  cancel: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.cancel, input),
+  open: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.open, input),
+  activate: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.activate, input),
+  save: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.save, input),
+  relocate: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.relocate, input),
+  status: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.status, input),
+  recovery: input => ipcRenderer.invoke(DOCX_WRITING_CHANNELS.recovery, input)
+}
+
+// Never expose Electron's event or accept a channel name from the page.
+function closeHandshake(
+  request: 'docs:close-check' | 'docs:close-save-request',
+  reply: 'docs:close-check-result' | 'docs:close-save-result'
+) {
+  // Keep the nonce in this isolated world. A timed-out save can still resolve
+  // later, so never attach another request's nonce to its result.
+  let pending: string | undefined
+  return {
+    subscribe(callback: () => void) {
+      const listener = (_event: Electron.IpcRendererEvent, nonce: unknown) => {
+        if (typeof nonce !== 'string' || !nonce) return
+        if (pending) {
+          if (pending !== nonce) ipcRenderer.send(reply, false, nonce)
+          return
+        }
+        pending = nonce
+        try { callback() } catch {
+          pending = undefined
+          ipcRenderer.send(reply, false, nonce)
+        }
+      }
+      ipcRenderer.on(request, listener)
+      return () => { ipcRenderer.removeListener(request, listener) }
+    },
+    report(value: unknown) {
+      if (!pending) return
+      const nonce = pending
+      pending = undefined
+      ipcRenderer.send(reply, value, nonce)
+    }
+  }
+}
+
+const closeCheck = closeHandshake('docs:close-check', 'docs:close-check-result')
+const closeSave = closeHandshake('docs:close-save-request', 'docs:close-save-result')
+
+// MX authorizes the recent item. Check the payload shape here without resolving
+// relative paths, accepting network shares or exposing a filesystem primitive.
+function isMenuDocxPath(value: unknown): value is string {
+  if (typeof value !== 'string' || /\p{Cc}/u.test(value)) return false
+  const root = /^(?:[a-z]:[\\/]|\/)/i.exec(value)
+  if (!root) return false
+  const rest = value.slice(root[0].length)
+  if (/[<>:"|?*]/.test(rest)) return false
+  const parts = rest.split(/[\\/]/)
+  return parts.every(part => !!part && part !== '.' && part !== '..') &&
+    /^.+\.docx$/i.test(parts[parts.length - 1])
+}
+
+// MX may report a failed tool or turn status. Rich results are TL-local only.
+function isHostReceipt(raw: unknown): raw is Omit<WritingReceipt, 'result'> {
+  const record = (value: unknown, keys: string[]): value is Record<string, unknown> =>
+    !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype &&
+    Object.keys(value).every(k => keys.includes(k))
+  const id = (value: unknown) => typeof value === 'string' && /^[\w.:-]{1,4096}$/.test(value)
+  const version = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  if (!record(raw, ['type', 'runId', 'ref', 'requestId', 'command', 'mode', 'code'])) return false
+  const { type, runId, ref, requestId, command, mode, code } = raw
+  if (!record(ref, ['docId', 'workspaceId', 'sessionId', 'generation', 'revision', 'sideRevision', 'diskHash'])) return false
+  return typeof type === 'string' && ['result', 'stopped', 'completed', 'failed'].includes(type) &&
+    typeof mode === 'string' && ['edit', 'ask', 'suggest', 'dryRun', 'execute'].includes(mode) &&
+    id(runId) && id(requestId) && typeof command === 'string' && /^[a-zA-Z][\w.-]{0,127}$/.test(command) &&
+    (command !== 'turn' || (type !== 'result' && requestId === runId && mode === 'ask')) &&
+    (code === undefined || (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(code))) &&
+    id(ref.docId) && id(ref.workspaceId) && (ref.sessionId === null || id(ref.sessionId)) &&
+    version(ref.generation) && version(ref.revision) && version(ref.sideRevision) && ref.sideRevision <= ref.revision &&
+    (ref.diskHash === null || (typeof ref.diskHash === 'string' && /^[a-f0-9]{64}$/i.test(ref.diskHash)))
+}
+
 const docsApi = {
+  docxWriting,
+  onWritingReceipt(handler: (receipt: WritingReceipt) => void) {
+    const listener = (_event: Electron.IpcRendererEvent, ...args: unknown[]) => {
+      if (args.length === 1 && isHostReceipt(args[0])) handler(args[0])
+    }
+    ipcRenderer.on(DOCX_WRITING_CHANNELS.receipt, listener)
+    return () => { ipcRenderer.removeListener(DOCX_WRITING_CHANNELS.receipt, listener) }
+  },
   // Core document operations via IPC
   openDocx: () => ipcRenderer.invoke('docs:open'),
   openDocxPath: (path: string) => ipcRenderer.invoke('docs:open-path', path),
@@ -542,8 +530,8 @@ const docsApi = {
   createBlankDoc: () => ipcRenderer.invoke('docs:create-blank'),
   saveDocx: (path: string, data: ArrayBuffer, auto?: boolean) => ipcRenderer.invoke('docs:save', path, data, auto),
   saveDocxAs: (defaultName: string, data: ArrayBuffer, sourcePath?: string | null) => ipcRenderer.invoke('docs:save-as', defaultName, data, sourcePath),
-  saveDocxNew: (defaultName: string, data: ArrayBuffer) => ipcRenderer.invoke('docs:save-as', defaultName, data),
-  saveDocxTo: (path: string, data: ArrayBuffer, auto?: boolean) => ipcRenderer.invoke('docs:save', path, data, auto),
+  saveDocxNew: (defaultName: string, data: ArrayBuffer) => ipcRenderer.invoke('docs:save-new', defaultName, data),
+  saveDocxTo: (path: string, data: ArrayBuffer, overwrite: boolean) => ipcRenderer.invoke('docs:save-to', path, data, overwrite),
   zipSave: (payload: { parsed: unknown; finalBlocks: unknown[]; options?: unknown }) =>
     ipcRenderer.invoke('docs:zip-save', payload),
   pickImage: () => ipcRenderer.invoke('docs:pick-image'),
@@ -572,12 +560,30 @@ const docsApi = {
       ipcRenderer.removeListener('docs:renamed', handler)
     }
   },
-  onMenuCommand: () => () => {},
-  onCloseCheck: () => () => {},
-  reportCloseCheck: () => {},
-  onCloseSaveRequest: () => () => {},
-  reportCloseSaveResult: () => {},
-  onTeardown: () => () => {},
+  onMenuCommand(handler: (command: WritingMenuCommand, payload?: string) => void) {
+    const listener = (_event: Electron.IpcRendererEvent, command: unknown, ...args: unknown[]) => {
+      const known = WRITING_MENU_COMMANDS.find(name => name === command)
+      if (known === 'open-path') {
+        if (args.length === 1 && isMenuDocxPath(args[0])) handler(known, args[0])
+      } else if (known && args.length === 0) {
+        handler(known)
+      }
+    }
+    ipcRenderer.on('menu:command', listener)
+    return () => { ipcRenderer.removeListener('menu:command', listener) }
+  },
+  onCloseCheck: closeCheck.subscribe,
+  reportCloseCheck: (state: { dirty: boolean; autoSave: boolean; filePath?: string | null }) =>
+    closeCheck.report(state),
+  onCloseSaveRequest: closeSave.subscribe,
+  reportCloseSaveResult: (ok: boolean) => closeSave.report(ok === true),
+  onTeardown(handler: () => void) {
+    const listener = (_event: Electron.IpcRendererEvent, ...args: unknown[]) => {
+      if (!args.length) handler()
+    }
+    ipcRenderer.on('docs:teardown', listener)
+    return () => { ipcRenderer.removeListener('docs:teardown', listener) }
+  },
   onChromePressed: () => () => {},
   onViewImage: () => () => {},
 
@@ -598,13 +604,15 @@ const docsApi = {
   setAiSettings: () => Promise.resolve(),
 
   // Password & protection
-  setDocPassword: () => Promise.resolve({ ok: true }),
-  docPasswordIntentRevision: () => Promise.resolve(0),
-  discardDocPasswordIntents: () => Promise.resolve({ ok: true }),
+  setDocPassword: (filePath: string | null, password: string | null) =>
+    ipcRenderer.invoke('docs:set-password', filePath, password),
+  docPasswordIntentRevision: () => ipcRenderer.invoke('docs:password-intent-revision'),
+  discardDocPasswordIntents: (throughRevision: number) =>
+    ipcRenderer.invoke('docs:discard-password-intents', throughRevision),
 
   // Document extra helpers
   convertAltChunkHtml: () => Promise.resolve(null),
-  writeRecoveryCopy: () => Promise.resolve({ ok: true }),
+  writeRecoveryCopy: (path: string, data: ArrayBuffer) => ipcRenderer.invoke('docs:write-recovery', path, data),
   respellKick: () => Promise.resolve(),
   spellDiag: () => {},
   getWordSuggestions: (word: string): string[] => {
@@ -683,7 +691,6 @@ const docsApi = {
 if (process.contextIsolated) {
   try {
     contextBridge.exposeInMainWorld('electronAPI', api)
-    contextBridge.exposeInMainWorld('catsItems', catsItemsBridge)
     contextBridge.exposeInMainWorld('docsApi', docsApi)
     contextBridge.exposeInMainWorld('desktop', docsApi)
   } catch (error) {
@@ -692,8 +699,6 @@ if (process.contextIsolated) {
 } else {
   // @ts-ignore
   window.electronAPI = api
-  // @ts-ignore
-  window.catsItems = catsItemsBridge
   // @ts-ignore
   window.docsApi = docsApi
   // @ts-ignore

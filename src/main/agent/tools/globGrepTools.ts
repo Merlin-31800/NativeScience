@@ -2,11 +2,13 @@ import { z } from 'zod'
 import { AgentTool } from './ToolRegistry'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import {
-  assertPathWithinCatsWorkspace,
-  isCatsBoundToolContext,
-  resolvePathWithCatsBoundary,
-} from './fileTools'
+
+function resolvePath(filePath: string, workspaceRoot: string): string {
+  if (path.isAbsolute(filePath)) {
+    return path.normalize(filePath)
+  }
+  return path.normalize(path.join(workspaceRoot, filePath))
+}
 
 /**
  * P0-3 修复：遍历排除面收敛为 VCS 目录 6 项（对齐 ZCode adapters/fs/index.ts:54，
@@ -182,29 +184,7 @@ export const globTool: AgentTool = {
       .describe('The directory to search in. Defaults to workspace root. DO NOT enter "undefined" or "null"'),
   }),
   execute: async ({ pattern, path: searchPath }, context) => {
-    const rootPath = searchPath
-      ? resolvePathWithCatsBoundary(searchPath, context.workspaceRoot, context)
-      : context.workspaceRoot
-    // CATS-005 defense-in-depth: an absolute glob pattern prefix must also
-    // stay inside the bound Cats workspace when no explicit search path is given.
-    if (
-      !searchPath &&
-      isCatsBoundToolContext(context) &&
-      context.workspaceRoot &&
-      typeof pattern === 'string'
-    ) {
-      const trimmed = pattern.trim()
-      const absolutePattern =
-        path.isAbsolute(trimmed) ||
-        /^[A-Za-z]:[\\/]/.test(trimmed) ||
-        trimmed.startsWith('\\\\')
-      if (absolutePattern) {
-        const wildcardIndex = trimmed.search(/[*?\[{]/)
-        const prefix = wildcardIndex >= 0 ? trimmed.slice(0, wildcardIndex) : trimmed
-        const prefixPath = prefix || path.parse(trimmed).root || trimmed
-        assertPathWithinCatsWorkspace(path.resolve(prefixPath), context.workspaceRoot, context)
-      }
-    }
+    const rootPath = searchPath ? resolvePath(searchPath, context.workspaceRoot) : context.workspaceRoot
     try {
       const rootStat = await fs.stat(rootPath).catch(() => null)
       if (!rootStat) {
@@ -313,9 +293,7 @@ export const grepTool: AgentTool = {
       head_limit = 250,
       offset = 0,
     } = args
-    const rootPath = searchPath
-      ? resolvePathWithCatsBoundary(searchPath, context.workspaceRoot, context)
-      : context.workspaceRoot
+    const rootPath = searchPath ? resolvePath(searchPath, context.workspaceRoot) : context.workspaceRoot
     const contextBefore = ctxBoth ?? before ?? 0
     const contextAfter = ctxBoth ?? after ?? 0
     // 上下文行：-o 可用（匹配条目逐条 + 上下文整行）；multiline 不展开上下文

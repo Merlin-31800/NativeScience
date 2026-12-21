@@ -128,6 +128,12 @@ export function dkBackground(css: string): string {
   return `--dk-bg:${darkPageColor(css)}`
 }
 
+// GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc. Apache-2.0.
+/** cell diagonal lines (background-image gradients) twin */
+export function dkBackgroundImage(css: string): string {
+  return `--dk-bgi:${darkPageBorderCss(css)}`
+}
+
 export type DkBorderSide = 't' | 'r' | 'b' | 'l'
 
 /** element border twin (paragraph borders, cell borders) */

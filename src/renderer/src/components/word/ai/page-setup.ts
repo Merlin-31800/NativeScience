@@ -1,7 +1,10 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science DW-001: section handling adapted from 0688a850.
 import {
   applyPageNumType,
   applySectionSettings,
   applyTitlePg,
+  gutterSide,
   type SectionInfo,
   type SectionSettings,
 } from '@genoffice/docx-engine'
@@ -84,13 +87,22 @@ const TWIPS_PER: Record<string, number> = {
 
 const LENGTH = /^\s*(-?\d+(?:\.\d+)?)\s*(twips?|pt|px|in|cm|mm)\s*$/i
 
+/** Largest magnitude accepted (~35in in twips): uncapped AI lengths break layout. */
+const MAX_TWIPS = 50400
+
+function boundTwips(twips: number): number | undefined {
+  if (!Number.isFinite(twips)) return undefined
+  const rounded = Math.round(twips)
+  return Math.abs(rounded) <= MAX_TWIPS ? rounded : undefined
+}
+
 /** "2.54cm" / "1in" / "72pt" / 1440 (twips) → twips; undefined when unparseable */
 export function parseTwips(value: unknown): number | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) ? Math.round(value) : undefined
+  if (typeof value === 'number') return boundTwips(value)
   if (typeof value !== 'string') return undefined
   const m = LENGTH.exec(value)
   if (!m) return undefined
-  return Math.round(Number(m[1]) * TWIPS_PER[m[2]!.toLowerCase()]!)
+  return boundTwips(Number(m[1]) * TWIPS_PER[m[2]!.toLowerCase()]!)
 }
 
 export function twipsToCm(twips: number): string {
@@ -112,6 +124,7 @@ export function describeSection(
 ): AiSectionState {
   const s = info.settings
   const gutter = s.gutter ?? 0
+  const side = gutterSide(s)
   return {
     index,
     firstBlock,
@@ -121,10 +134,10 @@ export function describeSection(
     height: s.pageHeight,
     orientation: s.orientation,
     margins: {
-      top: s.marginTop - (s.gutterAtTop ? gutter : 0),
-      right: s.marginRight,
+      top: s.marginTop - (side === 'top' ? gutter : 0),
+      right: s.marginRight - (side === 'right' ? gutter : 0),
       bottom: s.marginBottom,
-      left: s.marginLeft - (s.gutterAtTop ? 0 : gutter),
+      left: s.marginLeft - (side === 'left' ? gutter : 0),
       header: s.headerDist ?? 720,
       footer: s.footerDist ?? 720,
       gutter,
@@ -345,11 +358,12 @@ export function resolvePageSetup(
   }
 
   const gutter0 = cur.gutter ?? 0
+  const side = gutterSide(cur)
   const margins = {
-    top: cur.marginTop - (cur.gutterAtTop ? gutter0 : 0),
-    right: cur.marginRight,
+    top: cur.marginTop - (side === 'top' ? gutter0 : 0),
+    right: cur.marginRight - (side === 'right' ? gutter0 : 0),
     bottom: cur.marginBottom,
-    left: cur.marginLeft - (cur.gutterAtTop ? 0 : gutter0),
+    left: cur.marginLeft - (side === 'left' ? gutter0 : 0),
     header: cur.headerDist ?? 720,
     footer: cur.footerDist ?? 720,
     gutter: gutter0,
@@ -365,7 +379,7 @@ export function resolvePageSetup(
     }
     const m = input.margins as Input
     for (const key of Object.keys(m)) {
-      if (!(key in margins))
+      if (!Object.prototype.hasOwnProperty.call(margins, key))
         return {
           error: `margins.${key} is not a margin (top, right, bottom, left, header, footer, gutter)`,
         }
@@ -378,14 +392,16 @@ export function resolvePageSetup(
       touched = true
     }
   }
-  if (margins.left + margins.right + margins.gutter >= width) {
+  const horizontal = margins.left + margins.right + (side === 'top' ? 0 : margins.gutter)
+  const vertical = margins.top + margins.bottom + (side === 'top' ? margins.gutter : 0)
+  if (horizontal >= width) {
     return {
-      error: `left + right margins (${twipsToCm(margins.left + margins.right + margins.gutter)}) leave no room on a ${twipsToCm(width)} wide page`,
+      error: `left + right margins (${twipsToCm(horizontal)}) leave no room on a ${twipsToCm(width)} wide page`,
     }
   }
-  if (margins.top + margins.bottom >= height) {
+  if (vertical >= height) {
     return {
-      error: `top + bottom margins (${twipsToCm(margins.top + margins.bottom)}) leave no room on a ${twipsToCm(height)} tall page`,
+      error: `top + bottom margins (${twipsToCm(vertical)}) leave no room on a ${twipsToCm(height)} tall page`,
     }
   }
 
@@ -413,10 +429,10 @@ export function resolvePageSetup(
       pageWidth: width,
       pageHeight: height,
       orientation,
-      marginTop: margins.top + (cur.gutterAtTop ? margins.gutter : 0),
-      marginRight: margins.right,
+      marginTop: margins.top + (side === 'top' ? margins.gutter : 0),
+      marginRight: margins.right + (side === 'right' ? margins.gutter : 0),
       marginBottom: margins.bottom,
-      marginLeft: margins.left + (cur.gutterAtTop ? 0 : margins.gutter),
+      marginLeft: margins.left + (side === 'left' ? margins.gutter : 0),
       marginTopFixed,
       marginBottomFixed,
       gutter: margins.gutter,

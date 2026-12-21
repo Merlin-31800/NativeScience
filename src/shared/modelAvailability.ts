@@ -1,5 +1,5 @@
 import type { ModelItem, ModelProvider } from './types'
-import { getEnabledModelsGrouped } from './models'
+import { getEnabledModelsGrouped, isCodexProvider } from './models'
 
 /**
  * 模型可用性校验的契约层。
@@ -68,42 +68,48 @@ export interface AvailableModelGroup {
 }
 
 /**
- * 只保留「真实可用」的模型分组：
- * - 供应商被判定不可用（无 key / 凭据被拒 / 不可达）→ 整组不出现；
- *   例外：当前会话正在使用的供应商始终保留（否则界面会像丢了自己的选择）。
- * - 模型被判定不存在，或该模型上凭据被拒（单模型 403：无该模型权限）→ 不出现；
- *   例外：当前选中的模型始终保留。
- * - `unknown` 一律保留（证据不足不等于假）。
- *
- * 被剔除的条目不在列表里另做汇总提示（对齐 ZCode：列表只呈现可用项，
- * 需要解释时挂在具体条目上，而不是在列表底部堆计数与重试入口）。
+ * 私网/本机地址：这类推理服务（Ollama / LM Studio / vLLM / llama.cpp）不需要凭据，
+ * 未启动时表现为连接被拒。漏判会把「无 key 但可用」的自建服务整组隐藏。
  */
+const LOCAL_HOST =
+  /(?:^|\/\/)(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(?::|\/|$)/i
+
+export function isLocalBaseURL(baseURL: string): boolean {
+  return LOCAL_HOST.test(baseURL || '')
+}
+
+export function configuredProviders(providers: ModelProvider[] = []): ModelProvider[] {
+  return providers
+    .filter((p) => {
+      if (!p.enabled) return false
+      if (p.id === 'codex' || p.apiFormat === 'codex_app_server') return isCodexProvider(p)
+      return p.baseURL?.trim() && (p.apiKey?.trim() || isLocalBaseURL(p.baseURL.trim()))
+    })
+    .map((p) => ({
+      ...p,
+      models: (p.models ?? []).filter(
+        (m) => m.enabled && m.id?.trim() && !(m.id === 'default-model' && m.name === 'Default Model'),
+      ),
+    }))
+    .filter((p) => p.models.length > 0)
+}
+
 export function selectAvailableModelGroups(
   providers: ModelProvider[] | undefined,
-  report: AvailabilityReport | undefined,
-  active: { modelId?: string; providerId?: string } = {}
+  report?: AvailabilityReport,
 ): AvailableModelGroup[] {
-  const base = getEnabledModelsGrouped(providers)
-  if (!report) return base
-
-  const byProvider = new Map(report.providers.map((entry) => [entry.providerId, entry]))
-  const groups: AvailableModelGroup[] = []
-
-  for (const { provider, models } of base) {
+  const groups = getEnabledModelsGrouped(configuredProviders(providers))
+  const byProvider = new Map(report?.providers.map((entry) => [entry.providerId, entry]))
+  return groups.flatMap(({ provider, models }) => {
     const availability = byProvider.get(provider.id)
-    if (isProviderUnavailable(availability) && active.providerId !== provider.id) continue
-
-    const modelAvailability = new Map((availability?.models ?? []).map((entry) => [entry.modelId, entry]))
-    const kept = models.filter((model) => {
-      const isActiveModel =
-        model.id === active.modelId && (!active.providerId || active.providerId === provider.id)
-      if (isActiveModel) return true
-      const status = modelAvailability.get(model.id)?.status
-      return status !== 'invalid-model' && status !== 'unauthorized'
+    if (isProviderUnavailable(availability)) return []
+    const statuses = new Map(availability?.models.map((entry) => [entry.modelId, entry.status]))
+    const kept = models.filter((m) => {
+      const status = statuses.get(m.id)
+      if (provider.id === 'ollama' && provider.group === 'preset' && ['llama3.2', 'qwen2.5-coder'].includes(m.id))
+        return status === 'ok'
+      return status !== 'invalid-model' && status !== 'unauthorized' && status !== 'unreachable'
     })
-
-    if (kept.length > 0) groups.push({ provider, models: kept })
-  }
-
-  return groups
+    return kept.length ? [{ provider, models: kept }] : []
+  })
 }

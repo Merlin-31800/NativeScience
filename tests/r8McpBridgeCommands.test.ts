@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-// live 权威文件：word/ 子树各模块的 '../shared/ipc' 都解析到 components/shared/ipc.ts
-// （旧孪生副本已删除，J2A B-04；渲染层 IPC 契约只保留这一份权威来源）
+// 真实依赖文件：word/ 子树各模块的 '../shared/ipc' 都解析到这里
+// （components/word/shared/ipc.ts 是零引用孪生，见契约 R8 过程记录）
 import { MCP_EDITOR_COMMANDS } from '../src/renderer/src/components/shared/ipc'
 import { AGENT_TOOLS } from '../src/renderer/src/components/word/ai/tools'
 
@@ -12,8 +12,10 @@ import { AGENT_TOOLS } from '../src/renderer/src/components/word/ai/tools'
  * 判定准则直接读运行时 AGENT_TOOLS（而非硬编码名单），工具目录一变即红。
  */
 
-/** 主进程 agent 自行实现、不经 live 桥的异步/云/流式工具（契约 R8 §1；R8-D 起 insert_image 已上桥） */
-const SERVED_BY_MAIN = new Set([
+/** 异步、云端、流式工具与仅在界面展示的卡片不走同步桥（契约 R8 §1；R8-D 起 insert_image 已上桥） */
+const OUTSIDE_EDITOR_BRIDGE = new Set([
+  'analyze_media',
+  'generate_mindmap',
   'web_search',
   'image_search',
   'generate_image',
@@ -30,7 +32,7 @@ describe('R8-A: MCP 桥命令面覆盖内置工具目录', () => {
   test('命令面 = AGENT_TOOLS 同步子集 + read_document 映射 + save_document', () => {
     const expected = [
       ...AGENT_TOOLS.map((tool) => tool.name)
-        .filter((name) => !SERVED_BY_MAIN.has(name))
+        .filter((name) => !OUTSIDE_EDITOR_BRIDGE.has(name))
         .map((name) => BRIDGE_NAME[name] ?? name),
       'save_document',
     ].sort()
@@ -42,14 +44,14 @@ describe('R8-A: MCP 桥命令面覆盖内置工具目录', () => {
     expect(new Set(MCP_EDITOR_COMMANDS).size).toBe(MCP_EDITOR_COMMANDS.length)
   })
 
-  test('AGENT_TOOLS 目录本身无重名（34 工具契约）', () => {
+  test('AGENT_TOOLS 目录本身无重名（37 工具契约）', () => {
     const names = AGENT_TOOLS.map((tool) => tool.name)
     expect(new Set(names).size).toBe(names.length)
-    expect(names.length).toBe(34)
+    expect(names.length).toBe(37)
   })
 
-  test('异步六件套被明确排除在桥面之外', () => {
-    for (const name of SERVED_BY_MAIN) {
+  test('非同步桥工具被明确排除在桥面之外', () => {
+    for (const name of OUTSIDE_EDITOR_BRIDGE) {
       expect(AGENT_TOOLS.some((tool) => tool.name === name)).toBe(true)
       expect((MCP_EDITOR_COMMANDS as readonly string[]).includes(name)).toBe(false)
     }

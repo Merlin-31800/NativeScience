@@ -13,7 +13,7 @@ export function recordRecentFile(filePath: string): void {
   const idx = recentFiles.findIndex((f) => f.path.replace(/\\/g, '/').toLowerCase() === norm)
   if (idx >= 0) recentFiles.splice(idx, 1)
   recentFiles.unshift({ path: filePath, name: basename(filePath), lastOpened: Date.now() })
-  if (recentFiles.length > 20) recentFiles.pop()
+  if (recentFiles.length > 10) recentFiles.pop()
 }
 
 export function getRecentFiles(): RecentDocEntry[] {

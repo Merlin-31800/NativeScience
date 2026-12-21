@@ -1,5 +1,10 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0. Native Science DW-001 preserves non-chart cells.
+import { assertZipInflatesWithinLimits } from './zip-integrity'
+import { internalTarget } from './package-integrity'
+import { decodeEntities } from './parse-xml-text'
+import { XMLValidator } from 'fast-xml-parser'
 import JSZip from 'jszip'
-import type { ChartAxis, ChartDisplay, ChartSeries, NewChart, ThemeColors } from './types'
+import type { ChartAxis, ChartDisplay, ChartexLayout, ChartSeries, NewChart, ThemeColors } from './types'
 import {
   attrsOf,
   childrenOf,
@@ -25,10 +30,20 @@ const CHART_KINDS: Record<string, ChartDisplay['kind']> = {
   'c:scatterChart': 'scatter',
   'c:bubbleChart': 'bubble',
   'c:radarChart': 'radar',
+  'c:stockChart': 'stock',
+  'c:surfaceChart': 'surface',
+  'c:surface3DChart': 'surface',
 }
 
 /** Word's chart-area border when c:chartSpace carries no c:spPr, as rendered by Word */
 const DEFAULT_FRAME_LINE = '868686'
+/** Largest point index honored (a full Excel column): a hostile idx/ptCount must not grow the array. */
+const MAX_CHART_CACHE_POINTS = 1_048_576
+/**
+ * Largest series count honored: each one reads its own caches, so a part with
+ * thousands of c:ser multiplied the point budget out to billions of slots.
+ */
+const MAX_CHART_SERIES = 256
 
 /**
  * Read the display model of a chart part (word/charts/chartN.xml). Only the
@@ -83,12 +98,11 @@ export function parseChartPartXml(
           : false
   const scatterLines = kind === 'scatter' && /line|smooth/i.test(scatterStyle ?? '')
   const holeVal = attrsOf(findChild(plot, 'c:holeSize') ?? {})['val']
+  // The spec default hole is 50%; an unparseable value falls back to it
+  // instead of zeroing (which would silently drop the setting from the model).
+  const holeParsed = holeVal !== undefined ? parseInt(holeVal, 10) : NaN
   const holePct =
-    nameOf(plot) === 'c:doughnutChart'
-      ? holeVal !== undefined
-        ? parseInt(holeVal, 10) || 0
-        : 50
-      : 0
+    nameOf(plot) === 'c:doughnutChart' ? (Number.isFinite(holeParsed) ? holeParsed : 50) : 0
   const legendPos = legendPosOf(chart)
   const legendFontPt = textProps(findChild(findChild(chart, 'c:legend') ?? {}, 'c:txPr')).fontPt
   const dataLabels = dataLabelsOf(plot, theme)
@@ -111,14 +125,21 @@ export function parseChartPartXml(
 
   let categories: string[] = []
   const series: ChartSeries[] = []
-  for (const ser of findChildren(plot, 'c:ser')) {
+  const sers = findChildren(plot, 'c:ser')
+  // split the point budget over the series, so the total stays bounded
+  const maxPoints = Math.max(
+    1,
+    Math.floor(MAX_CHART_CACHE_POINTS / Math.min(sers.length, MAX_CHART_SERIES)),
+  )
+  for (const ser of sers) {
+    if (series.length >= MAX_CHART_SERIES) break
     // scatter/bubble series carry x/y pairs instead of category/value caches
     const val = findChild(ser, 'c:val') ?? findChild(ser, 'c:yVal')
-    const values = val ? cacheNumbers(val) : []
+    const values = val ? cacheNumbers(val, maxPoints) : []
     if (values.length === 0) continue
     const cat = findChild(ser, 'c:cat') ?? findChild(ser, 'c:xVal')
     if (cat && categories.length === 0) {
-      categories = cachePoints(cat).map((v) => v ?? '')
+      categories = cachePoints(cat, maxPoints).map((v) => v ?? '')
       // date-formatted numeric caches hold Excel serials; display them as dates
       const fmt = catFormatCode(cat)
       if (fmt && /[yd]/i.test(fmt)) {
@@ -135,7 +156,7 @@ export function parseChartPartXml(
     const entry: ChartSeries = { ...(name !== undefined ? { name } : {}), values }
     const color = solidFillHex(findChild(ser, 'c:spPr'), theme)
     if (color) entry.color = color
-    const pointColors = dataPointColors(ser, theme)
+    const pointColors = dataPointColors(ser, theme, maxPoints)
     if (pointColors) entry.pointColors = pointColors
     if (kind === 'pie' && series.length === 0) {
       const expl = parseInt(attrsOf(findChild(ser, 'c:explosion') ?? {})['val'] ?? '', 10)
@@ -143,10 +164,10 @@ export function parseChartPartXml(
     }
     if (kind === 'scatter' || kind === 'bubble') {
       const xVal = findChild(ser, 'c:xVal')
-      const xValues = xVal ? cacheNumbers(xVal) : []
+      const xValues = xVal ? cacheNumbers(xVal, maxPoints) : []
       if (xValues.some((v) => v !== null)) entry.xValues = xValues
       const sizeVal = findChild(ser, 'c:bubbleSize')
-      const sizes = sizeVal ? cacheNumbers(sizeVal) : []
+      const sizes = sizeVal ? cacheNumbers(sizeVal, maxPoints) : []
       if (sizes.some((v) => v !== null)) entry.sizes = sizes
       if (scatterLines && !seriesLineHidden(ser)) entry.line = true
     }
@@ -339,8 +360,8 @@ function legendPosOf(chart: XNode): ChartDisplay['legendPos'] {
 }
 
 /** numeric cache of a c:val / c:yVal / c:xVal / c:bubbleSize container */
-function cacheNumbers(container: XNode): (number | null)[] {
-  return cachePoints(container).map((v) => {
+function cacheNumbers(container: XNode, maxPoints = MAX_CHART_CACHE_POINTS): (number | null)[] {
+  return cachePoints(container, maxPoints).map((v) => {
     if (v === null || v.trim() === '') return null
     const n = Number(v)
     return Number.isFinite(n) ? n : null
@@ -354,12 +375,16 @@ function seriesLineHidden(ser: XNode): boolean {
 }
 
 /** c:dPt explicit fills, sparse by point index (pie slices, highlighted bars) */
-function dataPointColors(ser: XNode, theme?: ThemeColors | null): (string | null)[] | null {
+function dataPointColors(
+  ser: XNode,
+  theme?: ThemeColors | null,
+  maxPoints = MAX_CHART_CACHE_POINTS,
+): (string | null)[] | null {
   const out: (string | null)[] = []
   let any = false
   for (const dPt of findChildren(ser, 'c:dPt')) {
     const idx = parseInt(attrsOf(findChild(dPt, 'c:idx') ?? {})['val'] ?? '', 10)
-    if (!Number.isFinite(idx) || idx < 0) continue
+    if (!Number.isFinite(idx) || idx < 0 || idx >= maxPoints) continue
     const color = solidFillHex(findChild(dPt, 'c:spPr'), theme)
     if (!color) continue
     out[idx] = color
@@ -404,8 +429,9 @@ function solidFillHex(spPr: XNode | undefined, theme?: ThemeColors | null): stri
       const slot = SCHEME_SLOTS[attrsOf(clr)['val'] ?? '']
       base = slot ? theme?.[slot] : undefined
     }
-    if (!base || !/^[0-9A-Fa-f]{6}$/.test(base)) continue
-    return applyColorMods(base.toUpperCase(), clr)
+    const baseTrimmed = (base ?? '').trim()
+    if (!baseTrimmed || !/^[0-9A-Fa-f]{6}$/.test(baseTrimmed)) continue
+    return applyColorMods(baseTrimmed.toUpperCase(), clr)
   }
   return undefined
 }
@@ -550,22 +576,31 @@ function chartPalette(
   ]
 }
 
-/** cx layoutId → closest classic display kind (degrade: shapes differ, data/labels/title survive) */
+/** cx layoutId → the shape the chart is drawn as; a clusteredColumn is a histogram unless a
+ *  paretoLine series makes the chart a Pareto */
+const CHARTEX_LAYOUTS: Record<string, ChartexLayout> = {
+  clusteredColumn: 'histogram',
+  boxWhisker: 'boxWhisker',
+  waterfall: 'waterfall',
+  funnel: 'funnel',
+  paretoLine: 'pareto',
+  sunburst: 'sunburst',
+  treemap: 'treemap',
+}
+
 const CHARTEX_KINDS: Record<string, ChartDisplay['kind']> = {
   clusteredColumn: 'bar',
   boxWhisker: 'bar',
   waterfall: 'bar',
   funnel: 'bar',
-  paretoLine: 'line',
+  paretoLine: 'bar',
   sunburst: 'pie',
   treemap: 'pie',
 }
 
 /**
  * Chartex (cx: 2014 chart extension: sunburst/treemap/boxWhisker/waterfall…)
- * degrade: read cx:chartData dimensions + series names + title into the
- * classic ChartDisplay model so the existing chart pipeline renders the data
- * with the nearest classic shape (title and cached texts/numbers survive).
+ * Use the classic model for labels and data, and layout to select the actual shape.
  */
 function parseChartexPartXml(parsed: XNode[], partPath: string): ChartDisplay | null {
   const space = parsed.find((n) => nameOf(n) === 'cx:chartSpace')
@@ -587,7 +622,7 @@ function parseChartexPartXml(parsed: XNode[], partPath: string): ChartDisplay | 
       const out: (string | null)[] = []
       for (const pt of findChildren(lvl, 'cx:pt')) {
         const idx = parseInt(attrsOf(pt)['idx'] ?? '', 10)
-        if (Number.isFinite(idx) && idx >= 0) out[idx] = textOf(pt)
+        if (Number.isFinite(idx) && idx >= 0 && idx < MAX_CHART_CACHE_POINTS) out[idx] = textOf(pt)
       }
       return out
     }
@@ -610,11 +645,18 @@ function parseChartexPartXml(parsed: XNode[], partPath: string): ChartDisplay | 
     ? findChild(findChild(chart, 'cx:plotArea') ?? {}, 'cx:plotAreaRegion')
     : undefined
   let kind: ChartDisplay['kind'] = 'other'
+  let shape: ChartexLayout | undefined
   let categories: string[] = []
   const series: ChartSeries[] = []
   for (const ser of plotRegion ? findChildren(plotRegion, 'cx:series') : []) {
     const layout = attrsOf(ser)['layoutId'] ?? ''
     if (kind === 'other' && CHARTEX_KINDS[layout]) kind = CHARTEX_KINDS[layout]
+    if (layout === 'paretoLine') {
+      // the line is drawn from the columns it accumulates: it is not a series of its own
+      shape = 'pareto'
+      continue
+    }
+    shape ??= CHARTEX_LAYOUTS[layout]
     const dataId = attrsOf(findChild(ser, 'cx:dataId') ?? {})['val'] ?? ''
     const data = dataById.get(dataId)
     if (!data || data.vals.length === 0) continue
@@ -630,6 +672,7 @@ function parseChartexPartXml(parsed: XNode[], partPath: string): ChartDisplay | 
   return {
     partPath,
     kind,
+    ...(shape ? { layout: shape } : {}),
     ...(title !== undefined ? { title } : {}),
     categories,
     series,
@@ -663,12 +706,13 @@ function catFormatCode(container: XNode): string | undefined {
 function serialDateText(v: string | null): string | null {
   const n = Number(v)
   if (!Number.isFinite(n) || n <= 0 || n > 80000) return null
-  const d = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000)
+  const base = n < 61 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30)
+  const d = new Date(base + Math.round(n) * 86400000)
   return `${d.getUTCMonth() + 1}/${d.getUTCDate()}/${d.getUTCFullYear()}`
 }
 
 /** cached point texts of a c:cat / c:val / c:tx container, in idx order */
-function cachePoints(container: XNode): (string | null)[] {
+function cachePoints(container: XNode, maxPoints = MAX_CHART_CACHE_POINTS): (string | null)[] {
   const ref = findChild(container, 'c:strRef') ?? findChild(container, 'c:numRef')
   const cache = ref
     ? (findChild(ref, 'c:strCache') ?? findChild(ref, 'c:numCache'))
@@ -678,10 +722,11 @@ function cachePoints(container: XNode): (string | null)[] {
   const points: (string | null)[] = []
   for (const pt of findChildren(cache, 'c:pt')) {
     const idx = parseInt(attrsOf(pt)['idx'] ?? '', 10)
-    if (!Number.isFinite(idx) || idx < 0) continue
+    if (!Number.isFinite(idx) || idx < 0 || idx >= maxPoints) continue
     points[idx] = textOf(findChild(pt, 'c:v') ?? {})
   }
-  const length = Number.isFinite(count) ? Math.max(count, points.length) : points.length
+  const requestedLength = Number.isFinite(count) ? Math.max(count, points.length) : points.length
+  const length = Math.min(Math.max(requestedLength, 0), maxPoints)
   const out: (string | null)[] = []
   for (let i = 0; i < length; i++) out.push(points[i] ?? null)
   return out
@@ -715,7 +760,18 @@ export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.
 export const CHART_WORKBOOK_REL_TYPE =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/package'
 
-const colLetter = (i: number) => String.fromCharCode(66 + i) // B, C, D...
+// Series data columns start at B (column A holds the categories):
+// 0 → B … 24 → Z, 25 → AA, 26 → AB, … (plain charCode arithmetic breaks past Z).
+export const colLetter = (i: number): string => {
+  let n = i + 2 // 1-based column number: A = 1, B = 2
+  let label = ''
+  while (n > 0) {
+    const rem = (n - 1) % 26
+    label = String.fromCharCode(65 + rem) + label
+    n = Math.floor((n - 1) / 26)
+  }
+  return label
+}
 
 function strCacheXml(values: string[], f: string): string {
   return (
@@ -976,9 +1032,6 @@ function innerTextRanges(
 
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
-/** Excel column letter: A, B, C... */
-const xlsxColLetter = (i: number) => String.fromCharCode(65 + i)
-
 /**
  * Build a minimal but valid xlsx file containing one Sheet1 with the chart
  * data (header row + data rows). Returns base64-encoded bytes.
@@ -1009,7 +1062,7 @@ export async function buildChartWorkbookXlsxBase64(
   // A1: empty label cell
   headerCells.push(`<c r="A1" t="s"><v>${si('')}</v></c>`)
   for (let j = 0; j < serCount; j++) {
-    headerCells.push(`<c r="${xlsxColLetter(j + 1)}1" t="s"><v>${si(series[j].name)}</v></c>`)
+    headerCells.push(`<c r="${colLetter(j)}1" t="s"><v>${si(series[j].name)}</v></c>`)
   }
   const dataRows: string[] = []
   for (let i = 0; i < rows; i++) {
@@ -1018,8 +1071,8 @@ export async function buildChartWorkbookXlsxBase64(
     cells.push(`<c r="A${rowNum}" t="s"><v>${si(categories[i])}</v></c>`)
     for (let j = 0; j < serCount; j++) {
       const val = series[j].values[i]
-      if (val !== null && val !== undefined) {
-        cells.push(`<c r="${xlsxColLetter(j + 1)}${rowNum}"><v>${val}</v></c>`)
+      if (val != null && Number.isFinite(val)) {
+        cells.push(`<c r="${colLetter(j)}${rowNum}"><v>${val}</v></c>`)
       }
     }
     dataRows.push(`<row r="${rowNum}">${cells.join('')}</row>`)
@@ -1092,58 +1145,138 @@ async function zipToBase64(zip: JSZip): Promise<string> {
   return btoa(binary)
 }
 
+/** Resolve the worksheet by its tab name and relationship. Renaming tabs in
+ * Excel does not rename their ZIP parts. Never guess the target by file order. */
+async function chartSheet(zip: JSZip) {
+  const book = 'xl/workbook.xml'
+  async function root(path: string, name: string) {
+    const xml = await zip.file(path)?.async('string')
+    if (!xml || /<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true)
+      throw Error('invalid workbook metadata')
+    const node = (xmlParser.parse(xml) as XNode[]).find(n => nameOf(n) === name)
+    if (!node) throw Error('missing workbook metadata')
+    return node
+  }
+  async function relationships(path: string) {
+    const rows = findChildren(await root(path, 'Relationships'), 'Relationship').map(attrsOf)
+    if (new Set(rows.map(r => r.Id)).size !== rows.length || rows.some(r => !r.Id))
+      throw Error('ambiguous workbook relationship')
+    return rows
+  }
+  function target(source: string, r: Record<string, string>, type: string) {
+    const prefix = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+    if (
+      (r.TargetMode && r.TargetMode !== 'Internal') ||
+      r.Type !== prefix + type ||
+      !r.Target ||
+      /[?#]/.test(r.Target)
+    ) throw Error('invalid workbook target')
+    return internalTarget(source, r.Target)
+  }
+
+  const main = (await relationships('_rels/.rels')).filter(r => r.Type?.endsWith('/officeDocument'))
+  if (main.length !== 1 || target('', main[0], 'officeDocument') !== book) return null
+  const sheets = findChildren(await root(book, 'workbook'), 'sheets')
+  if (sheets.length !== 1) return null
+  const tabs = findChildren(sheets[0], 'sheet').map(attrsOf)
+  const matches = tabs.filter(tab => tab.name?.toLowerCase() === 'sheet1')
+  if (matches.length !== 1 || matches[0].name !== 'Sheet1') return null
+  const links = await relationships('xl/_rels/workbook.xml.rels')
+  const rel = links.find(r => r.Id === matches[0]['r:id'])
+  if (!rel || tabs.filter(t => t['r:id'] === rel.Id).length !== 1) return null
+  const file = target(book, rel, 'worksheet')
+  if (links.some(other =>
+    other !== rel && other.Type?.endsWith('/worksheet') &&
+    other.TargetMode !== 'External' && target(book, other, 'worksheet') === file
+  )) return null
+  const strings = links.filter(r => r.Type?.endsWith('/sharedStrings'))
+  if (strings.length > 1) return null
+  const shared = strings.length ? zip.file(target(book, strings[0], 'sharedStrings')) : null
+  const sheet = zip.file(file)
+  return sheet ? { sheet, shared } : null
+}
+
 /**
  * Patch the Sheet1 sheetData inside an embedded xlsx file (base64).
- * Rewrites category column A and each series column with the provided values.
+ * Only existing cells in the supported Sheet1 layout are candidates. Preserve formulas outside it.
  * Returns the updated base64, or null on failure.
  */
 export async function patchChartWorkbookXlsxBase64(
   base64: string,
   categories: string[],
   series: Array<{ name: string; values: (number | null)[] }>,
+  // When saving native edits, verify every old cache value during the same
+  // sheet traversal. Refuse any change to the extent or positions of gaps.
+  prior?: Pick<ChartDisplay, 'categories' | 'series'>,
 ): Promise<string | null> {
   try {
     const binaryStr = atob(base64)
     const bytes = new Uint8Array(binaryStr.length)
     for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i)
 
+    await assertZipInflatesWithinLimits(bytes)
     const zip = await JSZip.loadAsync(bytes)
-    const sheetFile = zip.file('xl/worksheets/sheet1.xml')
-    if (!sheetFile) return null
-
-    // Replace only Sheet1's sheetData in place, using inline strings so
-    // sharedStrings.xml (and every other part: styles, extra sheets, defined
-    // names) survives untouched.
-    const inlineStr = (ref: string, text: string) =>
-      `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXmlText(text)}</t></is></c>`
-    const headerCells = [inlineStr('A1', '')]
-    for (let j = 0; j < series.length; j++) {
-      headerCells.push(inlineStr(`${xlsxColLetter(j + 1)}1`, series[j].name))
-    }
-    const dataRows: string[] = []
-    for (let i = 0; i < categories.length; i++) {
-      const rowNum = i + 2
-      const cells = [inlineStr(`A${rowNum}`, categories[i])]
-      for (let j = 0; j < series.length; j++) {
-        const val = series[j].values[i]
-        if (val !== null && val !== undefined) {
-          cells.push(`<c r="${xlsxColLetter(j + 1)}${rowNum}"><v>${val}</v></c>`)
-        }
+    if (series.length > MAX_CHART_SERIES) return null
+    const resolved = await chartSheet(zip)
+    if (!resolved) return null
+    const sheetFile = resolved.sheet
+    const sheet = await sheetFile.async('string')
+    if (XMLValidator.validate(sheet) !== true || /<!DOCTYPE|<!--|<!\[CDATA\[/.test(sheet)) return null
+    const strings = await resolved.shared?.async('string') ?? ''
+    const shared = [...strings.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map(m => {
+      const simple = /^\s*<t\b[^>]*>([^<]*)<\/t>\s*$/.exec(m[1])
+      return simple ? decodeEntities(simple[1]) : undefined
+    })
+    if (prior && (prior.categories.length !== categories.length || prior.series.length !== series.length))
+      return null
+    const targets = new Map<string, { next: string | number; previous?: string | number }>()
+    categories.forEach((next, i) => targets.set('A' + (i + 2), { next, previous: prior?.categories[i] }))
+    for (const [j, ser] of series.entries()) {
+      const col = colLetter(j)
+      const old = prior?.series[j]
+      targets.set(col + '1', { next: ser.name, previous: old ? old.name ?? 'Series' + (j + 1) : undefined })
+      if (ser.values.length !== categories.length || (old && old.values.length !== categories.length))
+        return null
+      for (const [i, next] of ser.values.entries()) {
+        const previous = old?.values[i]
+        if (old && (next === null) !== (previous === null)) return null
+        if (next === null) continue
+        if (!Number.isFinite(next)) return null
+        targets.set(col + (i + 2), { next, previous: previous ?? undefined })
       }
-      dataRows.push(`<row r="${rowNum}">${cells.join('')}</row>`)
     }
-    const newSheetData = `<sheetData><row r="1">${headerCells.join('')}</row>${dataRows.join('')}</sheetData>`
-
-    const sheetXml = await sheetFile.async('string')
-    if (!/<sheetData\/>|<sheetData[\s>]/.test(sheetXml)) return null
-    let updatedSheet = sheetXml.replace(
-      /<sheetData\/>|<sheetData[^>]*>[\s\S]*?<\/sheetData>/,
-      newSheetData,
-    )
-    const lastRef = `${xlsxColLetter(series.length)}${categories.length + 1}`
-    updatedSheet = updatedSheet.replace(/<dimension[^>]*\/>/, `<dimension ref="A1:${lastRef}"/>`)
-
-    zip.file('xl/worksheets/sheet1.xml', updatedSheet)
+    const refs = new Set<string>()
+    const updated = sheet.replace(/<c\b[^<>]*?(?:\/>|>[\s\S]*?<\/c>)/g,(cell) => {
+      const end = cell.indexOf('>')+1
+      const tag = cell.slice(0,end)
+      const ref = /\br="([A-Z]+\d+)"/.exec(tag)?.[1]
+      if (!ref) return cell
+      if (refs.has(ref)) throw Error('duplicate cell')
+      refs.add(ref)
+      const target = targets.get(ref)
+      if (!target) return cell
+      const { next, previous } = target
+      targets.delete(ref)
+      const type = /\bt="([^"]+)"/.exec(tag)?.[1]
+      const inner = cell.slice(end,-4)
+      const value = /^\s*<v>([^<]*)<\/v>\s*$/.exec(inner)?.[1]
+      if (typeof next === 'number') {
+        if ((type && type !== 'n') || !value || !Number.isFinite(Number(value))) throw Error('number')
+        if (prior && previous !== Number(value)) throw Error('stale value')
+        return Number(value) === next ? cell : cell.replace(/<v>[^<]*<\/v>/,'<v>'+next+'</v>')
+      }
+      const inline = /^\s*<is>\s*<t\b[^>]*>([^<]*)<\/t>\s*<\/is>\s*$/.exec(inner)
+      const current = type === 's' && value !== undefined ? shared[Number(value)] :
+        type === 'inlineStr' && inline ? decodeEntities(inline[1]) : undefined
+      if (current === undefined) throw Error('label')
+      if (prior && previous !== current) throw Error('stale label')
+      if (current === next) return cell
+      return tag.replace(/\bt="[^"]+"/,'t="inlineStr"') + '<is><t xml:space="preserve">' +
+        escapeXmlText(next) + '</t></is></c>'
+    })
+    if (targets.size || XMLValidator.validate(updated) !== true) return null
+    if (updated === sheet) return base64
+    zip.file(sheetFile.name, updated, {createFolders:false,date:sheetFile.date})
     return await zipToBase64(zip)
   } catch {
     return null

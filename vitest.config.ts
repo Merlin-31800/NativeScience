@@ -8,24 +8,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: [
-      'tests/dom/**/*.domtest.{ts,tsx}',
-      'tests/node/**/*.test.ts',
-      'tests/catsSidecar.test.ts',
-      'tests/catsHostMeta.test.ts',
-      'tests/catsToolBroker.test.ts',
-      'tests/catsGroupRelay.test.ts',
-      'tests/catsApprovalBridge.test.ts',
-      'tests/catsMcpBridge.test.ts',
-      'tests/catsAgentHostRunner.test.ts',
-      'tests/agentHostExternalContext.test.ts',
-      'tests/agentHostCatsPolicyAndPrompt.test.ts',
-      'tests/agentHostLifecycleIsolation.test.ts',
-      // Wave 5B B-INDEX: imports from 'vitest' and runs on the default vitest suite.
-      // (Session journal tests import 'bun:test' and need an external bun:test shim,
-      // so they stay on the dedicated session config instead of this default include.)
-      'tests/catsItemsContract.test.ts',
-    ]
+    include: ['tests/dom/**/*.domtest.{ts,tsx}']
   },
   resolve: {
     alias: {

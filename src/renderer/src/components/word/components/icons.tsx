@@ -1774,3 +1774,32 @@ export function IconGridSmall(props: IconProps) {
     </svg>
   )
 }
+
+// Adapted from GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0.
+export function IconMultiPage(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="2.2" y="3.5" width="5.2" height="9" rx="1" />
+      <rect x="8.6" y="3.5" width="5.2" height="9" rx="1" />
+    </Svg>
+  )
+}
+
+export function IconFocusView(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M 3.32 5.49 V 3.32 H 5.49 M 10.51 3.32 h 2.17 V 5.49 M 12.68 10.51 v 2.17 H 10.51 M 5.49 12.68 H 3.32 V 10.51" />
+      <rect x="5.83" y="5.15" width="4.35" height="5.69" rx="1" />
+    </Svg>
+  )
+}
+
+// Adapted from GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0.
+export function IconAddText(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2.6 3.4h8M2.6 6.6h8M2.6 9.8h4.4" />
+      <path d="M11.4 9.6v4M9.4 11.6h4" />
+    </Svg>
+  )
+}

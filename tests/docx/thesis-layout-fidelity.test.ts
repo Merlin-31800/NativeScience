@@ -90,7 +90,7 @@ describe('Thesis Layout Fidelity & Word Compatibility Test Suite', () => {
     expect(expanded.colWidthsTwips![1]).toBeGreaterThan(3000)
   })
 
-  it('5. Long TOC title splits into multi-line entry with dots on line 2', () => {
+  it('5. Long TOC title wraps as one editable title with a single leader and page', () => {
     const longTitle = '2.  经皮腔内肺动脉成形术治疗肺高血压经皮腔内肺动脉成形术治疗肺高血压'
     const spec = renderFieldSpec({
       kind: 'tocLine',
@@ -103,26 +103,21 @@ describe('Thesis Layout Fidelity & Word Compatibility Test Suite', () => {
 
     expect(spec).toBeDefined()
     expect(Array.isArray(spec)).toBe(true)
-    // Should be wrapped in doc-toc-multiline
-    const [tag, attrs, ...children] = spec as [string, Record<string, any>, ...any[]]
+    // The browser wraps the full title at the current width. A separate first
+    // fragment would duplicate the anchor and discard text on double-click edits.
+    const [tag, attrs, body] = spec as [string, Record<string, string>, any]
     expect(tag).toBe('div')
-    expect(attrs.class).toBe('doc-toc-multiline')
-    expect(children).toHaveLength(2)
-
-    // Line 1: lead title without dots or page
-    const line1 = children[0] as [string, Record<string, any>, ...any[]]
-    expect(line1[1].class).toContain('doc-toc-line-lead')
-    expect(line1[1]['data-toc-anchor']).toBe('_Toc123')
-
-    // Line 2: hanging indent title + dots + page
-    const line2 = children[1] as [string, Record<string, any>, ...any[]]
-    expect(line2[1].class).toContain('doc-toc-line')
-    expect(line2[1]['data-toc-anchor']).toBe('_Toc123')
-    // Line 2 contains dots and page
-    const hasDots = line2.some((c: any) => Array.isArray(c) && c[1]?.class?.includes('doc-toc-dots'))
-    const hasPage = line2.some((c: any) => Array.isArray(c) && c[1]?.class?.includes('doc-toc-page') && c[2] === '51')
-    expect(hasDots).toBe(true)
-    expect(hasPage).toBe(true)
+    expect(attrs.class).toContain('doc-toc-line')
+    expect(attrs['data-toc-anchor']).toBe('_Toc123')
+    expect(body[1].class).toBe('doc-toc-body')
+    expect(body[2][1].class).toBe('doc-toc-title')
+    expect(body[2][2]).toBe(longTitle)
+    const tail = body[3]
+    expect(tail[1].class).toBe('doc-toc-tail')
+    expect(tail[2][1].class).toBe('doc-toc-dots')
+    expect(tail[2][2]).toMatch(/^\.+$/)
+    expect(tail[3][1].class).toBe('doc-toc-page')
+    expect(tail[3][2]).toBe('51')
   })
 
   it('6. Standard short TOC title remains single line', () => {

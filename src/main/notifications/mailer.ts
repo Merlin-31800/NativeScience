@@ -3,7 +3,6 @@ import * as path from 'path'
 import { createTransport } from 'nodemailer'
 import { logger } from '../utils/logger'
 import type { CronRun, MailerConfig } from '../../shared/types'
-import { validateNativeQqMailConfig } from '../../shared/qqMailConfig'
 import { renderMarkdownToHtml, escapeHtml } from './markdown'
 
 /**
@@ -93,7 +92,7 @@ export function saveMailConfig(dir: string, config: MailerConfig): boolean {
 }
 
 export function mailConfigured(config: MailerConfig | null): boolean {
-  return validateNativeQqMailConfig(config).status === 'valid'
+  return !!config && !!config.enabled && !!config.host && !!config.user && !!config.authCode && !!config.to
 }
 
 export function cronRunStatusText(status: CronRun['status']): string {

@@ -39,8 +39,9 @@ export function equationBlockJson(latex: string): PmNode {
       blockType: 'passthrough',
       label: t('editorEquation'),
       previewText: latex.trim(),
-      genXml: mathParagraphXml(omml),
+      genXml: mathParagraphXml(omml, 'default'),
       formulaDisplay: {
+        mathBreaks: {},
         tokens: mathTokensOf(omml),
         mathml: ommlToMathML(`<m:oMath>${omml}</m:oMath>`),
         omml: `<m:oMath>${omml}</m:oMath>`,

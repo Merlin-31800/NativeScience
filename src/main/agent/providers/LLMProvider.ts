@@ -1,3 +1,4 @@
+import { applyModelOptions } from '../../../shared/modelSettings'
 import { AgentTool } from '../tools/ToolRegistry'
 import { ProviderConfig } from '@shared/types'
 import { sanitizeConversationHistory } from '../utils/messageSanitizer'
@@ -91,57 +92,6 @@ export interface LLMStreamChunk {
 }
 
 /** Stable cache identity shared by a root session and its subagents. */
-export interface EffectiveEffortResolution {
-  requestedEffort: string
-  effectiveEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-  anthropicThinkingBudgetTokens?: number
-}
-
-export function resolveEffectiveEffort(
-  effort: string | undefined,
-  providerKind: 'anthropic' | 'openai' | 'responses' = 'openai'
-): EffectiveEffortResolution | undefined {
-  if (!effort) return undefined
-  const normalized = effort.trim().toLowerCase()
-  if (!normalized) return undefined
-  if (normalized === 'max') {
-    if (providerKind === 'anthropic') {
-      return {
-        requestedEffort: effort,
-        effectiveEffort: 'max',
-        anthropicThinkingBudgetTokens: 24000,
-      }
-    }
-    return {
-      requestedEffort: effort,
-      effectiveEffort: 'high',
-    }
-  }
-  if (normalized === 'low' || normalized === 'medium' || normalized === 'high' || normalized === 'xhigh') {
-    if (providerKind === 'anthropic') {
-      const budgetMap: Record<string, number> = {
-        low: 4096,
-        medium: 10240,
-        high: 20480,
-        xhigh: 24000,
-      }
-      return {
-        requestedEffort: effort,
-        effectiveEffort: normalized,
-        anthropicThinkingBudgetTokens: budgetMap[normalized],
-      }
-    }
-    return {
-      requestedEffort: effort,
-      effectiveEffort: normalized,
-    }
-  }
-  return {
-    requestedEffort: effort,
-    effectiveEffort: normalized as EffectiveEffortResolution['effectiveEffort'],
-  }
-}
-
 export interface LLMRequestOptions {
   promptCacheKey?: string
   reasoningEffort?: string
@@ -217,14 +167,12 @@ export class OpenAICompatibleProvider implements ILLMProvider {
       stream_options: { include_usage: true },
       temperature: this.config.temperature ?? 0.2
     }
-    // 思考强度：仅显式设置时携带（需模型支持；不支持的模型接口可能报参数错误，UI 有提示）
+    const effort = options?.reasoningEffort ?? this.config.reasoningEffort
+    if (!applyModelOptions(this.config, body, effort) && effort) body.reasoning_effort = effort
+
     // OpenAI-compatible gateways that support prompt caching commonly accept
     // this field; unknown providers simply ignore it at the HTTP boundary.
     if (options?.promptCacheKey) (body as any).prompt_cache_key = options.promptCacheKey
-    const resolvedEffort = resolveEffectiveEffort(options?.reasoningEffort ?? this.config.reasoningEffort, 'openai')
-    if (resolvedEffort) {
-      ;(body as any).reasoning_effort = resolvedEffort.effectiveEffort
-    }
     if (options?.serviceTier) (body as any).service_tier = options.serviceTier
 
     if (formattedTools.length > 0) {

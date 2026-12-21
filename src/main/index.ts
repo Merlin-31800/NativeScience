@@ -1,5 +1,7 @@
+import { normalizeDesktopConfig, modelOptions } from '../shared/modelSettings'
+import { assertBrowserModelSupported, providerForSwitch } from './host/desktopProviderRoute'
 import { app, shell, BrowserWindow, ipcMain, dialog, Menu, session, Tray, nativeImage, Notification } from 'electron'
-import { RemoteService, resolveRemoteActsFor } from './remote/RemoteService'
+import { RemoteService } from './remote/RemoteService'
 import { registerRemoteIPC } from './remote/registerRemote'
 declare const __NEXUS_CONTROL_ORIGIN__: string
 import { basename, extname, join } from 'path'
@@ -13,53 +15,19 @@ import { registerSourceFileIpc } from './workspaces/sourceFileIpc'
 import { changesWorkspaceAccess, serializeWorkspaceOps } from './workspaces/routing'
 import { workspaceActionSchema, type WorkspaceCatalog } from '../shared/workspaceCatalog'
 import { ProviderConfig, FileTreeNode, PermissionMode, CronRun, MailerConfig, ApprovalVerdict } from '../shared/types'
-import { deriveProviderType } from '../shared/providerType'
 import { logger } from './utils/logger'
-import { registerDocxIpc } from './docx/docxIpc'
+import { registerDocxIpc, guardDocxTransition, validateWritingRequest, writingMenuState, writingRecentFiles, writingDocumentPath } from './docx/docxIpc'
+import { DOCX_WRITING_CHANNELS, type WritingMenuCommand, type WritingMenuRequest, type WritingTurn } from '../shared/docxWriting'
+import { registerDocxWritingModel } from './docxWritingModel'
 import { installNavigationGuard } from '@genoffice/electron-utils'
 import { resolveWithinWorkspace } from './utils/workspacePath'
 import { LibraryService } from './library/LibraryService'
+import { registerPaperIPC } from './paperReader/ipc'
 import { registerLibraryIpc } from './library/libraryIpc'
-import { AgentHostClient, listSessionsGuarded } from './host/AgentHostClient'
+import { AgentHostClient } from './host/AgentHostClient'
 import { BrowserHost } from './browser/BrowserHost'
 import { BrowserCache } from './browser/browserCache'
 import { SidecarClient, resolveSidecarCommand } from './browser/SidecarClient'
-import { CatsSidecarManager } from './cats/CatsSidecarManager'
-import { createCatsIpcGateRejection, evaluateCatsIpcRequest } from './cats/catsIpcRequestGate'
-import { CatsItemsService, registerCatsItemsIpc } from './cats/CatsItemsService'
-import { CatsItemsError } from './cats/CatsItemsService'
-import { resolveEffectivePermission } from './cats/CatsPermissionResolver'
-import type {
-  AddItemInput,
-  CancelItemInput,
-  CommentItemInput,
-  DecideItemInput,
-  DoneItemInput,
-  ItemListQuery,
-  ItemShowPage,
-  LinkItemInput,
-  ReassignItemInput,
-  ReopenItemInput,
-  SetItemInput,
-  SnoozeItemInput,
-  UnlinkItemInput,
-  UnsnoozeItemInput,
-} from '../shared/catsItems'
-import { decideRpcAccess, getRpcMeta, type RpcAccessDecision, type RpcCaller } from '../shared/rpcAudience'
-import { isPermissionChoice, type PermissionChoice } from '../shared/permissionModes'
-import { redactClientError } from '../shared/clientErrorRedaction'
-import { resolveCatsRuntimePaths } from './cats/catsRuntimePaths'
-import { CatsTidyDraftForwarder } from './cats/catsTidyDraftForwarder'
-import { shouldStartCatsHeadlessly } from './cats/catsStartupPolicy'
-import { CatsHostMetaStore } from './cats/CatsHostMetaStore'
-import { CatsGroupRelayService } from './cats/CatsGroupRelayService'
-import { FeishuWsService, type FeishuWsAppConfig } from './cats/FeishuWsService'
-import { CatsAutomationRunner } from './cats/CatsAutomationRunner'
-import { CatsApprovalBridge } from './cats/CatsApprovalBridge'
-import { CatsAgentHostRunner } from './cats/CatsAgentHostRunner'
-import { CatsWorktreeBridge } from './cats/CatsWorktreeBridge'
-import type { CatsApprovalDecideInput, CatsApprovalHistoryItem } from '../shared/catsApproval'
-import type { CatsAutomationRunFilter } from '../shared/catsAutomation'
 import { loadCrons, cronScope, type CronEntry } from './agent/tools/cronTools'
 import { loadRuns } from './agent/tools/cronRuns'
 import { loadMailConfig, saveMailConfig, sendCronRunEmail, sendTestEmail } from './notifications/mailer'
@@ -78,10 +46,7 @@ if (process.env.NEXUS_TEST_USERDATA) {
 const background = process.argv.includes('--native-science-background')
 // The process singleton is scoped to this profile. A later launch only brings
 // back its window and never supplies a replacement root or remote credentials.
-// Wave 5B B-INDEX (P4_RELAY): no relay traffic / startup recovery may start
-// unless this process actually owns the single-instance lock.
-const hasSingleInstanceLock = app.requestSingleInstanceLock({ background })
-if (!hasSingleInstanceLock) app.exit(0)
+if (!app.requestSingleInstanceLock({ background })) app.exit(0)
 app.disableHardwareAcceleration()
 // Windows 通知身份：缺失时 toast 显示通用名且难以关联动作按钮
 if (process.platform === 'win32') app.setAppUserModelId('ai.nexus.agent')
@@ -109,6 +74,25 @@ let currentWorkspace: string = process.cwd()
 let currentWorkspaceId: string | undefined
 let fallbackWorkspace = currentWorkspace
 let activationRevision = 0
+let revokeWriting: (() => void) | undefined
+
+// The window may switch away and back during the host round trip. Never
+// validate against a new selection, or read a transcript just to find its owner.
+async function hasWritingSession(id: string): Promise<boolean> {
+  const revision = activationRevision
+  const workspaceId = currentWorkspaceId
+  const root = currentWorkspace
+  if (!workspaceId || !id || quitting) return false
+  await agentHost.ensureStarted()
+  const catalog = await agentHost.call<WorkspaceCatalog>('workspace.catalog')
+  if (revision !== activationRevision || workspaceId !== currentWorkspaceId ||
+      root !== currentWorkspace || quitting ||
+      !Object.hasOwn(catalog.sessionWorkspaces, id) ||
+      catalog.sessionWorkspaces[id] !== workspaceId) return false
+  const space = catalog.workspaces.find(w => w.id === workspaceId)
+  return !!space && space.path === root && space.archivedAt == null &&
+    catalog.projects.some(p => p.id === space.projectId && p.archivedAt == null)
+}
 
 let agentHost: AgentHostClient
 let browserHost: BrowserHost | undefined
@@ -117,19 +101,110 @@ let browserCache: BrowserCache | undefined
 let browserModelOverride: string | undefined
 let browserModelExplicit = false
 let remoteService: RemoteService | undefined
-let catsSidecar: CatsSidecarManager | undefined
-let catsHostMeta: CatsHostMetaStore | undefined
-let catsGroupRelay: CatsGroupRelayService | undefined
-let feishuWsService: FeishuWsService | undefined
-let syncFeishuWsConnections: (() => Promise<void>) | undefined
-let catsAutomationRunner: CatsAutomationRunner | undefined
-let catsApprovalBridge: CatsApprovalBridge | undefined
-let catsAgentHostRunner: CatsAgentHostRunner | undefined
 let remoteUnavailable: string | undefined
 let remoteTray: Tray | undefined
 let quitting = false
+let transitionPending = false
+
+// Share a single outstanding document check across the tray, reload and quit.
+// Do not tear down the hosts until the window has actually closed.
+async function requestTransition(action: 'quit' | 'reload' | 'hardReload') {
+  if (transitionPending || quitting) return
+  const win = mainWindow
+  if (!win || win.isDestroyed()) {
+    if (action === 'quit') app.quit()
+    return
+  }
+  transitionPending = true
+  try {
+    if (!(await guardDocxTransition(win)) || win !== mainWindow || win.isDestroyed()) return
+    revokeWriting?.()
+    if (action === 'quit') {
+      quitting = true
+      win.once('closed', () => { if (!shutdownStarted) app.quit() })
+      win.close()
+    } else if (action === 'hardReload') {
+      win.webContents.reloadIgnoringCache()
+    } else {
+      win.webContents.reload()
+    }
+  } catch {
+    quitting = false
+    logger.error('MainProcess', 'Document transition failed')
+  } finally {
+    transitionPending = false
+  }
+}
 let desktopReady = false
 let openRequested = !background
+// A per-document popup keeps the custom desktop title bar and other panes intact.
+function registerWritingMenu(): void {
+  let lastPopup = 0
+  ipcMain.handle(DOCX_WRITING_CHANNELS.menu, (event, input: WritingMenuRequest) => {
+    const win = mainWindow
+    const frame = event.senderFrame
+    const revision = activationRevision
+    const denied = { ok: false, code: 'GRANT_DENIED' }
+    if (!win || !frame || !input || !['file', 'edit'].includes(input.section) ||
+        typeof input.dirty !== 'boolean' || typeof input.canSelectData !== 'boolean' ||
+        (input.readOnlyRecommended !== undefined && typeof input.readOnlyRecommended !== 'boolean') ||
+        !(input.doc === null || (input.doc && typeof input.doc === 'object'))) return denied
+    const current = () => {
+      if (quitting || transitionPending || revision !== activationRevision || win !== mainWindow ||
+          win.isDestroyed() || event.sender !== win.webContents || frame !== win.webContents.mainFrame) return null
+      return writingMenuState(win.webContents.id, input.doc)
+    }
+    const state = current()
+    if (!state) return denied
+    const popup = ++lastPopup
+    function item(command: WritingMenuCommand, label: string, available: boolean, path?: string) {
+      return {
+        label, enabled: available,
+        click() {
+          if (!available || popup !== lastPopup) return
+          ++lastPopup
+          const next = current()
+          if (!next || next.onDisk !== state?.onDisk || next.readOnly !== state?.readOnly) return
+          if (command === 'open-path') {
+            if (path && writingRecentFiles(event.sender.id).includes(path)) {
+              event.sender.send('menu:command', command, path)
+            }
+          } else event.sender.send('menu:command', command)
+        }
+      }
+    }
+    const editable = input.doc !== null && !state.readOnly
+    const movable = editable && state.onDisk && !input.dirty
+    // List only authorized history. Do not probe file existence while opening a menu.
+    const recent = input.section === 'file' ? writingRecentFiles(event.sender.id).slice(0, 10) : []
+    const entries = input.section === 'file' ? [
+      item('new', '新建', true),
+      item('file-new-from-template', '根据模板新建…', true),
+      item('open', '打开…', true),
+      { label: '打开最近使用的文档', submenu: [
+        ...(recent.length ? recent.map(path => ({
+          ...item('open-path', basename(path).replaceAll('&', '&&'), true, path),
+          sublabel: path, toolTip: path
+        })) : [{ label: '没有最近使用的文档', enabled: false }]),
+        { type: 'separator' as const },
+        item('open', '更多…', true)
+      ] },
+      { type: 'separator' as const },
+      item('file-close', '关闭', input.doc !== null),
+      item('save', '保存', editable),
+      item('save-as', '另存为…', editable),
+      item('file-move', '移动…', movable),
+      item('file-rename', '重命名…', movable),
+      { ...item('file-always-read-only', '始终以只读方式打开', editable),
+        type: 'checkbox' as const, checked: input.doc !== null && input.readOnlyRecommended === true },
+      item('file-reduce-size', '减小文件大小…', editable),
+      item('file-properties', '属性…', input.doc !== null)
+    ] : [item('edit-select-data', '选择数据…', editable && input.canSelectData)]
+    Menu.buildFromTemplate(entries).popup({ window: win })
+    return { ok: true }
+  })
+}
+
 function showDesktop(): void {
   openRequested = true
   if (!desktopReady || quitting) return
@@ -153,372 +228,11 @@ function updateRemoteTray(): void {
     const t = (key:'Show Native Science'|'Quit Native Science') => app.getLocale().startsWith('zh')
       ? ({'Show Native Science':'打开 Native Science','Quit Native Science':'退出 Native Science'})[key] : key
     remoteTray.setToolTip('Native Science')
-    remoteTray.setContextMenu(Menu.buildFromTemplate([{ label:t('Show Native Science'), click: showDesktop }, { label:t('Quit Native Science'), click: () => { quitting = true; app.quit() } }]))
+    remoteTray.setContextMenu(Menu.buildFromTemplate([{ label:t('Show Native Science'), click: showDesktop }, { label:t('Quit Native Science'), click: () => { void requestTransition('quit') } }]))
     remoteTray.on('double-click', showDesktop)
   } else if (!enabled && remoteTray) { remoteTray.destroy(); remoteTray = undefined }
 }
 const sendMeter = new SendRateMeter()
-
-// ============================================================================
-// Wave 5B B-INDEX: final host wiring helpers.
-// Assembly helpers kept in index.ts (no new writers): Items connector dispatch,
-// read-only automation gate, RPC_META IPC gate + redaction, tidy-up / memory
-// IPC passthrough, and five-tier permission validation.
-// ============================================================================
-
-/** The 14 Orca Items tool actions routed through the AgentHost connector bridge. */
-const CATS_ITEMS_CONNECTOR_ACTIONS = [
-  'items_list',
-  'items_show',
-  'items_add',
-  'items_set',
-  'items_comment',
-  'items_done',
-  'items_cancel',
-  'items_link',
-  'items_unlink',
-  'items_reassign',
-  'items_snooze',
-  'items_unsnooze',
-  'items_decide',
-  'items_reopen',
-] as const
-type CatsItemsConnectorAction = (typeof CATS_ITEMS_CONNECTOR_ACTIONS)[number]
-const CATS_ITEMS_CONNECTOR_ACTION_SET: ReadonlySet<string> = new Set(CATS_ITEMS_CONNECTOR_ACTIONS)
-
-function isCatsItemsConnectorAction(action: string): action is CatsItemsConnectorAction {
-  return CATS_ITEMS_CONNECTOR_ACTION_SET.has(action)
-}
-
-function requireCatsItemsInput(payload: Record<string, unknown>): Record<string, unknown> {
-  const input = payload.input
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    throw new CatsItemsError('invalid_request', 400, 'input must be an object for items_* actions')
-  }
-  return input as Record<string, unknown>
-}
-
-function requireCatsItemsUid(payload: Record<string, unknown>): string {
-  const uid = typeof payload.item_uid === 'string' ? payload.item_uid.trim() : ''
-  if (!uid) {
-    throw new CatsItemsError('invalid_request', 400, 'item_uid is required for items_* actions')
-  }
-  return uid
-}
-
-/**
- * P4_ITEMS_UI P1: the 14 `items_*` connector actions must run through the canonical
- * main-process Items provider (`CatsItemsService.forCat(catId, runId)`), never through
- * the legacy sidecar connector endpoint. A missing provider / missing cat identity
- * fails loudly with a CatsItemsError code instead of silently falling back.
- */
-async function dispatchCatsItemsConnectorAction(
-  provider: Pick<CatsItemsService, 'forCat'> | null | undefined,
-  action: string,
-  payload: Record<string, unknown>
-): Promise<unknown> {
-  if (!provider || typeof provider.forCat !== 'function') {
-    throw new CatsItemsError('items_unavailable', 503, 'Cats Items provider unavailable')
-  }
-  const catId = typeof payload.cat_id === 'string' ? payload.cat_id.trim() : ''
-  if (!catId) {
-    throw new CatsItemsError('invalid_request', 400, 'cat_id is required for items_* actions')
-  }
-  const runId =
-    typeof payload.run_id === 'string' && payload.run_id.trim() ? payload.run_id.trim() : undefined
-  const service = provider.forCat(catId, runId)
-  switch (action) {
-    case 'items_list':
-      return service.list((payload.query ?? {}) as ItemListQuery)
-    case 'items_show':
-      return service.show(requireCatsItemsUid(payload), (payload.page ?? undefined) as ItemShowPage | undefined)
-    case 'items_add': {
-      const idempotencyKey =
-        typeof payload.idempotency_key === 'string' && payload.idempotency_key.trim()
-          ? payload.idempotency_key
-          : undefined
-      return service.add(requireCatsItemsInput(payload) as unknown as AddItemInput, idempotencyKey)
-    }
-    case 'items_set':
-      return service.set(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as SetItemInput)
-    case 'items_comment':
-      return service.comment(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as CommentItemInput)
-    case 'items_done':
-      return service.done(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as DoneItemInput)
-    case 'items_cancel':
-      return service.cancel(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as CancelItemInput)
-    case 'items_link':
-      return service.link(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as LinkItemInput)
-    case 'items_unlink':
-      return service.unlink(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as UnlinkItemInput)
-    case 'items_reassign':
-      return service.reassign(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as ReassignItemInput)
-    case 'items_snooze':
-      return service.snooze(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as SnoozeItemInput)
-    case 'items_unsnooze':
-      return service.unsnooze(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as UnsnoozeItemInput)
-    case 'items_decide':
-      return service.decide(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as DecideItemInput)
-    case 'items_reopen':
-      return service.reopen(requireCatsItemsUid(payload), requireCatsItemsInput(payload) as unknown as ReopenItemInput)
-    default:
-      throw new CatsItemsError('invalid_request', 400, `unsupported items action: ${action}`)
-  }
-}
-
-/** Host-meta read-only state; unknown/failed reads fail closed (treated as read-only). */
-function isCatsHostMetaReadOnly(): boolean {
-  try {
-    return catsHostMeta?.isReadOnly() === true
-  } catch (error) {
-    logger.warn('MainProcess', 'Failed to read Cats host meta read-only state', error)
-    return true
-  }
-}
-
-/** P3_RUNNER R3: never start automation scheduling on a read-only host meta store. */
-function startCatsAutomationIfAllowed(): boolean {
-  if (!catsAutomationRunner) return false
-  if (isCatsHostMetaReadOnly()) {
-    logger.warn(
-      'MainProcess',
-      'Cats automation scheduling disabled: host_meta.db is read-only (schema/write-floor newer than this build)'
-    )
-    return false
-  }
-  try {
-    if (catsAutomationRunner.isRunning()) return true
-    catsAutomationRunner.start()
-    return true
-  } catch (error) {
-    logger.error('MainProcess', 'Cats automation runner failed to start', error)
-    return false
-  }
-}
-
-interface CatsHostStatusPayload {
-  readOnly: boolean
-  schemaVersion: number | null
-}
-
-/** Read-only / schema degraded status for the renderer. */
-function getCatsHostStatusPayload(): CatsHostStatusPayload {
-  try {
-    if (!catsHostMeta) return { readOnly: false, schemaVersion: null }
-    return { readOnly: catsHostMeta.isReadOnly(), schemaVersion: catsHostMeta.getSchemaVersion() }
-  } catch {
-    return { readOnly: true, schemaVersion: null }
-  }
-}
-
-function sendCatsHostStatusToWindow(win: BrowserWindow | null): void {
-  if (!win || win.isDestroyed()) return
-  try {
-    win.webContents.send('cats-host:status-changed', getCatsHostStatusPayload())
-  } catch {
-    // window may be tearing down; status is also queryable via 'cats-host:status'
-  }
-}
-
-function broadcastCatsHostStatus(): CatsHostStatusPayload {
-  const payload = getCatsHostStatusPayload()
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue
-    try {
-      win.webContents.send('cats-host:status-changed', payload)
-    } catch {
-      // best-effort broadcast
-    }
-  }
-  return payload
-}
-
-/** IPC callers are the local renderer, treated as the owner session on the ipc gateway. */
-const IPC_OWNER_CALLER: RpcCaller = Object.freeze({
-  gateway: 'ipc',
-  actsFor: 'owner',
-  deviceTrusted: true,
-})
-
-type CodedIpcError = Error & { code?: string; status?: number; rpcReason?: string }
-
-function codedIpcError(code: string, message: string, status?: number): CodedIpcError {
-  const error = new Error(message) as CodedIpcError
-  error.code = code
-  if (status !== undefined) error.status = status
-  return error
-}
-
-/** RPC_META-driven gate: undeclared methods and refused verdicts throw before the handler runs. */
-function guardDeclaredIpcRpc(method: string, caller: RpcCaller = IPC_OWNER_CALLER): RpcAccessDecision {
-  const meta = getRpcMeta(method)
-  const decision = decideRpcAccess(meta ?? method, caller)
-  if (!decision.allowed) {
-    const error = codedIpcError(
-      decision.reason === 'rpc_not_declared' ? 'rpc_not_declared' : 'rpc_refused',
-      `RPC refused: ${method} (${decision.reason})`,
-      403
-    )
-    error.rpcReason = decision.reason
-    throw error
-  }
-  return decision
-}
-
-/** Uniform redaction for every IPC failure produced by the gated handlers. */
-function toRedactedIpcError(error: unknown): CodedIpcError {
-  const source = error as { code?: unknown; status?: unknown } | null
-  const redacted = new Error(redactClientError(error)) as CodedIpcError
-  redacted.code = typeof source?.code === 'string' && source.code ? source.code : 'IPC_ERROR'
-  if (typeof source?.status === 'number') redacted.status = source.status
-  return redacted
-}
-
-interface GatedIpcFailure {
-  ok: false
-  status: number
-  error: { code: string; message: string }
-}
-
-/**
- * B-INDEX-W6-FOLLOWUP: Electron's ipcMain.handle only serializes
- * `error.message` across the bridge — custom `code`/`status` fields on a thrown
- * Error are dropped. Gated handlers therefore resolve with a structured failure
- * envelope mirroring the sidecar passthrough shape; the message stays redacted
- * while the real code/status survive to the renderer.
- */
-function toGatedIpcFailure(error: unknown): GatedIpcFailure {
-  const redacted = toRedactedIpcError(error)
-  const status =
-    typeof redacted.status === 'number' && Number.isFinite(redacted.status) ? redacted.status : 500
-  return {
-    ok: false,
-    status,
-    error: { code: redacted.code || 'IPC_ERROR', message: redacted.message },
-  }
-}
-
-function registerGatedIpcHandler(
-  channel: string,
-  rpcMethod: string,
-  handler: (event: unknown, ...args: any[]) => unknown
-): void {
-  ipcMain.handle(channel, async (event, ...args) => {
-    try {
-      guardDeclaredIpcRpc(rpcMethod)
-      return await handler(event, ...args)
-    } catch (error) {
-      return toGatedIpcFailure(error)
-    }
-  })
-}
-
-/**
- * Permission value validation. Accepts the five-tier choices, the legacy three-tier
- * Cats values (mapped through the resolver) and the renderer's legacy runtime
- * PermissionMode strings (ask/plan/bypass/guarded). Anything else — including legacy
- * `read_only`, which cannot be represented losslessly in the five-tier store column —
- * is rejected before any store write happens.
- */
-function validatePermissionChoiceInput(
-  raw: unknown
-): { ok: true; choice: PermissionChoice } | { ok: false; reason: string } {
-  if (isPermissionChoice(raw)) return { ok: true, choice: raw }
-  if (raw === 'controlled' || raw === 'workspace_write') {
-    const resolved = resolveEffectivePermission({ agent: 'cats', legacyCatsPermissionMode: raw })
-    if (resolved.reason === 'invalid_requested_mode' || resolved.readOnly) {
-      return { ok: false, reason: 'invalid_requested_mode' }
-    }
-    return { ok: true, choice: resolved.effective }
-  }
-  switch (raw) {
-    case 'ask':
-    case 'plan':
-      return { ok: true, choice: 'ask' }
-    case 'guarded':
-      return { ok: true, choice: 'auto' }
-    case 'bypass':
-      return { ok: true, choice: 'full-access' }
-    default:
-      return { ok: false, reason: 'invalid_requested_mode' }
-  }
-}
-
-interface CatsPassthroughEnvelope<T = unknown> {
-  ok: boolean
-  status: number
-  data?: T
-  error?: { code: string; message: string }
-}
-
-const CATS_IPC_ID_RE = /^[^\u0000-\u001f\u007f/\\]{1,200}$/
-
-/** Validate + URL-encode a cat id for the sidecar HTTP passthrough (no traversal). */
-function encodeCatsIpcCatId(raw: unknown): string {
-  const id = typeof raw === 'string' ? raw.trim() : ''
-  if (!id || !CATS_IPC_ID_RE.test(id) || id === '.' || id === '..') {
-    throw codedIpcError('invalid_request', 'invalid cat_id', 400)
-  }
-  return encodeURIComponent(id)
-}
-
-function clampCatsIpcLimit(raw: unknown): number {
-  const numeric = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : 20
-  return Math.max(1, Math.min(100, numeric))
-}
-
-function optionalCatsIpcBody(raw: unknown): Record<string, unknown> {
-  if (raw === undefined || raw === null) return {}
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw codedIpcError('invalid_request', 'request body must be a JSON object', 400)
-  }
-  return { ...(raw as Record<string, unknown>) }
-}
-
-/**
- * Minimal sidecar HTTP adapter used by cats-tidy:* / cats-memory:* IPC routes.
- * Main only forwards; the sidecar owns files/DB and enforces the owner/scoped
- * audience. Error codes are passed through with the message redacted.
- */
-async function requestCatsSidecarPassthrough(
-  method: 'GET' | 'POST',
-  path: string,
-  body?: Record<string, unknown>
-): Promise<CatsPassthroughEnvelope> {
-  const manager = catsSidecar
-  if (!manager) {
-    return {
-      ok: false,
-      status: 503,
-      error: { code: 'cats_unavailable', message: 'Cats sidecar is not initialized' },
-    }
-  }
-  try {
-    const response =
-      body !== undefined ? await manager.request({ method, path, body }) : await manager.request({ method, path })
-    const status = typeof response.status === 'number' ? response.status : response.ok ? 200 : 500
-    if (response.ok) {
-      return { ok: true, status, ...(response.data !== undefined ? { data: response.data } : {}) }
-    }
-    const code =
-      response.error && typeof response.error.code === 'string' && response.error.code
-        ? response.error.code
-        : `http_${status}`
-    const message = redactClientError(
-      response.error && typeof response.error.message === 'string' && response.error.message
-        ? response.error.message
-        : `Cats request failed with status ${status}`
-    )
-    return {
-      ok: false,
-      status,
-      ...(response.data !== undefined ? { data: response.data } : {}),
-      error: { code, message },
-    }
-  } catch (error) {
-    return { ok: false, status: 503, error: { code: 'cats_unavailable', message: redactClientError(error) } }
-  }
-}
 
 // Default configuration path
 const configPath = join(app.getPath('userData'), 'agent-config.json')
@@ -530,62 +244,16 @@ async function loadConfig(): Promise<ProviderConfig> {
     const data = await fs.readFile(configPath, 'utf-8')
     config = JSON.parse(data)
   } catch {
-    config = {
-      model: 'deepseek-chat',
-      temperature: 0.2
-    }
+    config = { temperature: 0.2 }
   }
-
-  // Auto migration / initialization of providers
-  if (!config.providers || !Array.isArray(config.providers) || config.providers.length === 0) {
-    const { createDefaultProviders } = await import('../shared/models')
-    config.providers = createDefaultProviders(config)
-  }
-
-  const { findActiveModelAndProvider } = await import('../shared/models')
-  let active = findActiveModelAndProvider(
-    config.providers,
-    config.activeModelId || config.model,
-    config.activeProviderId
-  )
-
-  if (!active) {
-    active = findActiveModelAndProvider(config.providers)
-  }
-
-  if (active) {
-    config.activeModelId = active.model.id
-    config.activeProviderId = active.provider.id
-    config.model = active.model.id
-    config.baseURL = active.provider.baseURL
-    config.apiKey = active.provider.apiKey
-    config.providerType = deriveProviderType(active.provider)
-  }
-
-  return config
+  return normalizeDesktopConfig(config)
 }
 
 async function saveConfig(config: ProviderConfig): Promise<boolean> {
   try {
-    // Keep legacy fields in sync for backward compatibility
-    if (config.providers && config.providers.length > 0) {
-      const { findActiveModelAndProvider } = await import('../shared/models')
-      const active = findActiveModelAndProvider(
-        config.providers,
-        config.activeModelId || config.model,
-        config.activeProviderId
-      )
-      if (active) {
-        config.baseURL = active.provider.baseURL
-        config.apiKey = active.provider.apiKey
-        config.model = active.model.id
-        config.activeModelId = active.model.id
-        config.activeProviderId = active.provider.id
-        config.providerType = deriveProviderType(active.provider)
-      }
-    }
-
+    config = normalizeDesktopConfig(config)
     if (agentHost) await agentHost.call('config.validate', config)
+    revokeWriting?.()
     await fs.writeFile(configPath, JSON.stringify(config, null, 2), 'utf-8')
     if (agentHost) await agentHost.call('config.update', config)
     // Provider 失效策略(计划 §7.1):全量失效,下次 send 惰性重建,禁止 mid-run setProvider
@@ -646,39 +314,6 @@ async function scanDirectory(dirPath: string, maxDepth = 3, currentDepth = 0): P
   }
 }
 
-let catsPrewarmScheduled = false
-// Warm the Cats sidecar in the background only after the main window is visible:
-// never awaited on the startup/render path, failures are logged only (no dialog),
-// and CATS_DISABLE_PREWARM=1 restores lazy on-demand startup.
-function scheduleCatsPrewarm(): void {
-  if (catsPrewarmScheduled) return
-  if (process.env.CATS_DISABLE_PREWARM === '1') {
-    logger.info('MainProcess', 'cats prewarm disabled by CATS_DISABLE_PREWARM=1')
-    return
-  }
-  const manager = catsSidecar
-  if (!manager) return
-  catsPrewarmScheduled = true
-  const startedAt = Date.now()
-  setImmediate(() => {
-    if (quitting) return
-    try {
-      void manager.ensureStarted()
-        .then(status => {
-          if (status.state === 'ready') {
-            startCatsAutomationIfAllowed()
-            logger.info('MainProcess', `cats prewarm ready in ${Date.now() - startedAt}ms`)
-          } else if (status.state === 'error') {
-            logger.warn('MainProcess', `cats prewarm failed: ${status.error || 'unknown error'}`)
-          }
-        })
-        .catch(error => logger.error('MainProcess', 'cats prewarm failed', error))
-    } catch (error) {
-      logger.error('MainProcess', 'cats prewarm failed', error)
-    }
-  })
-}
-
 function createWindow(): void {
   console.log('[DEBUG] createWindow called')
   mainWindow = new BrowserWindow({
@@ -717,7 +352,6 @@ function createWindow(): void {
   mainWindow.show()
   mainWindow.focus()
   mainWindow.moveTop()
-  scheduleCatsPrewarm()
 
   // 恢复 F12 / Ctrl+Shift+I 开发者工具与 F5 刷新快捷键（弥补 setMenu(null) 造成的默认快捷键丢失）
   mainWindow.webContents.on('before-input-event', (event, input) => {
@@ -744,7 +378,7 @@ function createWindow(): void {
     if (isReload) {
       event.preventDefault()
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.reload()
+        void requestTransition('reload')
       }
       return
     }
@@ -756,7 +390,7 @@ function createWindow(): void {
     if (isHardReload) {
       event.preventDefault()
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.reloadIgnoringCache()
+        void requestTransition('hardReload')
       }
     }
   })
@@ -783,7 +417,7 @@ function createWindow(): void {
       { type: 'separator' },
       {
         label: '重新加载 (Ctrl+R / F5)',
-        click: () => mainWindow?.webContents.reload()
+        click: () => { void requestTransition('reload') }
       }
     ])
     menu.popup()
@@ -804,10 +438,6 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
-  mainWindow.webContents.on('did-finish-load', () => {
-    sendCatsHostStatusToWindow(mainWindow)
-  })
-
   // Load HMR URL in development or index.html in production
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -815,27 +445,6 @@ function createWindow(): void {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
 }
-
-/**
- * Wave 6A B-INDEX-W6 (C1): `tidy-draft` HostMessages bypass the agent event
- * stream and are compiled here through the owner-scoped sidecar tidy-up draft
- * endpoint. catId comes from the host-owned acts_for binding, never the renderer.
- */
-const catsTidyDraftForwarder = new CatsTidyDraftForwarder({
-  resolveCatId: sessionId => {
-    try {
-      return catsHostMeta?.getActsFor(sessionId)?.catId ?? null
-    } catch {
-      return null
-    }
-  },
-  requestSidecar: (method, path, body) => requestCatsSidecarPassthrough(method, path, body),
-  emitResult: payload => {
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    mainWindow.webContents.send('cats-tidy:result', payload)
-  },
-  warn: message => logger.warn('MainProcess', message),
-})
 
 async function createAgentHost(): Promise<AgentHostClient> {
   const client = new AgentHostClient(join(__dirname, 'agent-host.js'), {
@@ -851,10 +460,12 @@ async function createAgentHost(): Promise<AgentHostClient> {
       mainWindow.webContents.send('agent:event-batch', batch)
     }
   })
+  client.onWritingReceipt = (wc, receipt) => {
+    const target = mainWindow?.webContents
+    if (target && !target.isDestroyed() && target.id === wc && receipt.ref.workspaceId === currentWorkspaceId)
+      target.send(DOCX_WRITING_CHANNELS.receipt, receipt)
+  }
   client.onCronRun = run => { void notifyCronRun(run).catch(error => logger.warn('MainProcess', 'cron notification unavailable', error)) }
-  // Wave 6A B-INDEX-W6 (C1): tidy-draft goes only to the dedicated forwarder — it is
-  // never folded into the agent:event-batch callback passed to AgentHostClient.
-  client.onTidyDraft = message => { void catsTidyDraftForwarder.handle(message) }
   return client
 }
 
@@ -1043,6 +654,7 @@ async function startBrowserHostSafely(): Promise<void> {
       },
       modelConfig: async () => {
         const config = await loadConfig()
+        assertBrowserModelSupported(config)
         const model =
           browserModelOverride || process.env.NEXUS_BROWSER_MODEL || config.model || 'deepseek-v4-pro'
         return {
@@ -1088,9 +700,6 @@ async function startBrowserHostSafely(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
-  // B-INDEX (P4_RELAY): relay traffic, sidecar and automation start only when this
-  // process owns the single-instance lock; a second launch never wires up the host.
-  if (!hasSingleInstanceLock) return
   if (process.env.NEXUS_HOST_SMOKE === '1' && process.env.NEXUS_HOST_SMOKE_REPORT) {
     try {
       await initAgent()
@@ -1135,52 +744,79 @@ app.whenReady().then(async () => {
   // 同 URL 重载放行(dev 工具用);本窗口随后自设的 setWindowOpenHandler 会
   // 覆盖 guard 的默认拒绝,保留外链走系统浏览器。
   installNavigationGuard(app)
-  registerDocxIpc(() => mainWindow)
+  const writingScope = () => ({
+    workspaceId: currentWorkspaceId ?? currentWorkspace,
+    root: currentWorkspace
+  })
+  registerDocxIpc(() => mainWindow, writingScope, hasWritingSession)
+  registerWritingMenu()
   registerSourceFileIpc(() => mainWindow, () => currentWorkspace, () => currentWorkspaceId)
   // 资料库:userData/library 为根的本地文档库(文件夹 + word/markdown/文本等增删改查)
-  registerLibraryIpc(() => mainWindow, new LibraryService({ rootDir: join(app.getPath('userData'), 'library') }))
+  const library = new LibraryService({ rootDir: join(app.getPath('userData'), 'library') })
+  registerLibraryIpc(() => mainWindow, library)
+  const revokePaper = registerPaperIPC(() => mainWindow, () => JSON.stringify([currentWorkspaceId, currentWorkspace]),
+    join(__dirname, '../renderer/index.html'), {
+      library, worker: join(__dirname, 'paper-worker.js'),
+      model: async () => {
+        const { activeModelId, activeProviderId } = await configQueue(loadConfig)
+        return { activeModelId, activeProviderId }
+      }
+    })
   const disposeTerminals = installTerminalBridge(ipcMain, () => mainWindow?.webContents, () => currentWorkspace, () => currentWorkspaceId)
-  app.once('before-quit', disposeTerminals)
+  app.once('will-quit', disposeTerminals)
   // Construct the host client first so every IPC handler below is registered
   // before any window exists; actual host start happens after createWindow()
   // (fail-loud, never a windowless zombie — see startAgentHostSafely).
   agentHost = await createAgentHost()
   if (process.env.NEXUS_HOST_SMOKE === '1') (globalThis as any).__nexusHostTestClient = agentHost
 
+  const configQueue = serializeWorkspaceOps()
+  const revokeModel = registerDocxWritingModel(
+    () => mainWindow, writingScope, () => configQueue(loadConfig),
+    hasWritingSession, validateWritingRequest,
+    (wc, input) => !quitting && !transitionPending && agentHost.claimWritingTool(wc, input)
+  )
+  revokeWriting = () => { agentHost.revokeWritingTools(); revokeModel() }
   // Agent execution and durable session writes belong to the UtilityProcess.
-  ipcMain.handle('agent:send-message', async (_, prompt: string, workspacePath?: string, sessionId?: string, displayPrompt?: string, attachments?: unknown[], submittedWorkspaceId?: string | null) => {
+  ipcMain.handle('agent:send-message', async (event, prompt: string, workspacePath?: string, sessionId?: string, displayPrompt?: string, attachments?: unknown[], submittedWorkspaceId?: string | null, writing?: WritingTurn) => {
     // Only older callers omit a scope. A prepared turn must never inherit another
     // workspace after an asynchronous attachment read, even at the same path.
     const workspace = workspacePath?.trim() || (submittedWorkspaceId === undefined ? currentWorkspace : undefined)
     if (!workspace) throw new Error('Workspace directory unavailable')
     const workspaceId = submittedWorkspaceId === undefined ? currentWorkspaceId : submittedWorkspaceId ?? undefined
-    await agentHost.ensureStarted()
-    return agentHost.call('send', { prompt, displayPrompt, attachments, workspace, workspaceId, sessionId: sessionId?.trim() || randomUUID(), providerConfig: await loadConfig() })
+    const revision = activationRevision
+    const host = agentHost
+    await host.ensureStarted()
+    const request = writing && { requestId: randomUUID(), ref: writing.ref, grantId: writing.grantId }
+    if (writing !== undefined) {
+      if (!mainWindow || mainWindow.webContents !== event.sender || event.senderFrame !== event.sender.mainFrame ||
+          !sessionId || writing?.ref?.sessionId !== sessionId || workspaceId !== currentWorkspaceId ||
+          writing.ref.workspaceId !== workspaceId || workspace !== currentWorkspace || !(await hasWritingSession(sessionId)))
+        throw new Error('NO_SESSION')
+      const check = await validateWritingRequest(event.sender.id, request!)
+      if (!check.ok) throw new Error(check.code || 'GRANT_DENIED')
+    }
+    const providerConfig = await configQueue(loadConfig)
+    if (!providerConfig.activeModelId) throw new Error('请先在模型设置中配置并启用模型')
+    const params = { prompt, displayPrompt, attachments, workspace, workspaceId, sessionId: sessionId?.trim() || randomUUID(), providerConfig }
+    if (writing === undefined) return agentHost.call('send', params)
+    if (revision !== activationRevision || host !== agentHost || quitting || transitionPending ||
+        event.sender.isDestroyed() || event.sender !== mainWindow?.webContents) throw new Error('WRONG_DOCUMENT')
+    const writingPath = writingDocumentPath(event.sender.id, request!)
+    if (!writingPath) throw new Error('WRONG_DOCUMENT')
+    return host.sendWritingTurn({ ...params, writingPath }, event.sender.id, writing)
   })
-  ipcMain.handle('agent:abort', async (_, sessionId?: string) => { await agentHost.ensureStarted(); return agentHost.call('abort', { sessionId }) })
+  ipcMain.handle('agent:abort', async (_, sessionId?: string) => {
+    agentHost.revokeWritingTools(sessionId)
+    await agentHost.ensureStarted()
+    return agentHost.call('abort', { sessionId })
+  })
   ipcMain.handle('agent:respond-approval', async (_, requestId: string, approved: boolean, reason?: string, updatedInput?: Record<string, unknown>, decision?: ApprovalVerdict['decision'], rulePrefix?: string[], sessionId?: string, expectedRunId?: string) => {
     await agentHost.ensureStarted()
     return agentHost.call('approval', { sessionId, expectedRunId, requestId, verdict: { approved, reason, updatedInput, decision, rulePrefix } })
   })
-  // B-INDEX (P0D WP3): RPC_META-driven gate + five-tier/legacy validation + redaction.
-  // The validated choice is persisted to the host-meta settings store (single writer)
-  // before the host runtime default is updated, so a rejected value never lands.
-  registerGatedIpcHandler('agent:set-permission-mode', 'permission.set', async (_event, mode: PermissionMode) => {
-    const validated = validatePermissionChoiceInput(mode)
-    if (!validated.ok) {
-      throw codedIpcError('invalid_permission_mode', `invalid permission mode: ${validated.reason}`, 400)
-    }
-    if (!catsHostMeta) {
-      throw codedIpcError('cats_host_meta_unavailable', 'Cats host meta store is not initialized', 503)
-    }
-    catsHostMeta.setPermissionSettings({ agentPermissionDefault: validated.choice })
-    await agentHost.ensureStarted()
-    return agentHost.call('permission.set', mode)
-  })
-  registerGatedIpcHandler('agent:get-permission-mode', 'permission.get', async () => {
-    await agentHost.ensureStarted()
-    return agentHost.call('permission.get')
-  })
+  ipcMain.handle('agent:set-permission-mode', async (_, mode: PermissionMode) => { await agentHost.ensureStarted(); return agentHost.call('permission.set', mode) })
+  ipcMain.handle('agent:get-permission-mode', async () => { await agentHost.ensureStarted(); return agentHost.call('permission.get') })
   for (const method of ['projects', 'files', 'read', 'write']) {
     ipcMain.handle(`memory:${method}`, async (_, params) => {
       try {
@@ -1198,13 +834,24 @@ app.whenReady().then(async () => {
 
   // IPC: Configuration
   ipcMain.handle('agent:get-config', async () => {
-    return loadConfig()
+    return configQueue(loadConfig)
   })
 
   ipcMain.handle('agent:save-config', async (_, config: ProviderConfig) => {
-    return saveConfig(config)
+    return configQueue(() => saveConfig(config))
   })
 
+  ipcMain.handle('agent:codex-account', async (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Unexpected Codex account caller')
+    try {
+      const host = agentHost
+      await host.ensureStarted()
+      return await host.call('provider.codexAccount')
+    } catch {
+      return { signedIn: false, models: [], defaultModel: '', error: '无法连接应用宿主，请稍后重试。' }
+    }
+  })
   ipcMain.handle('agent:test-provider-connectivity', (_, params) => agentHost.call('provider.test', params))
 
   // 模型下拉的可用性校验（列表命中即确证，未命中逐个 ping；宿主侧缓存 10 分钟）
@@ -1212,46 +859,21 @@ app.whenReady().then(async () => {
     agentHost.call('provider.availability', params || {})
   )
 
-  ipcMain.handle('agent:switch-model', async (_, modelId: string, providerId?: string) => {
-    logger.info('IPC', `agent:switch-model requested: modelId="${modelId}", providerId="${providerId}"`)
+  ipcMain.handle('agent:switch-model', (_, modelId: string, providerId?: string) => configQueue(async () => {
     const config = await loadConfig()
-    const { findActiveModelAndProvider } = await import('../shared/models')
-    const active = findActiveModelAndProvider(config.providers, modelId, providerId)
+    const provider = providerForSwitch(config, modelId, providerId)
+    if (!provider) return false
+    return saveConfig({...config,activeModelId:modelId,activeProviderId:provider.id})
+  }))
 
-    if (active) {
-      config.activeModelId = active.model.id
-      config.activeProviderId = active.provider.id
-      config.model = active.model.id
-      config.baseURL = active.provider.baseURL
-      config.apiKey = active.provider.apiKey
-      config.providerType = deriveProviderType(active.provider)
-    } else {
-      const { getModelDef } = await import('../shared/models')
-      const modelDef = getModelDef(modelId)
-      if (!modelDef) return false
-      config.model = modelId
-      config.activeModelId = modelId
-      // ModelDef carries no apiFormat: map the 'anthropic' provider tag to Anthropic Messages so it
-      // stays 'anthropic' under the shared rule; 'gemini' collapses to 'openai' (legacy fallback only).
-      config.providerType = deriveProviderType({
-        id: modelDef.provider,
-        apiFormat: modelDef.provider === 'anthropic' ? 'anthropic_messages' : undefined
-      })
-    }
-
-    await saveConfig(config)
-    return true
-  })
-
-  // 思考强度持久化:聊天链路经 loadConfig() → providerConfig → LLMProvider 自动携带 reasoning_effort
-  ipcMain.handle('agent:set-reasoning-effort', async (_, effort?: 'low' | 'medium' | 'high') => {
+  ipcMain.handle('agent:set-reasoning-effort', (_, effort?: string) => configQueue(async () => {
     const config = await loadConfig()
-    if (effort) config.reasoningEffort = effort
-    else delete config.reasoningEffort
-    await saveConfig(config)
-    return true
-  })
-
+    const p = config.providers?.find(item => item.id === config.activeProviderId)
+    const m = p?.models.find(item => item.id === config.activeModelId)
+    if (!p || !m || (effort !== undefined && !modelOptions(p,m).levels.includes(effort))) return false
+    m.reasoningEffort = effort
+    return saveConfig(config)
+  }))
 
   // IPC: Workspace Explorer
   const catalog = async () => {
@@ -1272,6 +894,11 @@ app.whenReady().then(async () => {
       if (target && hasActiveTerminalForPath(target.path, mayClean ? undefined : target.id)) throw new Error('Close running terminals before archiving')
     }
     const invalidateAffected = () => {
+      if (action.type === 'session.move' ||
+          ((action.type === 'workspace.archive' || action.type === 'project.archive') && action.archived)) {
+        revokeWriting?.()
+      }
+      if (action.type === 'workspace.archive' && action.archived) revokePaper()
       if (remoteService && (!before || changesWorkspaceAccess(before,action,remoteService.status()))) {
         remoteService.invalidateWorkspaceGrants()
       }
@@ -1289,6 +916,8 @@ app.whenReady().then(async () => {
     if (id !== null && typeof id !== 'string') throw new Error('Invalid workspace selection')
     const path = id === null ? fallbackWorkspace : await agentHost.call<string>('workspace.path', { id })
     if (revision !== activationRevision) throw new Error('Workspace selection superseded')
+    revokeWriting?.()
+    revokePaper()
     currentWorkspace = path
     currentWorkspaceId = id ?? undefined
     agentHost.call('cron.setWorkspace', {workspace:path}).catch(error => logger.error('MainProcess','cron.setWorkspace failed',error))
@@ -1304,6 +933,8 @@ app.whenReady().then(async () => {
       title: 'Select Project Workspace Directory'
     })
     if (!result.canceled && result.filePaths.length > 0) {
+      revokeWriting?.()
+      revokePaper()
       currentWorkspace = result.filePaths[0]
       fallbackWorkspace = currentWorkspace
       currentWorkspaceId = undefined
@@ -1343,7 +974,7 @@ app.whenReady().then(async () => {
     }
   })
 
-  ipcMain.handle('session:list', async (_, workspace?: string, workspaceId?: string) => listSessionsGuarded(agentHost, workspace, workspaceId))
+  ipcMain.handle('session:list', async (_, workspace?: string, workspaceId?: string) => { await agentHost.ensureStarted(); return agentHost.call('session.list', { workspace, workspaceId }) })
   ipcMain.handle('session:get', async (_, id: string) => { await agentHost.ensureStarted(); return agentHost.call('session.get', { id }) })
   ipcMain.handle('session:create', async (_, title?: string, workspace?: string, workspaceId?: string) => {
     const target = workspace || currentWorkspace
@@ -1351,7 +982,12 @@ app.whenReady().then(async () => {
     await agentHost.ensureStarted()
     return agentHost.call('session.create', { title, workspace: target, workspaceId: scope })
   })
-  ipcMain.handle('session:delete', async (_, id: string) => { await agentHost.ensureStarted(); return agentHost.call('session.delete', { id }) })
+  ipcMain.handle('session:delete', async (_, id: string) => {
+    await agentHost.ensureStarted()
+    revokeWriting?.()
+    try { return await agentHost.call('session.delete', { id }) }
+    finally { revokeWriting?.() }
+  })
   // Append-only transcript write (cc-haha recordTranscript shape); used by the
   // e2e harness to seed messages. Whole-file session:save was removed with the
   // append-only contract — the transcript is never rewritten once it exists.
@@ -1486,518 +1122,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('artifacts:market:readPackArtifacts', (_, id: string) => artifactMarket.readPackArtifacts(id))
   ipcMain.handle('artifacts:market:publish', (_, input: { marketplaceDir: string; pack: { name: string; version: string; description?: string; category?: string; artifacts: unknown[] } }) => artifactMarket.publishToMarketplace(input as any))
 
-  registerRemoteIPC(() => remoteService, () => remoteUnavailable)
+  registerRemoteIPC(() => remoteService, () => remoteUnavailable, revokePaper)
   registerBrowserIpc()
-  // Cats sidecar bridge (Batch 1, Slice A): credentials and the Python process
-  // stay in the main process; renderer only sees sanitized IPC results.
-  catsApprovalBridge = new CatsApprovalBridge({
-    onUpdated: payload => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-          win.webContents.send('cats-approval:updated', payload)
-        }
-      }
-    },
-  })
-  catsAgentHostRunner = new CatsAgentHostRunner({
-    agentHost,
-    approvalBridge: catsApprovalBridge,
-    getProviderConfig: loadConfig,
-  })
-  // J2Y/NEW-01: production runs exclusively through agentHostRunner. Do NOT
-  // wire the legacy CatsToolBroker / mcp.catsCall tool-RPC bridge into the
-  // sidecar here: agentHost mode must not expose a second tool execution stack
-  // that bypasses AgentHost PermissionEngine/allowlist/approval.
-  // P2-C (B-ITEMS-HOST): shared owner-scoped Items service. Also the provider for
-  // the 14 `items_*` connector actions routed through `agentHost.catsConnectorBridge`.
-  let catsItemsOwnerService: CatsItemsService | undefined
-  const getCatsItemsOwnerService = (): CatsItemsService | null => {
-    if (!catsSidecar) return null
-    if (!catsItemsOwnerService) catsItemsOwnerService = new CatsItemsService(catsSidecar)
-    return catsItemsOwnerService
-  }
-  // B-INDEX-W6-FOLLOWUP (B-PACKAGE): resolve the runtime once and pass all
-  // three paths explicitly. Packaged builds use <resources>/cats-runtime
-  // (cats source + staged python + site-packages); dev keeps the legacy
-  // .venv / CATS_REPO_PATH / CATS_PYTHON layout.
-  const catsRuntimePaths = resolveCatsRuntimePaths({
-    env: process.env,
-    isPackaged: app.isPackaged,
-    resourcesPath: process.resourcesPath,
-    appPath: app.getAppPath(),
-  })
-  catsSidecar = new CatsSidecarManager({
-    dataDir: join(app.getPath('userData'), 'cats'),
-    configPath: join(app.getPath('userData'), 'agent-config.json'),
-    scriptPath: catsRuntimePaths.scriptPath,
-    catsRepoPath: catsRuntimePaths.catsRepoPath,
-    pythonPath: catsRuntimePaths.pythonPath,
-    agentHostRunner: catsAgentHostRunner,
-    onReady: () => {
-      startCatsAutomationIfAllowed()
-      void syncFeishuWsConnections?.()
-    },
-  })
-  agentHost.catsMailBridge = {
-    call: async (action, payload) => {
-      const result = await catsSidecar!.callMail(action, payload, {
-        catId: typeof payload.cat_id === 'string' ? payload.cat_id : undefined,
-        runId: typeof payload.run_id === 'string' ? payload.run_id : undefined,
-      })
-      if (!result.ok) {
-        const code = result.error?.code || `http_${result.status}`
-        const message = result.error?.message || 'Cat Mail request failed'
-        throw new Error(`${code}: ${message}`)
-      }
-      return result.data
-    },
-  }
-  agentHost.catsConnectorBridge = {
-    call: async (action, payload) => {
-      const record = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {}
-      // B-INDEX (P4_ITEMS_UI P1): the 14 Orca Items actions are dispatched to the
-      // canonical main-process Items provider (CatsItemsService.forCat). They never
-      // fall through to the legacy sidecar connector endpoint; a missing provider
-      // throws CatsItemsError('items_unavailable').
-      if (isCatsItemsConnectorAction(action)) {
-        return dispatchCatsItemsConnectorAction(getCatsItemsOwnerService(), action, record)
-      }
-      const result = await catsSidecar!.callConnectorTool(action, payload, {
-        catId: typeof payload.cat_id === 'string' ? payload.cat_id : undefined,
-        runId: typeof payload.run_id === 'string' ? payload.run_id : undefined,
-      })
-      if (!result.ok) {
-        const code = result.error?.code || `http_${result.status}`
-        const message = result.error?.message || 'Cat connector request failed'
-        throw new Error(`${code}: ${message}`)
-      }
-      return result.data
-    },
-  }
-  // D1: `catsHostMeta` must exist before `CatsAutomationRunner` is constructed.
-  // The full P0B host store (`CatsAutomationHostStore`) is injected via `runStore`;
-  // the legacy `runtimeStore` projection below is kept only for compatibility.
-  // Initialise the store first, then hand it to the runner as `runStore`.
-  catsHostMeta = new CatsHostMetaStore({ dataDir: join(app.getPath('userData'), 'cats') })
-  catsHostMeta.init()
-  // B-INDEX (P3_RUNNER R3 / P0D): a read-only host_meta (newer schema/write floor)
-  // disables automation scheduling and relay recovery instead of failing per write.
-  if (isCatsHostMetaReadOnly()) {
-    logger.warn(
-      'MainProcess',
-      `Cats host_meta.db is read-only (schema=${getCatsHostStatusPayload().schemaVersion ?? 'unknown'}): automation scheduling and relay recovery are disabled`
-    )
-  }
-  try {
-    const recoveredInterruptedTurns = catsHostMeta.recoverInterruptedGroupTurns()
-    if (recoveredInterruptedTurns > 0) {
-      logger.warn(
-        'MainProcess',
-        `Recovered ${recoveredInterruptedTurns} interrupted group turn(s) on startup`
-      )
-    }
-  } catch (error) {
-    logger.warn('MainProcess', 'Failed to recover interrupted group turns', error)
-  }
-  catsAutomationRunner = new CatsAutomationRunner({
-    apiClient: {
-      request: <T = unknown>(req: Parameters<CatsSidecarManager['request']>[0]) =>
-        catsSidecar!.request(req) as Promise<{
-          ok: boolean
-          status: number
-          data?: T
-          error?: { code: string; message: string }
-        }>,
-    },
-    // G-13: keep automation failure backoff/pause state across restarts.
-    runtimeStore: {
-      loadAll: () => catsHostMeta?.listAutomationRuntime() ?? [],
-      save: state => catsHostMeta?.saveAutomationRuntime(state),
-    },
-    // C3 ledger wired into production (initialised above): every automation run records a
-    // `running` row and its terminal patch into `automation_runs`.
-    runStore: catsHostMeta,
-  })
-  ipcMain.handle('cats-approval:list-pending', (_event, catId?: string) =>
-    catsApprovalBridge!.listPending(catId)
-  )
-  // C2 (B4b): read-only approval/ask history for renderer visibility of unanswered/expired asks.
-  // Bridge.list() semantics stay untouched; filtering/sorting/limit happen here at the IPC boundary.
-  ipcMain.handle('cats-approval:list-history', (_event, catId?: string) => {
-    const filterCatId = typeof catId === 'string' && catId.trim() ? catId.trim() : null
-    const entries = catsApprovalBridge?.list() ?? []
-    const history: CatsApprovalHistoryItem[] = []
-    for (const entry of entries) {
-      if (filterCatId && entry.cat_id !== filterCatId) continue
-      history.push({
-        approval_id: entry.approval_id,
-        run_id: entry.run_id,
-        cat_id: entry.cat_id,
-        tool_call_id: entry.tool_call_id,
-        tool_name: entry.tool_name,
-        normalized_args_hash: entry.normalized_args_hash,
-        workspace_path: entry.workspace_path,
-        permission_mode: entry.permission_mode,
-        args_preview: entry.args_preview,
-        ...(entry.tool_args !== undefined ? { tool_args: entry.tool_args } : {}),
-        ...(entry.updated_input !== undefined ? { updated_input: entry.updated_input } : {}),
-        created_at: entry.created_at,
-        expires_at: entry.expires_at,
-        status: entry.status,
-        ...(entry.resolved_at !== undefined ? { resolved_at: entry.resolved_at } : {}),
-        ...(entry.resolved_by !== undefined ? { resolved_by: entry.resolved_by } : {}),
-        ...(entry.expired_reason !== undefined ? { expired_reason: entry.expired_reason } : {}),
-        ...(entry.cancel_reason !== undefined ? { cancel_reason: entry.cancel_reason } : {}),
-        ...(entry.consumed_at !== undefined ? { consumed_at: entry.consumed_at } : {}),
-      })
-    }
-    history.sort((a, b) => {
-      if (b.created_at !== a.created_at) return b.created_at - a.created_at
-      return (b.resolved_at ?? 0) - (a.resolved_at ?? 0)
-    })
-    return history.slice(0, 50)
-  })
-  ipcMain.handle('cats-approval:decide', (_event, input: CatsApprovalDecideInput) =>
-    catsApprovalBridge!.decideApproval(input)
-  )
-  // F2: 用户主动取消一条 pending 的审批/提问；只允许 pending→cancelled，终态幂等返回当前状态。
-  // 失败/非法入参不抛 IPC 错误，返回 { ok:false } 供渲染层轻提示降级；不改 list-history 只读边界。
-  ipcMain.handle('cats-approval:cancel', (_event, approvalId: unknown) => {
-    try {
-      if (typeof approvalId !== 'string' || !approvalId.trim()) {
-        return { ok: false, error: 'invalid_approval_id' }
-      }
-      if (!catsApprovalBridge) {
-        return { ok: false, error: 'approval_bridge_unavailable' }
-      }
-      const record = catsApprovalBridge.cancelApproval(approvalId.trim(), 'user')
-      if (!record) {
-        return { ok: false, error: 'approval_not_found' }
-      }
-      return {
-        ok: record.status === 'cancelled',
-        status: record.status,
-        ...(record.cancel_reason !== undefined ? { cancel_reason: record.cancel_reason } : {}),
-        ...(record.resolved_by !== undefined ? { resolved_by: record.resolved_by } : {}),
-      }
-    } catch {
-      return { ok: false, error: 'approval_cancel_failed' }
-    }
-  })
-  ipcMain.handle('cats:status', () => catsSidecar!.getStatus())
-  ipcMain.handle('cats:ensure-started', async () => {
-    const status = await catsSidecar!.ensureStarted()
-    if (status.state === 'ready') {
-      startCatsAutomationIfAllowed()
-      void syncFeishuWsConnections?.()
-    }
-    return status
-  })
-  ipcMain.handle('cats:request', async (_event, req: Parameters<CatsSidecarManager['request']>[0]) => {
-    // B-IPC-GATE (Wave 7A): explicit method+pathname allowlist BEFORE any sidecar contact.
-    // Rejected/malformed requests return a CatsBridgeResponse-compatible failure envelope
-    // directly and never reach catsSidecar.request, automation, WS sync or resume side effects.
-    const gateDecision = evaluateCatsIpcRequest(req)
-    if (!gateDecision.allowed) {
-      return createCatsIpcGateRejection(gateDecision)
-    }
-    const response = await catsSidecar!.request(req)
-    if (catsSidecar!.getStatus().state === 'ready') {
-      startCatsAutomationIfAllowed()
-      // Batch REL-2: connector create/update/delete should reconcile WS clients.
-      const reqPath = typeof req?.path === 'string' ? req.path : ''
-      const reqMethod = typeof req?.method === 'string' ? req.method.toUpperCase() : 'GET'
-      if (reqMethod !== 'GET' && reqPath.includes('/connectors')) {
-        void syncFeishuWsConnections?.()
-      }
-      // CATS-010: re-enabling a failure-paused automation clears its backoff/pause.
-      if (response.ok && reqMethod === 'PATCH') {
-        const automationMatch = /\/automations\/([^/]+)$/.exec(reqPath)
-        const body =
-          req && typeof req.body === 'object' && req.body !== null
-            ? (req.body as Record<string, unknown>)
-            : null
-        if (automationMatch && body && body.enabled === true) {
-          try {
-            catsAutomationRunner?.resumeAutomation(decodeURIComponent(automationMatch[1]))
-          } catch {
-            // ignore malformed automation ids in best-effort resume
-          }
-        }
-      }
-    }
-    return response
-  })
-  // P2-C (B-ITEMS-HOST): typed Orca Items IPC (18 `cats-items:*` channels).
-  // The shared owner-scoped service injects identity headers from main context
-  // only; `cats-items:mail-sent` is restricted to the owner/internal service
-  // path (no cat-scoped service, no renderer-supplied headers).
-  registerCatsItemsIpc(ipcMain, {
-    getService: getCatsItemsOwnerService,
-    getMailSentService: getCatsItemsOwnerService,
-  })
-  ipcMain.handle('cats:sse-open', (event, params: { subId?: string; catId?: string; lastEventId?: string }) =>
-    catsSidecar!.openSse(params?.subId ?? '', params ?? {}, event.sender)
-  )
-  ipcMain.handle('cats:sse-close', (_event, subId: string) => catsSidecar!.closeSse(subId))
-  const catsWorktreeBridge = new CatsWorktreeBridge(app.getPath('userData'))
-  ipcMain.handle('cats:worktree:prepare', (_event, input) => catsWorktreeBridge.prepare(input))
-  ipcMain.handle('cats:worktree:archive', (_event, input) => catsWorktreeBridge.archive(input))
-  ipcMain.handle('cats:worktree:status', (_event, input) => catsWorktreeBridge.status(input))
-  ipcMain.handle('cats:worktree:merge', (_event, input) => catsWorktreeBridge.mergeWorktree(input))
-  ipcMain.handle('cats-meta:list-templates', () => catsHostMeta!.listTemplates())
-  ipcMain.handle('cats-meta:save-custom-template', (_event, input) => catsHostMeta!.saveCustomTemplate(input))
-  ipcMain.handle('cats-meta:delete-custom-template', (_event, templateId: string) => catsHostMeta!.deleteCustomTemplate(templateId))
-  ipcMain.handle('cats-meta:list-cat-meta', () => catsHostMeta!.listCatMeta())
-  ipcMain.handle('cats-meta:get-cat-meta', (_event, catId: string) => catsHostMeta!.getCatMeta(catId))
-  ipcMain.handle('cats-meta:upsert-cat-meta', (_event, input) => catsHostMeta!.upsertCatMeta(input))
-  ipcMain.handle('cats-meta:upload-avatar', (_event, input) => catsHostMeta!.uploadAvatar(input))
-  ipcMain.handle('cats-meta:upload-avatar-bytes', (_event, input) => catsHostMeta!.uploadAvatarBytes(input))
-  ipcMain.handle('cats-meta:get-avatar-data-url', (_event, hash: string) => catsHostMeta!.getAvatarDataUrl(hash))
-  ipcMain.handle('cats-meta:delete-cat-meta', (_event, catId: string) => catsHostMeta!.deleteCatMeta(catId))
-  ipcMain.handle('cats-meta:reconcile-orphans', (_event, liveCatIds: string[]) => catsHostMeta!.reconcileOrphans(liveCatIds))
-  ipcMain.handle('cats-meta:list-group-meta', () => catsHostMeta!.listGroupMeta())
-  ipcMain.handle('cats-meta:upsert-group-meta', (_event, input) => catsHostMeta!.upsertGroupMeta(input))
-  ipcMain.handle('cats-meta:delete-group-meta', (_event, groupId: string) => catsHostMeta!.deleteGroupMeta(groupId))
-  ipcMain.handle('cats-meta:get-cat-preferences', (_event, catId: string) => catsHostMeta!.getCatPreferences(catId))
-  ipcMain.handle('cats-meta:update-cat-preferences', (_event, input) => catsHostMeta!.updateCatPreferences(input))
-  ipcMain.handle('cats-meta:mark-group-user-message', (_event, groupId: string, messageId: string) => {
-    catsHostMeta!.markGroupUserMessage(groupId, messageId)
-  })
-  ipcMain.handle('cats-meta:list-group-user-messages', (_event, groupId: string) => catsHostMeta!.listGroupUserMessages(groupId))
-  ipcMain.handle('cats-meta:list-group-message-durations', (_event, groupId: string) =>
-    catsHostMeta!.listGroupMessageDurations(groupId)
-  )
-  ipcMain.handle('cats-meta:list-group-message-runs', (_event, groupId: string) =>
-    catsHostMeta!.listGroupMessageRuns(groupId)
-  )
-  // B-INDEX (Wave5B #4/#5/#6): RPC_META-gated IPC for cat-level permission settings,
-  // tidy-up / memory passthrough and host read-only status. Every route is owner-scoped
-  // on the ipc gateway; undeclared methods are refused; rejects are redacted with codes kept.
-  registerGatedIpcHandler('cats-meta:set-cat-permission-mode', 'permission.set', (_event, catId: unknown, permissionMode: unknown) => {
-    if (!catsHostMeta) {
-      throw codedIpcError('cats_host_meta_unavailable', 'Cats host meta store is not initialized', 503)
-    }
-    const id = typeof catId === 'string' ? catId.trim() : ''
-    if (!id) throw codedIpcError('invalid_request', 'cat_id is required', 400)
-    let value: PermissionChoice | null = null
-    if (permissionMode !== null) {
-      const validated = validatePermissionChoiceInput(permissionMode)
-      if (!validated.ok) {
-        throw codedIpcError('invalid_permission_mode', `invalid permission mode: ${validated.reason}`, 400)
-      }
-      value = validated.choice
-    }
-    const updated = catsHostMeta.setCatPermissionMode(id, value)
-    if (!updated) {
-      throw codedIpcError('cat_not_found', `cat not found: ${id}`, 404)
-    }
-    return { ok: true, cat_id: id, permission_mode: value }
-  })
-  registerGatedIpcHandler('cats-tidy:get', 'cats.tidy.get', async (_event, catId: unknown, limit?: unknown) => {
-    const id = encodeCatsIpcCatId(catId)
-    return requestCatsSidecarPassthrough('GET', `/api/cats/${id}/tidy-up?limit=${clampCatsIpcLimit(limit)}`)
-  })
-  registerGatedIpcHandler('cats-tidy:runs', 'cats.tidy.get', async (_event, catId: unknown, limit?: unknown) => {
-    const id = encodeCatsIpcCatId(catId)
-    return requestCatsSidecarPassthrough('GET', `/api/cats/${id}/tidy-up/runs?limit=${clampCatsIpcLimit(limit)}`)
-  })
-  registerGatedIpcHandler('cats-tidy:now', 'cats.tidy.now', async (_event, catId: unknown, payload?: unknown) => {
-    const id = encodeCatsIpcCatId(catId)
-    return requestCatsSidecarPassthrough('POST', `/api/cats/${id}/tidy-up/now`, optionalCatsIpcBody(payload))
-  })
-  registerGatedIpcHandler('cats-tidy:undo', 'cats.tidy.undo', async (_event, catId: unknown, payload?: unknown) => {
-    const id = encodeCatsIpcCatId(catId)
-    const body = optionalCatsIpcBody(payload)
-    if (body.run_id !== undefined && body.run_id !== null) {
-      if (typeof body.run_id !== 'string' || !body.run_id.trim()) {
-        throw codedIpcError('invalid_request', 'run_id must be a non-empty string', 400)
-      }
-      body.run_id = body.run_id.trim()
-    } else {
-      delete body.run_id
-    }
-    return requestCatsSidecarPassthrough('POST', `/api/cats/${id}/tidy-up/undo`, body)
-  })
-  registerGatedIpcHandler('cats-memory:history', 'cats.memory.history', async (_event, catId: unknown, limit?: unknown) => {
-    const id = encodeCatsIpcCatId(catId)
-    return requestCatsSidecarPassthrough('GET', `/api/cats/${id}/memory/history?limit=${clampCatsIpcLimit(limit)}`)
-  })
-  registerGatedIpcHandler('cats-memory:undo', 'cats.memory.undo', async (_event, catId: unknown, payload?: unknown) => {
-    const id = encodeCatsIpcCatId(catId)
-    const body = optionalCatsIpcBody(payload)
-    const rowId = body.row_id
-    if (typeof rowId !== 'string' || !rowId.trim()) {
-      throw codedIpcError('invalid_request', 'row_id is required', 400)
-    }
-    return requestCatsSidecarPassthrough('POST', `/api/cats/${id}/memory/undo`, { row_id: rowId.trim() })
-  })
-  registerGatedIpcHandler('cats-host:status', 'host.runtime.status', () => getCatsHostStatusPayload())
-  // D1: read-only automation_runs ledger query for the renderer history view.
-  // Never writes, retries or deletes; bad filters are ignored and limit is clamped to 100.
-  ipcMain.handle('cats-automation:list-runs', (_event, filter?: CatsAutomationRunFilter) => {
-    try {
-      const raw = filter && typeof filter === 'object' ? filter : undefined
-      const safeFilter: CatsAutomationRunFilter | undefined = raw
-        ? {
-            ...(typeof raw.catId === 'string' ? { catId: raw.catId } : {}),
-            ...(typeof raw.automationId === 'string' ? { automationId: raw.automationId } : {}),
-            ...(typeof raw.limit === 'number' && Number.isFinite(raw.limit)
-              ? { limit: Math.min(100, Math.max(1, Math.floor(raw.limit))) }
-              : {}),
-          }
-        : undefined
-      const runs = catsHostMeta?.listAutomationRuns(safeFilter) ?? []
-      return Array.isArray(runs) ? runs.slice(0, 100) : []
-    } catch {
-      return []
-    }
-  })
-  catsGroupRelay = new CatsGroupRelayService({
-    metaStore: catsHostMeta,
-    apiClient: {
-      request: <T = unknown>(req: Parameters<CatsSidecarManager['request']>[0]) =>
-        catsSidecar!.request(req) as Promise<{
-          ok: boolean
-          status: number
-          data?: T
-          error?: { code: string; message: string }
-        }>,
-    },
-    onTurnUpdated: turn => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-          win.webContents.send('cats:group-turn-updated', turn)
-        }
-      }
-    },
-  })
-  // B-INDEX (P4_RELAY G2 / P0C W11): one-shot startup recovery for the group relay.
-  // Only after the single-instance lock is held; never awaited on the startup path.
-  // The legacy store recovery call above already ran the store pass for legacy rows
-  // (idempotent); this pass hands the `launch` verdicts to the relay so every pending
-  // turn is scheduled once. Read-only stores skip it.
-  if (!hasSingleInstanceLock) {
-    logger.warn('MainProcess', 'Cats group relay startup recovery skipped: single-instance lock not held')
-  } else if (isCatsHostMetaReadOnly()) {
-    logger.warn('MainProcess', 'Cats group relay startup recovery skipped: host_meta.db is read-only')
-  } else {
-    const relayForRecovery = catsGroupRelay
-    void relayForRecovery
-      .recoverGroupStateAndResume()
-      .then(report => {
-        logger.info(
-          'MainProcess',
-          `Cats group relay startup recovery: settled=${report.settled} strand=${report.strand} unverifiable=${report.unverifiable} launch=${report.launch.length} legacyRecovered=${report.legacyRecovered}`
-        )
-      })
-      .catch(error => {
-        logger.warn('MainProcess', 'Cats group relay startup recovery failed', error)
-      })
-  }
-  feishuWsService = new FeishuWsService({
-    onMessageWake: async event => {
-      const result = await catsSidecar!.pushFeishuWsEvent(event.catId, {
-        connector_id: event.connectorId,
-        event_id: event.eventId,
-        message_id: event.messageId,
-        sender_open_id: event.senderOpenId,
-        chat_id: event.chatId,
-        chat_type: event.chatType,
-        mentions: event.mentions,
-        content: event.text || event.rawContent,
-      })
-      if (!result.ok) {
-        logger.warn(
-          'MainProcess',
-          `Feishu WS event enqueue failed connector=${event.connectorId} status=${result.status}: ${
-            result.error?.message || 'unknown error'
-          }`
-        )
-        return false
-      }
-      return true
-    },
-    onStopRequested: event => {
-      // REL-2b R4: no active-run cancellation handler is wired yet (the card
-      // turnId is not a group-relay turn id and there is no renderer listener).
-      // Report honestly so the card shows "No active turn to stop." instead of
-      // claiming a fake "Stopping…".
-      logger.info(
-        'MainProcess',
-        `Feishu stop requested but no active-run cancellation handler is wired cat=${event.catId} connector=${event.connectorId} turn=${event.turnId ?? ''} message=${event.openMessageId}`
-      )
-      return false
-    },
-  })
-  let feishuWsSyncRequested = false
-  let feishuWsSyncInFlight: Promise<void> | null = null
-  syncFeishuWsConnections = () => {
-    feishuWsSyncRequested = true
-    if (feishuWsSyncInFlight) return feishuWsSyncInFlight
-    feishuWsSyncInFlight = (async () => {
-      try {
-        while (feishuWsSyncRequested) {
-          feishuWsSyncRequested = false
-          if (!catsSidecar || !feishuWsService) return
-          const result = await catsSidecar.getFeishuWsConfigs()
-          if (!result.ok || !result.data) {
-            if (!feishuWsSyncRequested) return
-            continue
-          }
-          const rawList = (result.data as { connectors?: unknown }).connectors
-          if (!Array.isArray(rawList)) {
-            if (!feishuWsSyncRequested) return
-            continue
-          }
-          const configs: FeishuWsAppConfig[] = rawList
-            .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-            .map(item => ({
-              connectorId: typeof item.connector_id === 'string' ? item.connector_id : '',
-              catId: typeof item.cat_id === 'string' ? item.cat_id : '',
-              appId: typeof item.app_id === 'string' ? item.app_id : '',
-              appSecret: typeof item.app_secret === 'string' ? item.app_secret : '',
-              region: typeof item.region === 'string' ? item.region : 'feishu',
-              ownerOpenId: typeof item.owner_open_id === 'string' ? item.owner_open_id : '',
-              allowMembers: Array.isArray(item.allow_members)
-                ? item.allow_members
-                    .filter(
-                      (member): member is Record<string, unknown> =>
-                        Boolean(member) && typeof member === 'object'
-                    )
-                    .map(member => ({
-                      kind: (member.kind === 'group' ? 'group' : 'person') as 'group' | 'person',
-                      id: typeof member.id === 'string' ? member.id : '',
-                    }))
-                    .filter(member => member.id.length > 0)
-                : [],
-              allowAllSenders: item.allow_all_senders === true,
-            }))
-          // A newer sync trigger arrived while configs were in flight: discard
-          // this possibly stale snapshot and fetch the latest one.
-          if (feishuWsSyncRequested) continue
-          await feishuWsService.syncApps(configs)
-        }
-      } catch (error) {
-        logger.warn('MainProcess', 'Feishu WS config sync failed', error)
-      } finally {
-        feishuWsSyncInFlight = null
-      }
-    })()
-    return feishuWsSyncInFlight
-  }
-  if (catsSidecar.getStatus().state === 'ready') {
-    void syncFeishuWsConnections()
-  }
-  ipcMain.handle('cats-relay:get-prefs', (_event, groupId: string) => catsGroupRelay!.getPrefs(groupId))
-  ipcMain.handle('cats-relay:set-prefs', (_event, input) => catsGroupRelay!.setPrefs(input))
-  ipcMain.handle('cats-relay:start-turn', (_event, input) => catsGroupRelay!.startGroupTurn(input))
-  ipcMain.handle('cats-relay:start-mentions-turn', (_event, input) => catsGroupRelay!.startMentionsTurn(input))
-  ipcMain.handle('cats-relay:cancel-turn', (_event, turnId: string) => catsGroupRelay!.cancelTurn(turnId))
-  ipcMain.handle('cats-relay:list-turns', (_event, groupId: string, limit?: number) => catsGroupRelay!.listTurns(groupId, limit))
   desktopReady = true
-  // B-INDEX: push the host_meta read-only status snapshot once the desktop shell is ready.
-  broadcastCatsHostStatus()
   if (background) updateRemoteTray()
   if (openRequested) showDesktop()
   // Host starts last: a failure here degrades visibly instead of leaving a
@@ -2009,18 +1136,10 @@ app.whenReady().then(async () => {
     await startAgentHostSafely()
     await startBrowserHostSafely()
   }
-  // P0: --native-science-background 常驻启动不会 createWindow()，需在此主动走
-  // Cats 预热路径；sidecar ready 后由既有 onReady 钩子拉起自动化 runner 与飞书 WS。
-  // scheduleCatsPrewarm() 自带 once 守卫（catsPrewarmScheduled），之后用户开窗触发
-  // createWindow() 不会二次启动；普通模式下 createWindow() 已先调度，此处为空操作。
-  // 放在 remoteService 初始化之前，避免后台模式下远程服务网络初始化拖慢 sidecar 启动。
-  if (shouldStartCatsHeadlessly({ background, remoteServiceEnabled: remoteService?.status().enabled === true })) {
-    scheduleCatsPrewarm()
-  }
   const controlOrigin = process.env.NEXUS_CONTROL_ORIGIN || __NEXUS_CONTROL_ORIGIN__
   if (controlOrigin) {
     try {
-      const service = new RemoteService(controlOrigin, join(app.getPath('userData'), 'remote-vault.enc'), agentHost, () => currentWorkspace, updateRemoteTray, sessionId => resolveRemoteActsFor(catsHostMeta, sessionId))
+      const service = new RemoteService(controlOrigin, join(app.getPath('userData'), 'remote-vault.enc'), agentHost, () => currentWorkspace, updateRemoteTray)
       await service.init(); remoteService = service; updateRemoteTray()
     } catch { remoteUnavailable = '远程服务初始化失败，请检查服务地址与系统安全存储' }
   }
@@ -2038,18 +1157,18 @@ app.on('window-all-closed', () => {
 let shutdownStarted = false
 let shutdownComplete = false
 app.on('before-quit', event => {
-  quitting = true
   if (shutdownComplete) return
   event.preventDefault()
   if (shutdownStarted) return
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    void requestTransition('quit')
+    return
+  }
+  quitting = true
   shutdownStarted = true
-  try { catsAutomationRunner?.stop() } catch {}
-  try { feishuWsService?.stopAll() } catch {}
+  revokeWriting?.()
   const deadline = setTimeout(() => { void agentHost?.forceStop().finally(() => { shutdownComplete = true; app.exit(0) }) }, 60000)
-  void Promise.all([remoteService?.stop(), agentHost?.shutdown(), browserHost?.shutdown(), catsSidecar?.stop()]).catch(error => logger.error('MainProcess', 'Host shutdown failed', error)).finally(() => {
-    try { catsApprovalBridge?.dispose() } catch {}
-    try { catsGroupRelay?.dispose() } catch {}
-    try { catsHostMeta?.close() } catch {}
+  void Promise.all([remoteService?.stop(), agentHost?.shutdown(), browserHost?.shutdown()]).catch(error => logger.error('MainProcess', 'Host shutdown failed', error)).finally(() => {
     clearTimeout(deadline); shutdownComplete = true; app.quit()
   })
 })

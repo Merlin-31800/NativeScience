@@ -4,8 +4,6 @@ import * as path from 'path'
 import { Cron } from 'croner'
 import { AgentTool } from './ToolRegistry'
 import { clampMaxTurns, clampTimeoutMs, clampMaxRuns, CRON_MAX_RUNS_BOUNDS } from '../../../shared/cronLimits'
-import { validateCronSchedule, cronMatchesDate } from '../../../shared/cronSchedule'
-export { validateCronSchedule }
 import { allowBasisGate } from '../../../shared/nlTaskParse'
 import { appendRunRecordLocked, createSkippedRun, loadRuns } from './cronRuns'
 import type { CronRun } from '../../../shared/types'
@@ -515,6 +513,43 @@ export function pinnedCronForDelay(delayMinutes: number, from: Date = new Date()
   return `${target.getMinutes()} ${target.getHours()} ${target.getDate()} ${target.getMonth() + 1} *`
 }
 
+export function validateCronSchedule(schedule: string): string | null {  const fields = schedule.trim().split(/\s+/)
+  if (fields.length !== 5) return 'Cron schedule must have exactly 5 fields: minute hour day-of-month month day-of-week'
+  const ranges: Array<[number, number]> = [
+    [0, 59],
+    [0, 23],
+    [1, 31],
+    [1, 12],
+    [0, 6],
+  ]
+  for (let i = 0; i < 5; i++) {
+    const field = fields[i]
+    if (field === '*') continue
+    for (const part of field.split(',')) {
+      const stepParts = part.split('/')
+      const base = stepParts[0]
+      const rangeForm = /^(\*|\d+)(-\d+)?$/.exec(base)
+      if (!rangeForm) return `Invalid cron field "${field}" (position ${i + 1})`
+      if (base !== '*') {
+        const num = parseInt(base, 10)
+        const [min, max] = ranges[i]
+        const hi = base.includes('-') ? parseInt(base.split('-')[1], 10) : num
+        if (num < min || hi > max) return `Cron field "${field}" out of range (${min}-${max}) at position ${i + 1}`
+      }
+      if (stepParts[1] !== undefined && !/^\d+$/.test(stepParts[1])) {
+        return `Invalid step in cron field "${field}"`
+      }
+    }
+  }
+  // 语义校验交给 croner（与渲染层下次运行计算同源），覆盖手写检查遗漏的形态
+  try {
+    new Cron(schedule.trim())
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Invalid cron schedule'
+  }
+}
+
 /**
  * 5 字段 cron → 人话节奏描述（P3③④：title 缺省与 CronUpdate 节奏同步共用）。
  * 语义与渲染层 cronHelper.parseCronToConfig 对齐；解析不了的形态原样回显 schedule。
@@ -555,7 +590,15 @@ export function cadenceLabel(schedule: string): string {
 }
 
 export function cronMatchesNow(schedule: string, now: Date): boolean {
-  return cronMatchesDate(schedule, now)
+  if (schedule.trim().split(/\s+/).length !== 5) return false
+  try {
+    // croner 按 pattern 粒度精确匹配：5 字段 pattern 要求秒=0，先归零再匹配
+    const minute = new Date(now.getTime())
+    minute.setSeconds(0, 0)
+    return new Cron(schedule.trim()).match(minute)
+  } catch {
+    return false
+  }
 }
 
 /** 受理与记账的正常间隔上限：正常触发中 startRun 与 lastFiredAt 记账相差毫秒级，

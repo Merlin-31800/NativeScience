@@ -1,11 +1,16 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react'
-import { ChevronUp, Settings } from 'lucide-react'
-import { ModelProvider, ModelItem, ReasoningEffort, ContextUsage } from '@shared/types'
-import { useI18n } from '../i18n'
-import { findActiveModelAndProvider, getModelDef, isContextWindowTag } from '@shared/models'
+// Adapted from ZCode ComposerModelMenu and thoughtLevelOptions. See shared/zcode/README.md.
+import { memo, useMemo, useState, useEffect, useRef } from 'react'
+import { Check, ChevronDown, ChevronRight, Search, Settings, ArrowLeft } from 'lucide-react'
+import type { ModelProvider, ReasoningEffort, ContextUsage } from '@shared/types'
 import { selectAvailableModelGroups, type AvailabilityReport } from '@shared/modelAvailability'
+import { modelOptions } from '@shared/modelSettings'
+import { useI18n } from '../i18n'
 import { ContextWindowBadge } from './ContextWindowBadge'
 import { ContextUsagePopover } from './ContextUsagePopover'
+import { ProviderLogo } from './ProviderLogo'
+import { isContextWindowTag } from '@shared/models'
+import './composer-thought-slider.css'
+import './modelSettings.css'
 
 interface ModelSelectorProps {
   currentModelId: string
@@ -15,153 +20,165 @@ interface ModelSelectorProps {
   className?: string
   onOpenSettings?: () => void
   providers?: ModelProvider[]
-  /** 当前会话 id（上下文容量弹层回退拉取用）。 */
   sessionId?: string
-  /** 随事件流实时下发的上下文用量快照。 */
   contextUsage?: ContextUsage | null
-  /** 思考强度快切:提供 onReasoningEffortChange 或 onEffortSelect 时在下拉内渲染分段 */
-  reasoningEffort?: ReasoningEffort | string
+  reasoningEffort?: ReasoningEffort
   onReasoningEffortChange?: (effort?: ReasoningEffort) => void
-  /**
-   * 可选：覆盖内置四档（follow/low/medium/high）的强度选项与回调，供 Cats 等外部目录
-   * 按模型 supported_efforts 动态裁剪并支持 'max' 档位；优先于 onReasoningEffortChange。
-   */
-  effortOptions?: Array<{ value?: ReasoningEffort | string; label: string }>
-  onEffortSelect?: (effort?: ReasoningEffort | string) => void
-  /**
-   * 为 true 时 providers 完全由调用方托管：不回退读取全局供应商配置、不触发全局可用性探测、
-   * 选择时不调用全局 switchModel（Cats Workbench 等嵌入配置场景）。
-   */
-  externalCatalog?: boolean
 }
 
-export const ModelSelector: React.FC<ModelSelectorProps> = ({
+const labels: Record<string, string[]> = {
+  off: ['关闭', 'Off'],
+  on: ['开启', 'On'],
+  minimal: ['极低', 'Minimal'],
+  low: ['低', 'Low'],
+  medium: ['中', 'Medium'],
+  high: ['高', 'High'],
+  xhigh: ['极高', 'Extra high'],
+  max: ['最高', 'Max'],
+  ultra: ['极致', 'Ultra'],
+}
+function labelKey(value: string) {
+  const key = value.trim().toLowerCase()
+  if (['disabled', 'false', 'no', 'none', 'nothink', 'no-think', 'no_think', 'off'].includes(key)) return 'off'
+  if (['enable', 'enabled', 'true', 'on'].includes(key)) return 'on'
+  return ['extra-high', 'extra_high'].includes(key) ? 'xhigh' : key
+}
+
+export const ModelSelector = memo(function ModelSelector({
   currentModelId,
   currentProviderId,
   onModelChange,
   dropDirection = 'up',
   className = '',
   onOpenSettings,
-  providers: propProviders,
+  providers,
   sessionId,
   contextUsage,
   reasoningEffort,
   onReasoningEffortChange,
-  effortOptions: propEffortOptions,
-  onEffortSelect,
-  externalCatalog = false
-}) => {
-  const { t } = useI18n()
-  const [isOpen, setIsOpen] = useState(false)
-  const [loadedProviders, setLoadedProviders] = useState<ModelProvider[]>(propProviders || [])
-  const [availability, setAvailability] = useState<AvailabilityReport | undefined>(undefined)
-  const [probing, setProbing] = useState(false)
-  const [probeFailed, setProbeFailed] = useState(false)
-  const [probeError, setProbeError] = useState<string | null>(null)
-  const dropdownRef = useRef<HTMLDivElement>(null)
-
-  // Fetch real providers if not provided via props
-  const fetchProviders = useCallback(async () => {
-    try {
-      const cfg = await window.electronAPI?.getProviderConfig?.()
-      if (cfg?.providers && cfg.providers.length > 0) {
-        setLoadedProviders(cfg.providers)
-      }
-    } catch (e) {
-      console.error('Failed to fetch providers for ModelSelector:', e)
+}: ModelSelectorProps) {
+  const { lang, t } = useI18n()
+  const zh = lang.startsWith('zh')
+  const label = (v: string) => labels[labelKey(v)]?.[zh ? 0 : 1] ?? v
+  const [open, setOpen] = useState(false)
+  const [browse, setBrowse] = useState(false)
+  const [flyout, setFlyout] = useState<{ left: number; top: number }>()
+  const showProviders = (button: HTMLButtonElement) => {
+    const rect = button.getBoundingClientRect()
+    const width = window.innerWidth
+    if (width < 640) {
+      setFlyout(undefined)
+      setBrowse(true)
+      return
     }
-  }, [])
-
-  // 模型可用性校验:下拉只展示「确证可调用」的模型(列表命中或真实 ping 成功)。
-  // 无该能力(如远端/网页端)时保持 undefined,视图退化为乐观渲染(绝不因此隐藏用户模型)。
-  const fetchAvailability = useCallback(async (force = false) => {
-    const probe = window.electronAPI?.getProviderAvailability
-    if (!probe) return
-    setProbing(true)
-    try {
-      setAvailability(await probe(force ? { force: true } : undefined))
-      setProbeFailed(false)
-      setProbeError(null)
-    } catch (e) {
-      // 校验失败 ≠ 模型都是假的:保持上一次结果(可能为空),并如实告知,不假装已校验
-      console.error('Failed to probe model availability:', e)
-      setProbeFailed(true)
-      // 常见于「主进程/宿主是旧代码,未注册该校验能力」——把原始错误留在悬浮提示里便于定位
-      setProbeError((e as Error)?.message || String(e))
-    } finally {
-      setProbing(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (externalCatalog) {
-      setLoadedProviders(propProviders ?? [])
-    } else if (propProviders && propProviders.length > 0) {
-      setLoadedProviders(propProviders)
-    } else {
-      fetchProviders()
-    }
-  }, [externalCatalog, propProviders, fetchProviders])
-
-  // 挂载即预校验(宿主侧 10 分钟缓存,不会重复打网络):把「未校验」窗口压到用户打开下拉之前
-  useEffect(() => {
-    if (!externalCatalog) fetchAvailability()
-  }, [externalCatalog, fetchAvailability])
-
-  // Re-fetch when opened to ensure fresh list（外部目录由调用方实时托管，不覆盖也不探测）
-  useEffect(() => {
-    if (isOpen && !externalCatalog) {
-      fetchProviders()
-      fetchAvailability()
-    }
-  }, [isOpen, externalCatalog, fetchProviders, fetchAvailability])
-
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
-    }
-  }, [])
-
-  const handleSelect = async (modelId: string, providerId: string) => {
-    setIsOpen(false)
-    if (!externalCatalog) {
-      await window.electronAPI?.switchModel?.(modelId, providerId)
-    }
-    onModelChange(modelId, providerId)
+    const left = rect.right + 226 < width ? rect.right + 5 : rect.left - 225
+    setFlyout({ left: Math.max(6, left), top: Math.max(4, Math.min(rect.top - 5, window.innerHeight - 370)) })
+    setBrowse(true)
   }
+  const [query, setQuery] = useState('')
+  const [loaded, setLoaded] = useState<ModelProvider[]>([])
+  const [report, setReport] = useState<AvailabilityReport>()
+  const [error, setError] = useState('')
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    let live = true
+    if (!providers)
+      window.electronAPI?.getProviderConfig?.().then((cfg) => {
+        if (live) setLoaded(cfg?.providers ?? [])
+      })
 
-  // Find active model info
-  const activePair = findActiveModelAndProvider(loadedProviders, currentModelId, currentProviderId)
-  const legacyModel = getModelDef(currentModelId)
-  const modelDisplayName = activePair?.model.name || legacyModel?.name || currentModelId || 'Select Model'
-  const hasEffortControl = Boolean(onReasoningEffortChange || onEffortSelect)
-  const effortOptions: Array<{ value?: ReasoningEffort | string; label: string }> = propEffortOptions ?? [
-    { value: undefined, label: t.effortFollow },
-    { value: 'low', label: t.effortFast },
-    { value: 'medium', label: t.effortStandard },
-    { value: 'high', label: t.effortDeep }
-  ]
-  const effortLabel = effortOptions.find((o) => (o.value ?? undefined) === (reasoningEffort ?? undefined))?.label
-
-  // 只展示确证可调用的模型:无 key / 凭据被拒 / 不可达的供应商整组不出现,
-  // 被供应商明确拒绝的模型名(如 deepseek-v4.1-flash → HTTP 400)单独不出现。
-  // 不做「已隐藏 N 个」之类汇总提示(对齐 ZCode:列表只呈现可用项)。
-  const enabledGroups = selectAvailableModelGroups(loadedProviders, availability, {
-    modelId: currentModelId,
-    providerId: currentProviderId
-  })
-
+    return () => {
+      live = false
+    }
+  }, [open, providers])
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    window.electronAPI
+      ?.getProviderAvailability?.()
+      .then((r) => {
+        if (live) setReport(r)
+      })
+      .catch(() => {
+        if (live) setError('暂时无法校验模型')
+      })
+    const close = (e: MouseEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    return () => {
+      live = false
+      document.removeEventListener('mousedown', close)
+    }
+  }, [open])
+  const groups = useMemo(
+    () => selectAvailableModelGroups(providers ?? loaded, report),
+    [providers, loaded, report],
+  )
+  const active = groups.find(
+    (g) =>
+      (!currentProviderId || currentProviderId === g.provider.id) && g.models.some((m) => m.id === currentModelId),
+  )
+  const model = active?.models.find((m) => m.id === currentModelId)
+  const group = active ?? groups[0]
+  const settings = useMemo(
+    () => (active && model ? modelOptions(active.provider, model) : undefined),
+    [active, model],
+  )
+  const levels = settings?.levels ?? []
+  const value = reasoningEffort && levels.includes(reasoningEffort) ? reasoningEffort : settings?.effort
+  const filtered =
+    group?.models.filter((m) => (m.id + ' ' + m.name).toLowerCase().includes(query.trim().toLowerCase())) ?? []
+  const select = async (id: string, pid: string, close = true) => {
+    try {
+      if ((await window.electronAPI?.switchModel?.(id, pid)) === false) throw Error()
+      onModelChange(id, pid)
+      setQuery('')
+      setBrowse(false)
+      if (close) setOpen(false)
+    } catch {
+      setError('模型切换失败，请刷新配置')
+    }
+  }
+  const providerList = browse && (
+    <>
+      <button onClick={() => setBrowse(false)}>
+        <ArrowLeft size={15} />
+        返回
+      </button>
+      <hr />
+      {groups.map((g) => (
+        <button
+          key={g.provider.id}
+          onClick={() => select(g === active ? currentModelId : g.models[0].id, g.provider.id, false)}
+        >
+          <ProviderLogo id={g.provider.templateId || g.provider.id} />
+          {g.provider.name}
+          {g === active && <Check size={16} className="ml-auto" />}
+        </button>
+      ))}
+    </>
+  )
+  const title = t.automationEffort
   return (
-    <div className={`relative inline-block text-left ${className}`} ref={dropdownRef}>
+    <div
+      ref={root}
+      className={'relative inline-block text-left ' + className}
+      onKeyDown={(e) => {
+        if (open && e.ctrlKey && e.key.toLowerCase() === 't' && levels.length > 1 && value) {
+          e.preventDefault()
+          onReasoningEffortChange?.(levels[(levels.indexOf(value) + 1) % levels.length])
+        }
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+          if (browse) setBrowse(false)
+          else setOpen(false)
+        }
+      }}
+    >
       <div className="flex items-center gap-1.5">
         <ContextUsagePopover
-          model={activePair?.model}
+          model={model}
           sessionId={sessionId}
           liveUsage={contextUsage}
           dropDirection={dropDirection}
@@ -170,171 +187,240 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         <button
           type="button"
           data-testid="model-selector-trigger"
-          onClick={() => setIsOpen(!isOpen)}
-          className="flex items-center gap-1.5 px-2.5 py-1 text-[13px] font-[430] text-[var(--nn-ink)] rounded-md hover:bg-[var(--nn-surface-2)] transition-colors select-none"
+          aria-expanded={open}
+          className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-neutral-500/10 text-[13px]"
+          onClick={() => {
+            setQuery('')
+            setBrowse(false)
+            setError('')
+            setOpen(!open)
+          }}
         >
-          <span className="truncate max-w-[150px]">{modelDisplayName}</span>
-          {hasEffortControl && effortLabel && (
-            <span className="text-[11px] font-medium text-[var(--nn-ink-muted)]">{effortLabel}</span>
-          )}
-          <ChevronUp
-            className={`w-3.5 h-3.5 text-neutral-400 transition-transform shrink-0 ${
-              isOpen ? (dropDirection === 'up' ? 'rotate-180' : 'rotate-180') : ''
-            }`}
-          />
+          <span className="truncate max-w-[150px]">
+            {model?.name || model?.id || (zh ? '选择模型' : 'Select model')}
+          </span>
+          {onReasoningEffortChange && value && <span className="text-neutral-500">{label(value)}</span>}
+          <ChevronDown size={14} />
         </button>
       </div>
-
-      {isOpen && (
+      {open && (
         <div
           data-testid="model-selector-menu"
-          className={`absolute left-0 ${
-            dropDirection === 'up' ? 'bottom-full mb-2' : 'top-full mt-2'
-          } w-80 rounded-xl bg-white/95 dark:bg-neutral-900/95 backdrop-blur-md border border-neutral-200/90 dark:border-neutral-800 shadow-ambient-lg ring-1 ring-black/5 dark:ring-white/5 focus:outline-none z-50 max-h-[60vh] overflow-y-auto`}
+          className={'mp-menu ' + (dropDirection === 'up' ? 'bottom-full mb-2' : 'top-full mt-2')}
         >
-          <div className="p-1.5">
-            {probing && (
-              <div className="px-2.5 py-1 mb-1 text-[11px] text-neutral-400 dark:text-neutral-500 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-neutral-300 dark:bg-neutral-600" />
-                <span>正在校验模型可用性（会对各供应商发一次最小请求）…</span>
-              </div>
-            )}
-            {!probing && probeFailed && (
-              <div
-                className="px-2.5 py-1 mb-1 text-[11px] text-amber-600 dark:text-amber-500"
-                title={probeError || undefined}
+          {browse && !flyout ? (
+            providerList
+          ) : group ? (
+            <>
+              <button
+                aria-haspopup="menu"
+                aria-expanded={browse}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse' && window.innerWidth >= 640) showProviders(e.currentTarget)
+                }}
+                onClick={(e) => showProviders(e.currentTarget)}
               >
-                可用性校验失败，未校验的模型按可用显示
+                <ProviderLogo id={group.provider.templateId || group.provider.id} />
+                <span className="truncate">{group.provider.name}</span>
+                <ChevronRight size={15} className="ml-auto" />
+              </button>
+              <hr />
+              <div className="mp-search" onPointerEnter={() => setBrowse(false)}>
+                <span>模型</span>
+                <Search size={14} />
+                <input
+                  type="search"
+                  placeholder="搜索模型..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
               </div>
-            )}
-            {enabledGroups.length === 0 ? (
-              <div className="p-4 text-center text-xs text-neutral-500 dark:text-neutral-400">
-                <p>未发现可用的模型</p>
-                {onOpenSettings && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsOpen(false)
-                      onOpenSettings()
-                    }}
-                    className="mt-2 text-blue-600 dark:text-blue-400 hover:underline font-medium"
-                  >
-                    前往设置配置供应商
+              <div className="mp-list" onPointerEnter={() => setBrowse(false)}>
+                {filtered.map((m) => (
+                  <button key={m.id} title={m.id} onClick={() => select(m.id, group.provider.id)}>
+                    <span className="truncate">{m.name || m.id}</span>
+                    <ContextWindowBadge model={m} size={18} />
+                    {m.tags
+                      ?.filter((tag) => !isContextWindowTag(tag))
+                      .map((tag) => (
+                        <small key={tag}>{tag}</small>
+                      ))}
+                    {m === model && <Check size={16} className="ml-auto" />}
                   </button>
-                )}
+                ))}
               </div>
-            ) : (
-              enabledGroups.map(({ provider, models }) => (
-                <div key={provider.id} data-testid={`model-selector-provider-${provider.id}`} className="mb-2 last:mb-0">
-                  <div className="px-2.5 py-1 text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider flex items-center justify-between">
-                    <span>{provider.name}</span>
-                    <span className="text-[10px] lowercase font-normal text-neutral-400 dark:text-neutral-500">
-                      {provider.apiFormat.replace('_', ' ')}
-                    </span>
-                  </div>
-                  {models.map((model: ModelItem) => {
-                    const isSelected =
-                      currentModelId === model.id &&
-                      (!currentProviderId || currentProviderId === provider.id)
-                    const isThinking = model.tags?.some((t) =>
-                      ['thinking', '思考', 'r1', 'reasoning'].includes(t.toLowerCase())
-                    )
-                    // 窗口 tag（1M/128K/8K…）由圆圈表示，不再重复出现在 chips
-                    const displayTags = (model.tags ?? []).filter((t) => !isContextWindowTag(t))
+              {!filtered.length && <div className="mp-empty">未找到匹配模型</div>}
+              {onReasoningEffortChange && value && (
+                <>
+                  <hr />
+                  <EffortSlider
+                    key={active?.provider.id + ':' + model?.id}
+                    levels={levels}
+                    current={value}
+                    label={label}
+                    title={title}
+                    fast={/highspeed/i.test(model?.name ?? '')}
+                    onSelect={onReasoningEffortChange}
+                  />
+                </>
+              )}
+            </>
+          ) : (
+            <div className="mp-empty">未发现可用的模型</div>
+          )}
+          {error && <div role="alert">{error}</div>}
+          {onOpenSettings && (
+            <>
+              <hr />
+              <button
+                onClick={() => {
+                  setOpen(false)
+                  onOpenSettings()
+                }}
+              >
+                <Settings size={15} />
+                管理模型供应商...
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {open && browse && flyout && (
+        <div role="menu" className="mp-menu mp-submenu" style={flyout} onPointerLeave={() => setBrowse(false)}>
+          {providerList}
+        </div>
+      )}
+    </div>
+  )
+})
 
-                    return (
-                      <button
-                        key={model.id}
-                        type="button"
-                        data-testid={`model-selector-model-${provider.id}::${model.id}`}
-                        onClick={() => handleSelect(model.id, provider.id)}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[13px] flex items-center justify-between transition-colors ${
-                          isSelected
-                            ? 'text-blue-600 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-500/10 font-medium'
-                            : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/80'
-                        }`}
-                      >
-                        <div className="flex items-center gap-1.5 truncate">
-                          <span className="truncate">{model.name || model.id}</span>
-                          <ContextWindowBadge model={model} size={18} />
-                          {isThinking && (
-                            <span title="Reasoning / Thinking model" className="text-[11px]">
-                              💭
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[11px] shrink-0">
-                          {displayTags.length > 0 && (
-                            <div className="flex items-center gap-1">
-                              {displayTags.map((t) => (
-                                <span
-                                  key={t}
-                                  className="px-1 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 font-mono text-[10px]"
-                                >
-                                  {t}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          {isSelected && <span className="text-blue-600 dark:text-blue-400 font-bold ml-0.5">✓</span>}
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-              ))
-            )}
+const EFFORT_BUBBLES = [
+  { top: 4, size: 2, duration: 2.6, delay: -0.4 },
+  { top: 14, size: 3, duration: 3.2, delay: -2.1 },
+  { top: 8, size: 4, duration: 2.8, delay: -1.1 },
+  { top: 18, size: 2, duration: 3.6, delay: -0.8 },
+  { top: 3, size: 3, duration: 3, delay: -2.5 },
+  { top: 12, size: 2, duration: 3.4, delay: -1.7 },
+  { top: 6, size: 3, duration: 3.1, delay: -0.9 },
+  { top: 17, size: 4, duration: 2.9, delay: -2.3 },
+  { top: 10, size: 2, duration: 3.5, delay: -0.2 },
+  { top: 2, size: 2, duration: 2.7, delay: -1.8 },
+  { top: 15, size: 3, duration: 3.3, delay: -1.2 },
+  { top: 7, size: 4, duration: 3.6, delay: -3.1 },
+]
 
-            {/* 思考强度快切(全局配置,聊天与定时任务共用语义; undefined=不发送 reasoning_effort) */}
-            {hasEffortControl && (
-              <div className="mt-1 pt-1.5 border-t border-neutral-100 dark:border-neutral-800 px-1.5 py-1">
-                <div className="pb-1.5 text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider" title={t.effortHint}>
-                  {t.automationEffort}
-                </div>
-                <div className="flex gap-1">
-                  {effortOptions.map(({ value, label }) => {
-                    const isActive = (reasoningEffort ?? undefined) === (value ?? undefined)
-                    return (
-                      <button
-                        key={String(value)}
-                        type="button"
-                        data-testid={`model-selector-effort-${value ?? 'follow'}`}
-                        aria-selected={isActive}
-                        onClick={() => {
-                          if (onEffortSelect) onEffortSelect(value)
-                          else onReasoningEffortChange?.(value as ReasoningEffort | undefined)
-                        }}
-                        className={`flex-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors ${
-                          isActive
-                            ? 'bg-[#151515] text-white dark:bg-white dark:text-[#151515]'
-                            : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/60 dark:hover:bg-neutral-700'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
+const HIGHSPEED_BUBBLES = Array.from({ length: 32 }, (_, index) => ({
+  ...EFFORT_BUBBLES[index % EFFORT_BUBBLES.length]!,
+  duration: (8 + (index % 5)) / 10,
+  delay: -index * 0.137,
+}))
 
-            {/* Quick config shortcut */}
-            {onOpenSettings && (
-              <div className="mt-1 pt-1.5 border-t border-neutral-100 dark:border-neutral-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOpen(false)
-                    onOpenSettings()
-                  }}
-                  className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[13px] text-[var(--nn-ink-muted)] hover:text-[var(--nn-ink)] hover:bg-[var(--nn-surface-2)] rounded-lg transition-colors"
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span>管理自定义模型供应商...</span>
-                </button>
-              </div>
-            )}
+function EffortSlider({
+  levels,
+  current,
+  title,
+  label,
+  fast,
+  onSelect,
+}: {
+  levels: string[]
+  current: string
+  title: string
+  label: (v: string) => string
+  fast: boolean
+  onSelect: (v: string) => void
+}) {
+  const dragging = useRef(false)
+  const [preview, setPreview] = useState<string>()
+  const [hover, setHover] = useState(-1)
+  const value = preview ?? current
+  const index = levels.indexOf(value)
+  const progress = index > 0 ? index / (levels.length - 1) : 0
+  const filled = labelKey(value) !== 'off'
+  return (
+    <div className="mp-effort">
+      <div className="flex items-center gap-2">
+        <span>{title}</span>
+        <strong data-testid="composer-thought-value">{label(value)}</strong>
+        {levels.length > 1 && <kbd className="ml-auto text-xs text-neutral-500">Ctrl T</kbd>}
+      </div>
+      {levels.length > 1 && (
+        <div className="mp-slider">
+          <div className="mp-track">
+            <div
+              className="composer-thought-slider-fill"
+              data-highspeed={fast}
+              data-max={progress === 1}
+              style={{ width: filled ? 'calc(14px + (100% - 28px) * ' + progress + ')' : 0 }}
+            >
+              {filled && progress === 1 && (
+                <div className="composer-thought-bubbles absolute inset-0">
+                  {(fast ? HIGHSPEED_BUBBLES : EFFORT_BUBBLES).map((b, i) => (
+                    <div
+                      key={i}
+                      className="composer-thought-bubble absolute inset-x-0"
+                      style={{ top: b.top, animationDelay: b.delay + 's', animationDuration: b.duration + 's' }}
+                    >
+                      <i className="block rounded-full bg-white" style={{ width: b.size, height: b.size }} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
+          <div className="mp-stops">
+            {levels.map((v, i) => (
+              <i
+                className="composer-thought-slider-stop"
+                data-filled={filled && i <= index}
+                data-hovered={hover === i}
+                key={v}
+              />
+            ))}
+          </div>
+          <div
+            className="mp-thumb composer-thought-slider-thumb"
+            style={{ left: 'calc((100% - 28px) * ' + progress + ')' }}
+          />
+          <input
+            type="range"
+            className="composer-thought-range"
+            data-testid="composer-thought-slider"
+            min={0}
+            max={levels.length - 1}
+            step={1}
+            value={index}
+            aria-label={title}
+            aria-valuetext={label(value)}
+            title={levels.map(label).join(' · ')}
+            onPointerDown={(e) => {
+              dragging.current = true
+              e.currentTarget.setPointerCapture?.(e.pointerId)
+            }}
+            onPointerLeave={() => setHover(-1)}
+            onPointerMove={(e) => {
+              const r = e.currentTarget.getBoundingClientRect(),
+                step = (r.width - 28) / (levels.length - 1)
+              const x = e.clientX - r.left - 14,
+                nearest = Math.round(x / step)
+              setHover(e.pointerType !== 'touch' && Math.abs(x - step * nearest) <= 10 ? nearest : -1)
+            }}
+            onPointerUp={(e) => {
+              const next = levels[e.currentTarget.valueAsNumber]
+              if (dragging.current && next !== current) onSelect(next)
+              dragging.current = false
+              setPreview(undefined)
+            }}
+            onPointerCancel={() => {
+              dragging.current = false
+              setPreview(undefined)
+            }}
+            onChange={(e) => {
+              const next = levels[e.target.valueAsNumber]
+              if (dragging.current) setPreview(next)
+              else onSelect(next)
+            }}
+          />
         </div>
       )}
     </div>

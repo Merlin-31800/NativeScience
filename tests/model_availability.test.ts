@@ -76,11 +76,11 @@ describe('selectAvailableModelGroups — 只保留确证可用的模型', () => 
     }
   })
 
-  it('当前正在使用的供应商即便被判不可用也保留（否则界面像丢了自己的选择）', () => {
+  it('不可用的当前供应商也隐藏', () => {
     const view = selectAvailableModelGroups([provider({ id: 'a' })], report([
       { providerId: 'a', status: 'unreachable', checkedAt: 1, models: [] }
-    ]), { modelId: 'm1', providerId: 'a' })
-    expect(view.map((g) => g.provider.id)).toEqual(['a'])
+    ]))
+    expect(view).toEqual([])
   })
 
   it('被供应商明确拒绝的模型隐藏；unknown/unreachable 保留（证据不足不等于假）', () => {
@@ -102,15 +102,14 @@ describe('selectAvailableModelGroups — 只保留确证可用的模型', () => 
     expect(view[0].models.map((m) => m.id)).toEqual(['slow', 'alias'])
   })
 
-  it('当前选中的模型即便校验失败也保留（必须能看见自己选了什么）', () => {
+  it('被明确拒绝的当前模型也隐藏', () => {
     const view = selectAvailableModelGroups(
       [provider({ models: [model('fake')] })],
       report([
         { providerId: 'p', status: 'ok', checkedAt: 1, models: [{ modelId: 'fake', status: 'invalid-model', checkedAt: 1 }] }
-      ]),
-      { modelId: 'fake', providerId: 'p' }
+      ])
     )
-    expect(view[0].models.map((m) => m.id)).toEqual(['fake'])
+    expect(view).toEqual([])
   })
 
   it('报告里没有条目的供应商按未知处理（保留），禁用项照旧被过滤', () => {

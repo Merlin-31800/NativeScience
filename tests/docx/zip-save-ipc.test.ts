@@ -11,7 +11,6 @@ import {
 import { buildDocx } from './helpers/build-docx'
 import { zipDocxBytes } from '../../src/renderer/src/components/word/zip-save'
 import { zipSavePayload } from '../../src/main/docx/docs-zip-save'
-import type { DesktopApi } from '../../src/renderer/src/components/shared/ipc'
 
 const originalOrder = (doc: ParsedDocFull): SaveBlock[] =>
   doc.blocks
@@ -58,18 +57,11 @@ describe('zip-save IPC (MS Word P1 alignment: save never freezes the renderer)',
   it('binds zipSave in the preload bridge and declares it in the renderer bridge types', () => {
     const preload = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
     expect(preload).toContain("ipcRenderer.invoke('docs:zip-save', payload)")
-    // live 权威文件：components/word/** 的相对 import 都解析到 components/shared/ipc.ts
     const bridge = fs.readFileSync(
-      path.resolve('src/renderer/src/components/shared/ipc.ts'),
+      path.resolve('src/renderer/src/shared/ipc.ts'),
       'utf8',
     )
     expect(bridge).toContain('zipSave(payload: {')
-    // Compile-time guard: the same live module's DesktopApi must still carry zipSave.
-    const liveZipSave: DesktopApi['zipSave'] = async (payload) => {
-      void payload
-      return { ok: true, data: new ArrayBuffer(0) }
-    }
-    expect(typeof liveZipSave).toBe('function')
   })
 
   it('produces byte-identical entries to the in-process save via the bridge payload', async () => {

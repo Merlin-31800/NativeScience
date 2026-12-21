@@ -47,7 +47,8 @@ import {
   type SectionHfHeights,
   type SliceOutputs,
 } from '../pagination'
-import { cssFontFamily, hfHeaderGeom, FOOTNOTE_SEPARATOR_H } from '../line-metrics'
+import { defaultRow, type SeparatorRow } from '../note-separator'
+import { cssFontFamily, hfHeaderGeom } from '../line-metrics'
 import { syncPreviewLineNumbers } from '../editor/line-numbers'
 import type { EditorView } from '@tiptap/pm/view'
 import {
@@ -71,6 +72,7 @@ import {
   hfWashoutFilter,
   wordArtSvgMarkup,
 } from '../editor/hf-dom'
+import { hfFooterLine, hfLayoutHeader, type HfPhantomSpec } from '../hf-phantom'
 import { HeaderFooterArea } from './HeaderFooterArea'
 
 const twipsToPx = (twips: number) => (twips / 1440) * 96
@@ -794,6 +796,7 @@ export function PaginationPreview({
   sections,
   delSectBreaks,
   hfParts,
+  hfPhantom = null,
   colFlow,
   colMode,
   hf,
@@ -802,6 +805,7 @@ export function PaginationPreview({
   watermarkPicture,
   blockMetaOf,
   pageFootnotesOf,
+  noteSeparators = { foot: defaultRow, end: defaultRow },
   footnotesBeneathText,
   endnoteItems,
   sectionHfOverride,
@@ -823,6 +827,7 @@ export function PaginationPreview({
   /** section-break paragraphs whose mark is a tracked deletion (no break in markup views) */
   delSectBreaks?: Set<number>
   /** rId → header/footer parts (multi-section picks by each section's references) */
+  hfPhantom?: HfPhantomSpec | null
   hfParts: Record<string, HfPartInfo>
   /** Canvas column-flow geometry (non-null when the canvas column CSS is active): shared by the measuring state / clone wrap width */
   colFlow: { cols: number; colWidthPx: number; gapPx: number } | null
@@ -837,6 +842,7 @@ export function PaginationPreview({
   /** docxIndex → parse-layer pagination constraints (keepNext/widow/table-row flags) */
   blockMetaOf?: BlockMetaOf
   /** Per-page footnote collection (referencing page → entry list), for page-bottom rendering */
+  noteSeparators?: { foot: SeparatorRow; end: SeparatorRow }
   pageFootnotesOf?: (blocks: BlockBox[], slices: PageSlice[]) => PageNoteItem[][]
   /** w:footnotePr w:pos="beneathText": the note area follows the last body line instead of sitting at the page bottom */
   footnotesBeneathText?: boolean
@@ -934,7 +940,7 @@ export function PaginationPreview({
         blocks,
         totalHeight,
         endnoteItems ?? [],
-        FOOTNOTE_SEPARATOR_H,
+        noteSeparators.end.height,
       )
       // floating boxes below the flow end still need pages to land on; bottom-
       // margin overhang stays on the page (same allowance as the canvas)
@@ -959,7 +965,7 @@ export function PaginationPreview({
           const set = s.settings
           const w = twipsToPx(set.pageWidth - set.marginLeft - set.marginRight)
           const pick = (kind: 'header' | 'footer'): HeaderFooter | null => {
-            if (i === live.length - 1) return kind === 'header' ? hf.header : hf.footer
+            if (live.length === 1) return kind === 'header' ? hf.header : hf.footer
             const ov = sectionHfOverride?.(i, kind)
             if (ov) return ov
             const rId = refs[i]?.[kind]?.default
@@ -977,7 +983,7 @@ export function PaginationPreview({
             const rId = refs[i]?.[kind]?.default
             const fromPart = rId ? hfParts[rId]?.images : undefined
             if (fromPart?.length) return fromPart
-            return i === live.length - 1 ? hf.images?.[kind] : undefined
+            return live.length === 1 ? hf.images?.[kind] : undefined
           }
           // titlePg first-page variant heights: the section's first page renders
           // these strips (hfFor), so its slice capacity must match or the taller
@@ -1001,24 +1007,24 @@ export function PaginationPreview({
           return {
             headerPx: hfReservedHeightPx(
               'header',
-              pick('header'),
+              hfLayoutHeader(pick('header'), hfPhantom, live, i),
               w,
               imagesOf('header'),
               hfHeaderGeom(set),
             ),
-            footerPx: hfReservedHeightPx('footer', pick('footer'), w, imagesOf('footer')),
+            footerPx: hfReservedHeightPx('footer', hfFooterLine(pick('footer'), hfPhantom), w, imagesOf('footer')),
             ...(s.titlePg
               ? {
                   firstHeaderPx: hfReservedHeightPx(
                     'header',
-                    firstPart('header'),
+                    hfLayoutHeader(firstPart('header'), hfPhantom, live, i, 'first'),
                     w,
                     firstImagesOf('header'),
                     hfHeaderGeom(set),
                   ),
                   firstFooterPx: hfReservedHeightPx(
                     'footer',
-                    firstPart('footer'),
+                    hfFooterLine(firstPart('footer'), hfPhantom),
                     w,
                     firstImagesOf('footer'),
                   ),
@@ -1030,7 +1036,7 @@ export function PaginationPreview({
         liveGeoms = geoms
         // when the canvas column layout is inactive, measure as full-width single flow; the geometry drops column flow to match
         if (colMode === 'none') for (const g of geoms) if (g.cols) g.cols = undefined
-        computed = sliceWithLineSplit(blocks, geoms, flowH, factor, blockMetaOf, splitOut)
+        computed = sliceWithLineSplit(blocks, geoms, flowH, factor, blockMetaOf, splitOut, noteSeparators.foot.height)
         const firsts = sectionFirstPages(computed)
         const last = computed.length - 1
         winEndOf = (s, i) => {
@@ -1047,7 +1053,7 @@ export function PaginationPreview({
             section,
             hfReservedHeightPx(
               'header',
-              hf.header,
+              hfLayoutHeader(hf.header, hfPhantom),
               canvasContentW,
               hf.images?.header,
               hfHeaderGeom(section),
@@ -1055,7 +1061,7 @@ export function PaginationPreview({
           ) -
           effectiveBottomPx(
             section,
-            hfReservedHeightPx('footer', hf.footer, canvasContentW, hf.images?.footer),
+            hfReservedHeightPx('footer', hfFooterLine(hf.footer, hfPhantom), canvasContentW, hf.images?.footer),
           )
         // titlePg: the first page renders the first-page header/footer variant
         // (hfFor), so it gets its own capacity
@@ -1065,7 +1071,7 @@ export function PaginationPreview({
               section,
               hfReservedHeightPx(
                 'header',
-                hf.headerFirst,
+                hfLayoutHeader(hf.headerFirst, hfPhantom),
                 canvasContentW,
                 hf.images?.headerFirst,
                 hfHeaderGeom(section),
@@ -1073,7 +1079,7 @@ export function PaginationPreview({
             ) -
             effectiveBottomPx(
               section,
-              hfReservedHeightPx('footer', hf.footerFirst, canvasContentW, hf.images?.footerFirst),
+              hfReservedHeightPx('footer', hfFooterLine(hf.footerFirst, hfPhantom), canvasContentW, hf.images?.footerFirst),
             )
           : undefined
         computed = sliceWithLineSplit(
@@ -1090,6 +1096,7 @@ export function PaginationPreview({
           factor,
           blockMetaOf,
           splitOut,
+          noteSeparators.foot.height,
         )
         const last = computed.length - 1
         winEndOf = (s, i) => {
@@ -1327,12 +1334,12 @@ export function PaginationPreview({
     if (endnotesTop === null || !endnoteItems || endnoteItems.length === 0) return []
     let off = endnotesTop
     return endnoteItems.map((item, i) => {
-      const height = (i === 0 ? FOOTNOTE_SEPARATOR_H : 0) + item.height
+      const height = (i === 0 ? noteSeparators.end.height : 0) + item.height
       const row = { item, top: off, height, withSeparator: i === 0 }
       off += height
       return row
     })
-  }, [endnotesTop, endnoteItems])
+  }, [endnotesTop, endnoteItems, noteSeparators.end.height])
 
   const toHf = (rId: string | undefined): HeaderFooter | null => {
     const part = rId ? hfParts[rId] : undefined
@@ -1429,7 +1436,8 @@ export function PaginationPreview({
             s,
             hfReservedHeightPx(
               'header',
-              parts.header,
+              hfLayoutHeader(parts.header, hfPhantom, secs, slice.section,
+                hfVariantOf(multiSection ? secs[slice.section]?.titlePg : hf.titlePg, firsts[i], hf.evenOddHf, nums[i])),
               secContentW,
               parts.headerImages,
               hfHeaderGeom(s),
@@ -1437,7 +1445,7 @@ export function PaginationPreview({
           )
           const footerReservedPx = hfReservedHeightPx(
             'footer',
-            parts.footer,
+            hfFooterLine(parts.footer, hfPhantom),
             secContentW,
             parts.footerImages,
           )
@@ -1446,7 +1454,7 @@ export function PaginationPreview({
           const notes = pageNotes[i] ?? []
           const notesH =
             notes.length > 0
-              ? notes.reduce((sum, n) => sum + n.height, 0) + FOOTNOTE_SEPARATOR_H
+              ? notes.reduce((sum, n) => sum + n.height, 0) + noteSeparators.foot.height
               : 0
           // page vertical alignment (sectPr w:vAlign): content of non-full pages shifts down as a whole
           const usedH = Math.min(slice.end - slice.start, contentH)
@@ -1817,6 +1825,10 @@ export function PaginationPreview({
                       left: twipsToPx(s.marginLeft),
                       width: pageW - twipsToPx(s.marginLeft) - twipsToPx(s.marginRight),
                       height: notesH,
+                      ...({
+                        '--note-sep-h': noteSeparators.foot.height + 'px',
+                        '--note-sep-rule': noteSeparators.foot.rule + 'px',
+                      } as React.CSSProperties),
                       ...(noteArea.top === null
                         ? { bottom: twipsToPx(s.marginBottom) }
                         : { top: noteArea.top }),
@@ -1836,13 +1848,13 @@ export function PaginationPreview({
                           ...(n.fontFamily ? { fontFamily: n.fontFamily } : {}),
                         }}
                       >
-                        {!n.noRefMark && <sup>{noteMarkText('footnote', n.no)}</sup>}
+                        {!n.noRefMark && !n.richParas?.[0]?.some((run) => run.refMark) && <sup>{n.marker ?? noteMarkText('footnote', n.no)}</sup>}
                         {n.richParas
                           ? n.richParas.map((para, pi) => (
                               <span key={pi}>
                                 {pi > 0 && <br />}
                                 {para.map((run, ri) => (
-                                  <span
+                                  run.refMark ? <sup key={ri} className="page-note-inline-mark">{n.marker ?? noteMarkText('footnote', n.no)}</sup> : <span
                                     key={ri}
                                     style={{
                                       fontWeight: run.bold ? 600 : undefined,
@@ -1907,14 +1919,22 @@ export function PaginationPreview({
                             ...(n.fontFamily ? { fontFamily: n.fontFamily } : {}),
                           }}
                         >
-                          {withSeparator && <div className="pv-endnote-separator" />}
-                          {!n.noRefMark && <sup>{noteMarkText('endnote', n.no)}</sup>}
+                          {withSeparator && (
+                            <div
+                              className="pv-endnote-separator"
+                              style={{
+                                height: noteSeparators.end.rule,
+                                marginBottom: noteSeparators.end.height - noteSeparators.end.rule - 1,
+                              }}
+                            />
+                          )}
+                          {!n.noRefMark && !n.richParas?.[0]?.some((run) => run.refMark) && <sup>{n.marker ?? noteMarkText('endnote', n.no)}</sup>}
                           {n.richParas
                             ? n.richParas.map((para, pi) => (
                                 <span key={pi}>
                                   {pi > 0 && <br />}
                                   {para.map((run, ri) => (
-                                    <span
+                                    run.refMark ? <sup key={ri} className="page-note-inline-mark">{n.marker ?? noteMarkText('endnote', n.no)}</sup> : <span
                                       key={ri}
                                       style={{
                                         fontWeight: run.bold ? 600 : undefined,

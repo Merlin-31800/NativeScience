@@ -1,0 +1,13 @@
+.tco-dialog.mark-toc-entry-dialog {
+  width: min(400px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+.mark-toc-entry-dialog .modal-actions .tco-actions-right {
+  display: flex;
+  gap: 8px;
+}
+
+.tco-dialog.mark-toc-entry-dialog .modal-actions {
+  margin-top: 16px;
+}

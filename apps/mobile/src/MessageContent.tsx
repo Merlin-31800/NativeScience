@@ -1,8 +1,13 @@
 import React, { memo, useMemo, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { Text, typography } from "./Typography";
+import { Icon } from "./Glass";
+import { ActivityRow } from "./paseo/ActivityRow";
+import { GlassModal } from "./GlassModal";
+import { describeActivity, summarizeActivities } from "./toolActivity";
 import { HorizontalScroll } from "./MobilePanels";
-import { themedStyles } from "./Theme";
+import { themedStyles, useTheme } from "./Theme";
+import { richBody } from "./RichBody";
 import Markdown, {
   MarkdownIt,
   renderRules,
@@ -105,7 +110,7 @@ const useMarkdownStyles = themedStyles((c) => ({
   },
   tableScroll: { maxWidth: "100%", marginVertical: 7 },
   table: {
-    minWidth: 360,
+    minWidth: "100%",
     borderWidth: 1,
     borderColor: c.line,
     borderRadius: 6,
@@ -114,21 +119,21 @@ const useMarkdownStyles = themedStyles((c) => ({
   body: {
     ...typography(),
     color: c.ink,
-    gap: 14,
-    fontSize: 17,
-    lineHeight: 27,
+    gap: 12,
+    fontSize: 15,
+    lineHeight: 21,
     ...(Platform.OS === "web" ? { overflowWrap: "anywhere" } : {}),
   },
   strong: { ...typography("600"), fontWeight: "600" },
   paragraph: { marginTop: 0, marginBottom: 0 },
-  bullet_list: { gap: 12 },
-  ordered_list: { gap: 8 },
+  bullet_list: { gap: 4 },
+  ordered_list: { gap: 4 },
   imageLabel: { color: c.muted, fontSize: 13 },
   image: { borderRadius: 22, overflow: "hidden", backgroundColor: c.card },
   heading1: {
     ...typography("600"),
     fontWeight: "600",
-    fontSize: 23,
+    fontSize: 24,
     lineHeight: 31,
     marginTop: 4,
     marginBottom: 0,
@@ -136,8 +141,8 @@ const useMarkdownStyles = themedStyles((c) => ({
   heading2: {
     ...typography("600"),
     fontWeight: "600",
-    fontSize: 20,
-    lineHeight: 28,
+    fontSize: 21,
+    lineHeight: 27,
     marginTop: 2,
     marginBottom: 0,
   },
@@ -145,8 +150,7 @@ const useMarkdownStyles = themedStyles((c) => ({
     ...typography("600"),
     fontWeight: "600",
     fontSize: 18,
-    lineHeight: 25,
-    letterSpacing: -0.18,
+    lineHeight: 23,
     marginTop: 2,
     marginBottom: 0,
   },
@@ -160,8 +164,8 @@ const useMarkdownStyles = themedStyles((c) => ({
     paddingHorizontal: 10,
     marginVertical: 7,
   },
-  th: { minWidth: 110, padding: 8 },
-  td: { minWidth: 110, padding: 8 },
+  th: { minWidth: 72, paddingVertical: 8, paddingHorizontal: 12 },
+  td: { minWidth: 72, paddingVertical: 8, paddingHorizontal: 12 },
   tr: { borderColor: c.line },
 }));
 export const MessageMarkdown = memo(function MessageMarkdown({
@@ -176,6 +180,9 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   preview?: boolean;
 }) {
   const markdownStyles = useMarkdownStyles();
+  const { colors } = useTheme();
+  const body = richBody(content, markdownParser, colors);
+  if (body) return body;
   return (
     <Markdown
       markdownit={markdownParser}
@@ -234,8 +241,8 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   );
 });
 
-const markdownParser = new MarkdownIt({ typographer: true });
-const blockParser = new MarkdownIt({ typographer: true }).disable("inline");
+const markdownParser = new MarkdownIt({ typographer: false });
+const blockParser = new MarkdownIt({ typographer: false }).disable("inline");
 const MarkdownHead = memo(function MarkdownHead({
   parts,
 }: {
@@ -312,55 +319,117 @@ function ToolCard({
 }) {
   const s = useStyles();
   const state = toolState(block, streaming);
+  const [sheet, setSheet] = useState(false);
+  const { icon, action, target } = describeActivity(block);
   const result = matchingResult(block);
   const live =
     streaming && block.status === "running" && !result
       ? block.liveOutput
       : undefined;
-  return (
-    <View testID={`tool-${block.toolCall.id}`} style={s.detailCard}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        onPress={toggle}
-        style={s.toolHeading}
-      >
-        <Text style={s.toolName} numberOfLines={2}>
-          {block.toolCall.description || block.toolCall.name}
+  const detail =
+    expanded || sheet ? (
+      <View style={s.details}>
+        <Text style={s.caption}>
+          {block.toolCall.name} · {t("Tool arguments")}
         </Text>
-        <Text style={[s.toolStatus, state === t("Failed") && s.error]}>
-          {state} {expanded ? "−" : "+"}
-        </Text>
-      </Pressable>
-      {expanded && (
-        <View style={s.details}>
-          <Text style={s.caption}>
-            {block.toolCall.name} · {t("Tool arguments")}
-          </Text>
-          <CodePanel
-            content={outputPreview(
-              JSON.stringify(block.toolCall.arguments, null, 2),
-            )}
-          />
-          {(!!result || !!live) && (
-            <>
-              <Text style={s.caption}>
-                {result
-                  ? result.isError
-                    ? t("Error details")
-                    : t("Tool result")
-                  : t("Live output")}
+        <CodePanel
+          content={outputPreview(
+            JSON.stringify(block.toolCall.arguments, null, 2),
+          )}
+        />
+        {(!!result || !!live) && (
+          <>
+            <Text style={s.caption}>
+              {result
+                ? result.isError
+                  ? t("Error details")
+                  : t("Tool result")
+                : t("Live output")}
+            </Text>
+            <ScrollView nestedScrollEnabled style={s.output}>
+              <Text selectable style={s.outputText}>
+                {outputPreview(
+                  result?.error || result?.output || live || t("No output"),
+                )}
               </Text>
-              <ScrollView nestedScrollEnabled style={s.output}>
-                <Text selectable style={s.outputText}>
-                  {outputPreview(
-                    result?.error || result?.output || live || t("No output"),
-                  )}
+            </ScrollView>
+          </>
+        )}
+      </View>
+    ) : null;
+  return (
+    <View testID={`tool-${block.toolCall.id}`} style={s.activity}>
+      {result && !expanded && state === t("Completed") ? (
+        <View style={{marginLeft:4,marginRight:13}}>
+          <ActivityRow icon={icon} action={action} target={target} expanded={sheet}
+            label={[action,target,block.toolCall.description,state].filter(Boolean).join(" · ")}
+            onPress={()=>setSheet(true)}/>
+        </View>
+      ) : <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={[action, target, block.toolCall.description, state]
+          .filter(Boolean)
+          .join(" · ")}
+        accessibilityState={{ expanded: expanded || sheet }}
+        onPress={() => {
+          if (!expanded && result) setSheet(true);
+          else toggle();
+        }}
+        style={({ pressed }) => [s.toolHeading, pressed && { opacity: 0.9 }]}
+      >
+        <View style={s.toolIcon}>
+          <Icon name={icon} size={12} color={s.toolStatus.color} />
+        </View>
+        <View style={s.toolBody}>
+          <Text style={s.toolName} numberOfLines={1} ellipsizeMode="middle">
+            {action} {target}
+          </Text>
+          {(!result || expanded) &&
+            !!block.toolCall.description &&
+            block.toolCall.description !== target && (
+              <Text style={s.toolCaption} numberOfLines={1}>
+                {block.toolCall.description}
+              </Text>
+            )}
+        </View>
+        {(expanded || state !== t("Completed")) && (
+          <Text style={[s.toolStatus, state === t("Failed") && s.error]}>
+            {state} {expanded ? "⌃" : ""}
+          </Text>
+        )}
+      </Pressable>}
+      {expanded && detail}
+      {sheet && (
+        <GlassModal
+          placement="edge"
+          testID="activity-sheet"
+          closeLabel="关闭工具详情"
+          onClose={() => setSheet(false)}
+        >
+          {(dismiss) => (
+            <>
+              <View style={s.toolHeading}>
+                <Icon name={icon} size={16} color={s.toolStatus.color} />
+                <Text numberOfLines={1} style={s.toolBody}>
+                  {action} {target}
                 </Text>
-              </ScrollView>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={dismiss}
+                  style={{
+                    minWidth: 44,
+                    minHeight: 44,
+                    justifyContent: "center",
+                    alignItems: "center",
+                  }}
+                >
+                  <Text style={{ color: s.toolStatus.color }}>{t("Done")}</Text>
+                </Pressable>
+              </View>
+              <ScrollView style={{ flexShrink: 1 }}>{detail}</ScrollView>
             </>
           )}
-        </View>
+        </GlassModal>
       )}
     </View>
   );
@@ -391,10 +460,10 @@ function ToolGroup({
     setExpanded(next);
   }
   return (
-    <>
-      {completed.size > 1 && (
+    <View style={s.timeline}>
+      {completed.size > 5 && (
         <Pressable
-          style={[s.detailCard, s.toolHeading]}
+          style={[s.activity, s.toolHeading]}
           accessibilityRole="button"
           accessibilityState={{ expanded: open }}
           onPress={() => {
@@ -406,14 +475,22 @@ function ToolGroup({
               );
           }}
         >
-          <Text style={s.detailTitle}>
-            {t("Completed tools").replace("{count}", String(completed.size))}
-          </Text>
+          <Icon name="tool" size={16} color={s.toolStatus.color} />
+          <View style={s.toolBody}>
+            <Text style={s.detailTitle}>
+              {t("Completed tools").replace("{count}", String(completed.size))}
+            </Text>
+            <Text style={s.toolCaption}>
+              {summarizeActivities(
+                tools.filter((tool) => completed.has(tool.id)),
+              )}
+            </Text>
+          </View>
           <Text style={s.toolStatus}>{open ? "−" : "+"}</Text>
         </Pressable>
       )}
       {tools.map((block) =>
-        completed.size > 1 &&
+        completed.size > 5 &&
         !open &&
         !expanded.has(block.id) &&
         completed.has(block.id) ? null : (
@@ -426,17 +503,79 @@ function ToolGroup({
           />
         ),
       )}
-    </>
+    </View>
   );
 }
 
+function TurnActions({
+  message,
+  body,
+  openChanges,
+}: {
+  message: ChatMessage;
+  body: string;
+  openChanges?: () => void;
+}) {
+  const s = useStyles();
+  const [copied, setCopied] = useState<"ok" | "denied" | null>(null);
+  const enabled =
+    !!body &&
+    Platform.OS === "web" &&
+    typeof navigator !== "undefined" &&
+    !!navigator.clipboard?.writeText;
+  return (
+    <View style={s.turnActions}>
+      {enabled && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="复制回复"
+          onPress={async () => {
+            try {
+              await navigator.clipboard.writeText(body);
+              setCopied("ok");
+            } catch {
+              setCopied("denied");
+            }
+          }}
+          style={s.actionSlot}
+        >
+          <Icon
+            name={copied === "ok" ? "tick" : "copy"}
+            size={15}
+            color={s.toolStatus.color}
+          />
+        </Pressable>
+      )}
+      {openChanges && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="查看工作区变更"
+          onPress={openChanges}
+          style={s.actionSlot}
+        >
+          <Icon name="changes" size={15} color={s.toolStatus.color} />
+        </Pressable>
+      )}
+      <Text style={s.toolCaption}>
+        {copied === "denied"
+          ? "无法写入剪贴板，可长按正文复制"
+          : new Date(message.timestamp).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+      </Text>
+    </View>
+  );
+}
 export const MessageContent = memo(function MessageContent({
   message,
+  openChanges,
   showActivity = true,
   paceText = true,
   onToggleDetail,
 }: {
   message: ChatMessage;
+  openChanges?(): void;
   showActivity?: boolean;
   paceText?: boolean;
 } & DetailProps) {
@@ -473,6 +612,19 @@ export const MessageContent = memo(function MessageContent({
           />
         ),
       )}
+      {!streaming &&
+        !error &&
+        groups.some((group) => group.type === "tools") && (
+          <TurnActions
+            openChanges={openChanges}
+            message={message}
+            body={groups
+              .flatMap((group) =>
+                group.type === "text" ? [group.content] : [],
+              )
+              .join("\n\n")}
+          />
+        )}
       {!!error && (
         <Text selectable accessibilityRole="alert" style={s.error}>
           {t("Response failed")} · {error}
@@ -488,7 +640,19 @@ export const MessageContent = memo(function MessageContent({
   );
 });
 const useStyles = themedStyles((c) => ({
-  message: { minWidth: 0, gap: 14 },
+  message: { minWidth: 0, gap: 12 },
+  turnActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    marginLeft: -9,
+  },
+  actionSlot: {
+    width: 34,
+    minHeight: 36,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   codePanel: {
     maxWidth: "100%",
     borderRadius: 9,
@@ -516,22 +680,36 @@ const useStyles = themedStyles((c) => ({
     fontWeight: "600",
   },
   thinking: { fontSize: 13, lineHeight: 21, color: c.muted, marginTop: 5 },
+  timeline: {
+    borderLeftWidth: 1,
+    borderColor: c.dark ? "#252B2A" : c.line,
+    marginLeft: -1,
+    paddingLeft: 11,
+  },
+  activity: { paddingVertical: 0 },
+  toolIcon: {
+    width: 22,
+    height: 22,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  toolBody: { flex: 1, minWidth: 0, color: c.ink },
+  toolCaption: { fontSize: 12, lineHeight: 17, color: c.muted },
   toolHeading: {
-    minHeight: 44,
+    minHeight: 28,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 10,
+    gap: 4,
   },
   toolName: {
-    flex: 1,
     minWidth: 0,
-    fontSize: 13,
+    fontSize: 14,
     lineHeight: 20,
-    color: c.ink,
-    fontWeight: "600",
+    color: c.dark ? "#A1A5A4" : "#71717a",
+    fontWeight: "400",
   },
-  toolStatus: { fontSize: 12, color: c.muted },
+  toolStatus: { fontSize: 12, color: c.dark ? "#A1A5A4" : "#71717a" },
   error: { color: c.error },
   details: { marginTop: 10, gap: 4 },
   caption: { fontSize: 11, color: c.muted },

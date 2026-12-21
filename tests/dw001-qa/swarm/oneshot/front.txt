@@ -1,0 +1,105 @@
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url),
+  __dirname = import.meta.dirname
+const { app, dialog, ipcMain } = require('electron')
+const fs = require('fs'),
+  p = require('path'),
+  assert = require('node:assert/strict')
+const root = __dirname,
+  info = JSON.parse(fs.readFileSync(p.join(root, 'launch.json')))
+const digest = (file) =>
+  require('crypto')
+    .createHash('sha256')
+    .update(fs.readFileSync(file))
+    .digest('hex')
+const trace = []
+function out(kind, row) {
+  trace.push({ kind, ...row })
+  fs.appendFileSync(
+    p.join(root, 'main.jsonl'),
+    JSON.stringify({ time: new Date().toISOString(), event: kind, ...row }) +
+      '\n',
+  )
+}
+const picker = dialog.showOpenDialog
+dialog.showOpenDialog = async (...a) => {
+  if (a.at(-1)?.properties?.includes('openDirectory')) {
+    dialog.showOpenDialog = picker
+    return { canceled: false, filePaths: [p.join(root, 'workspace')] }
+  }
+  return picker(...a)
+}
+const handle = ipcMain.handle.bind(ipcMain)
+if (!info.manual) ipcMain.handle = (name, fn) =>
+  handle(name, async (event, ...args) => {
+    if (name === 'agent:send-message')
+      out('sent', {
+        sid: args[2],
+        matches: args[0] === info.prompt,
+        workspace: args[1] === p.join(root, 'workspace'),
+      })
+    return fn(event, ...args)
+  })
+app.once('browser-window-created', (_, w) => {
+  const wc = w.webContents
+  const send = wc.send.bind(wc)
+  if (!info.manual) wc.send = (k, ...args) => {
+    if (k === 'docs:draft-stream') out('draft-text', { length: args[0]?.text?.length })
+    if (k === 'docs:draft-saved') out('draft-saved', { bytes: args[0]?.data?.byteLength })
+    if (k === 'agent:event-batch') {
+      for (const { event: e } of args[0]) {
+        if (!e) continue
+        const row = { type: e.type, ms: performance.now() }
+        const t = e.request || e.toolCall
+        if (t) {
+          row.tool = t.toolName || t.name
+          row.keys = Object.keys(t.arguments || {})
+          if (
+            row.tool === 'view_image' &&
+            typeof t.arguments?.path === 'string'
+          ) {
+            const pic = p.resolve(root, 'workspace', t.arguments.path)
+            const name = p.basename(pic)
+            row.permitted =
+              ['texture-a.png', 'texture-b.png', 'apparatus.png'].includes(
+                name,
+              ) &&
+              p.dirname(pic) === p.join(root, 'workspace') &&
+              digest(pic) === info.orig[name]
+          }
+          row.id = t.toolCallId || t.id
+        }
+        if (e.type === 'tool_call_complete') {
+          row.id = e.result.toolCallId
+          row.refused = !!e.result.isError
+          if (row.refused && /^[A-Z_]{2,48}$/.test(e.result.error))
+            row.reason = e.result.error
+        }
+        if (e.type === 'approval_resolved') row.approved = e.approved
+        if (e.type === 'status_change') row.status = e.status
+        if (e.type === 'message_delta') row.chars = e.delta.length
+        out('probe', row)
+      }
+    }
+    return send(k, ...args)
+  }
+  wc.once('did-finish-load', async () => {
+    w.maximize()
+    w.show()
+    w.focus()
+    out('window', { visible: w.isVisible(), focused: w.isFocused() })
+    try {
+      await require('./ui.cjs')({
+        wc,
+        root,
+        trace,
+        check: () => assert(w.isVisible()),
+      })
+    } catch (e) {
+      out('ui-error', { error: e.message, stack: e.stack?.slice(0, 450) })
+    }
+  })
+})
+await import('./build/main/index.js').catch((e) =>
+  out('boot-error', { error: e.message }),
+)

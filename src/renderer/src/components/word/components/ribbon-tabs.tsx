@@ -1,4 +1,18 @@
-import { useRef, useState } from 'react'
+// GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0.
+// Native Science DW-001 RB: route explicit revision scopes through the host.
+// See third-party/GenOffice-0688a850 for notices and changes.
+import { densityLabels } from './density-labels'
+import { multiPageLabels } from './multipage-labels'
+import { clampDocsZoom } from '../view-zoom'
+import { useEditorState } from '@tiptap/react'
+import { useEffect, useRef, useState } from 'react'
+import type { BalloonMode } from '../editor/revision-balloons'
+import { BALLOON_LABELS } from './revision-balloon-labels'
+import { useModalKeys } from './modal-keys'
+import {
+  beginForeignPaste, defaultPasteMode, forceNextPasteMode,
+  setDefaultPasteMode, stashPastePayload, type PasteMode,
+} from '../editor/paste-options'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
 import {
@@ -40,9 +54,11 @@ import {
   IconNavPane,
   IconOutlineView,
   IconPageWidth,
+  IconMultiPage,
   IconGridlines,
   IconNewWindow,
   IconPrintLayout,
+  IconFocusView,
   IconReadMode,
   IconRuler,
   IconSpellcheck,
@@ -262,13 +278,18 @@ export async function insertImageFromDataUrl(
   editor: Editor,
   dataUrl: string,
   label = t('ribbonPicture'),
+  valid?: () => boolean,
+  dimensions?: { widthPx: number; heightPx: number },
 ): Promise<boolean> {
   const m = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl)
   if (!m) return false
   const mime = m[1]
   if (!/^image\/(png|jpeg|gif)$/.test(mime)) return false
   try {
-    const natural = await imageSizeOf(dataUrl)
+    const natural = dimensions
+      ? { width: dimensions.widthPx, height: dimensions.heightPx }
+      : await imageSizeOf(dataUrl)
+    if (valid && !valid()) return false
     const scale = Math.min(1, MAX_IMAGE_WIDTH_PX / natural.width)
     editor
       .chain()
@@ -637,7 +658,43 @@ export const AI_REWRITE_ACK_KEY = 'docs-ai-rewrite-ack'
 /** Revision display modes: Simple Markup / All Markup / No Markup / Original */
 export type RevisionDisplayMode = 'simple' | 'all' | 'none' | 'original'
 
-interface ReviewTabProps extends TabProps {
+export type RevisionScope = 'next' | 'shown' | 'all' | 'selection' | { author: string }
+
+// Labels from GenOffice Docs 0688a850 renderer/i18n/ribbon for the host languages.
+export const REVIEW_MENU_LABELS = {
+  'zh': { insDel: '插入和删除', format: '格式设置', cell: '单元格对齐' },
+  'en': { insDel: 'Insertions and Deletions', format: 'Formatting', cell: 'Cell Alignment' },
+  'ja': { insDel: '挿入と削除', format: '書式設定', cell: 'セルの配置' },
+  'ko': { insDel: '삽입 및 삭제', format: '서식', cell: '셀 맞춤' },
+  'fr': { insDel: 'Insertions et suppressions', format: 'Mise en forme', cell: 'Alignement des cellules' },
+  'de': { insDel: 'Einfügungen und Löschungen', format: 'Formatierung', cell: 'Zellenausrichtung' },
+  'es': { insDel: 'Inserciones y eliminaciones', format: 'Formato', cell: 'Alineación de celdas' },
+  'th': { insDel: 'การแทรกและการลบ', format: 'การจัดรูปแบบ', cell: 'การจัดแนวเซลล์' },
+  'id': { insDel: 'Penyisipan dan Penghapusan', format: 'Pemformatan', cell: 'Perataan Sel' },
+  'ru': { insDel: 'Вставки и удаления', format: 'Форматирование', cell: 'Выравнивание ячеек' },
+  'ar': { insDel: 'الإدراجات والحذف', format: 'التنسيق', cell: 'محاذاة الخلايا' },
+  'pt': { insDel: 'Inserções e Exclusões', format: 'Formatação', cell: 'Alinhamento da célula' },
+  'it': { insDel: 'Inserimenti ed eliminazioni', format: 'Formattazione', cell: 'Allineamento celle' },
+  'pl': { insDel: 'Wstawienia i usunięcia', format: 'Formatowanie', cell: 'Wyrównanie komórek' },
+  'cs': { insDel: 'Vložení a odstranění', format: 'Formátování', cell: 'Zarovnání buněk' },
+  'nl': { insDel: 'Invoegingen en verwijderingen', format: 'Opmaak', cell: 'Celuitlijning' },
+  'ms': { insDel: 'Sisipan dan Pemadaman', format: 'Pemformatan', cell: 'Penjajaran Sel' },
+  'he': { insDel: 'הוספות ומחיקות', format: 'עיצוב', cell: 'יישור תאים' },
+  'hi': { insDel: 'सम्मिलन और विलोपन', format: 'स्वरूपण', cell: 'कक्ष संरेखण' },
+  'zh-TW': { insDel: '插入和刪除', format: '格式設定', cell: '儲存格對齊' },
+} as const
+
+export interface ReviewActions {
+  balloonMode?: BalloonMode
+  onBalloonMode?: (mode: BalloonMode) => void
+  markupFilter?: { insDel: boolean; format: boolean }
+  onToggleMarkupFilter?: (key: 'insDel' | 'format') => void
+  onRevisionScope?: (action: 'accept' | 'reject', scope: RevisionScope) => void
+  onDeleteResolvedComments?: () => void
+  resolvedCommentCount?: number
+}
+
+interface ReviewTabProps extends TabProps, ReviewActions {
   onAiPreset: (instruction: string) => void
   commentCount: number
   /** unresolved root comments; 0 disables the AI resolve-comments action */
@@ -668,8 +725,6 @@ interface ReviewTabProps extends TabProps {
   /** null = show/apply all authors; a set = only checked authors */
   revisionAuthorFilter: Set<string> | null
   onToggleRevisionAuthor: (author: string) => void
-  onAcceptRevision: (all: boolean) => void
-  onRejectRevision: (all: boolean) => void
   onGotoRevision: (dir: 1 | -1) => void
   /** an editing restriction or write lock makes the body read-only */
   isProtected: boolean
@@ -705,12 +760,17 @@ export function ReviewTab({
   onSpellcheck,
   revisionDisplay,
   onRevisionDisplay,
+  balloonMode,
+  onBalloonMode,
+  markupFilter,
+  onToggleMarkupFilter,
   revisionCount,
   revisionAuthors,
   revisionAuthorFilter,
   onToggleRevisionAuthor,
-  onAcceptRevision,
-  onRejectRevision,
+  onRevisionScope,
+  onDeleteResolvedComments,
+  resolvedCommentCount = 0,
   onGotoRevision,
   isProtected,
   commentsAllowed,
@@ -719,7 +779,52 @@ export function ReviewTab({
   onProtectDoc,
   onCompare,
 }: ReviewTabProps) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
+  const zh = lang.startsWith('zh')
+  const selection = useEditorState({
+    editor,
+    selector: ({ editor: current }) => current?.state.selection,
+  })
+  const blocked = !hasDoc || !editor?.isEditable || isProtected || trackChangesForced
+  const revisionOff = blocked || !onRevisionScope || revisionCount === 0
+  const commentsOff = !hasDoc || commentCount === 0 ||
+    (isProtected ? !commentsAllowed : !editor?.isEditable)
+  const revisionMenu = (action: 'accept' | 'reject') => {
+    const verb = t(action === 'accept' ? 'ribbonAccept' : 'ribbonReject')
+    const all = t(action === 'accept' ? 'ribbonAcceptAll' : 'ribbonRejectAll')
+    const option = (scope: RevisionScope, label: string) => {
+      const author = typeof scope === 'object'
+      const noRange = scope === 'selection' && (!selection || selection.empty)
+      return (
+        <button
+          key={author ? 'author:' + scope.author : scope}
+          role="menuitem"
+          disabled={revisionOff || noRange}
+          onClick={() => {
+            if (revisionOff || !editor.isEditable || !onRevisionScope) return
+            if (scope === 'selection' && (!selection || selection.empty || !editor.state.selection.eq(selection))) return
+            setDropdown(() => null)
+            onRevisionScope(action, scope)
+          }}
+        >
+          {label}
+        </button>
+      )
+    }
+    return (
+      <div data-rb-panel="" className="layout-menu" role="menu">
+        {option('next', verb + (zh ? '并移至下一处' : ' and Move to Next'))}
+        {option('shown', verb + (zh ? '所有显示的修订' : ' All Changes Shown'))}
+        {option('all', all)}
+        {option('selection', verb + (zh ? '选区中的所有修订' : ' All Changes in Selection'))}
+        {revisionAuthors.length > 1 && <div className="rb-menu-sep" />}
+        {revisionAuthors.length > 1 && revisionAuthors.map((author) => {
+          const name = author || (zh ? '未知作者' : 'Unknown Author')
+          return option({ author }, zh ? verb + name + ' 的所有修订' : all + ' by ' + name)
+        })}
+      </div>
+    )
+  }
   // One-time acknowledgement before whole-document AI rewrites:
   // Editor / Translate send the full document to the agent, consume credits and
   // may rewrite everything — say so once before the first run.
@@ -860,17 +965,43 @@ export function ReviewTab({
               </div>
             )}
           </div>
-          <button
-            className="rb-big"
-            disabled={!hasDoc || commentCount === 0}
-            data-tip={t('ribbonDeleteAllCommentsTip')}
-            onClick={onDeleteAllComments}
-          >
-            <span className="rb-big-icon">
-              <IconComments size={BIG} />
-            </span>
-            <span>{t('ribbonDeleteAllComments')}</span>
-          </button>
+          <div className="rb-split-wrap">
+            <button
+              className="rb-big"
+              disabled={commentsOff}
+              aria-haspopup="menu"
+              aria-expanded={dropdown === 'deleteComments'}
+              onClick={() => toggleDropdown(setDropdown, 'deleteComments')}
+            >
+              <span className="rb-big-icon"><IconComments size={BIG} /><IconCaret /></span>
+              <span>{zh ? '删除批注' : 'Delete Comments'}</span>
+            </button>
+            {dropdown === 'deleteComments' && (
+              <div data-rb-panel="" className="layout-menu" role="menu">
+                <button
+                  role="menuitem"
+                  disabled={commentsOff || !onDeleteResolvedComments || resolvedCommentCount <= 0}
+                  onClick={() => {
+                    setDropdown(() => null)
+                    onDeleteResolvedComments?.()
+                  }}
+                >
+                  {zh ? '删除所有已解决的批注' : 'Delete All Resolved Comments'}
+                </button>
+                <button
+                  role="menuitem"
+                  disabled={commentsOff}
+                  data-tip={t('ribbonDeleteAllCommentsTip')}
+                  onClick={() => {
+                    setDropdown(() => null)
+                    onDeleteAllComments()
+                  }}
+                >
+                  {t('ribbonDeleteAllComments')}
+                </button>
+              </div>
+            )}
+          </div>
           <button
             className="rb-big"
             disabled={!hasDoc || commentCount === 0}
@@ -979,6 +1110,8 @@ export function ReviewTab({
               className={`rb-big ${revisionDisplay !== 'all' ? 'active' : ''}`}
               disabled={!hasDoc}
               data-tip={t('ribbonRevDisplayTip')}
+              aria-expanded={dropdown === 'revDisplay'}
+              aria-haspopup="menu"
               onClick={() => toggleDropdown(setDropdown, 'revDisplay')}
             >
               <span className="rb-big-icon">
@@ -988,7 +1121,7 @@ export function ReviewTab({
               <span>{t('ribbonRevDisplay')}</span>
             </button>
             {dropdown === 'revDisplay' && (
-              <div data-rb-panel="" className="layout-menu">
+              <div data-rb-panel="" className="layout-menu" role="menu">
                 {(
                   [
                     ['simple', t('ribbonRevDisplaySimple')],
@@ -1008,13 +1141,61 @@ export function ReviewTab({
                     {revisionDisplay === mode ? ' ✓' : ''}
                   </button>
                 ))}
+                <div className="rb-menu-sep" />
+                {(['insDel', 'format'] as const).map(key => (
+                  <button
+                    key={key}
+                    role="menuitemcheckbox"
+                    data-markup={key}
+                    aria-checked={!!markupFilter?.[key]}
+                    disabled={!hasDoc || !markupFilter || !onToggleMarkupFilter}
+                    onClick={() => { if (hasDoc && markupFilter) onToggleMarkupFilter?.(key) }}
+                  >
+                    {REVIEW_MENU_LABELS[lang][key]}
+                    {markupFilter?.[key] ? ' ✓' : ''}
+                  </button>
+                ))}
+                {onBalloonMode && (
+                  <>
+                    <div className="rb-menu-title">{BALLOON_LABELS[lang].title}</div>
+                    {(['revisions', 'inline', 'comments'] as const).map(mode => (
+                      <button
+                        key={mode}
+                        role="menuitemradio"
+                        aria-checked={balloonMode === mode}
+                        disabled={!hasDoc}
+                        onClick={() => {
+                          onBalloonMode(mode)
+                          setDropdown(() => null)
+                        }}
+                      >
+                        {BALLOON_LABELS[lang][mode]}
+                        {balloonMode === mode ? ' ✓' : ''}
+                      </button>
+                    ))}
+                  </>
+                )}
+                {revisionAuthors.length > 0 && <div className="rb-menu-title">{t('appRevFilterTitle')}</div>}
+                {revisionAuthors.map((author) => (
+                  <button
+                    key={author}
+                    disabled={!hasDoc || !onToggleRevisionAuthor}
+                    aria-pressed={revisionAuthorFilter === null || revisionAuthorFilter.has(author)}
+                    onClick={() => onToggleRevisionAuthor(author)}
+                  >
+                    {(revisionAuthorFilter === null || revisionAuthorFilter.has(author)) ? '✓ ' : ''}
+                    {author || (zh ? '未知作者' : 'Unknown Author')}
+                  </button>
+                ))}
               </div>
             )}
           </div>
           <div className="rb-split-wrap">
             <button
               className="rb-big"
-              disabled={!hasDoc || revisionCount === 0 || isProtected || trackChangesForced}
+              disabled={revisionOff}
+              aria-haspopup="menu"
+              aria-expanded={dropdown === 'acceptRev'}
               data-tip={t('ribbonAcceptTip', { count: revisionCount })}
               onClick={() => toggleDropdown(setDropdown, 'acceptRev')}
             >
@@ -1024,46 +1205,14 @@ export function ReviewTab({
               </span>
               <span>{t('ribbonAccept')}</span>
             </button>
-            {dropdown === 'acceptRev' && (
-              <div data-rb-panel="" className="layout-menu">
-                <button
-                  onClick={() => {
-                    onAcceptRevision(false)
-                    setDropdown(() => null)
-                  }}
-                >
-                  {t('ribbonAcceptOne')}
-                </button>
-                <button
-                  onClick={() => {
-                    onAcceptRevision(true)
-                    setDropdown(() => null)
-                  }}
-                >
-                  {t('ribbonAcceptAll')}
-                </button>
-                {revisionAuthors.length > 1 && (
-                  <>
-                    <div className="rb-menu-sep" />
-                    <div className="rb-menu-title">{t('appRevFilterTitle')}</div>
-                    {revisionAuthors.map((a) => (
-                      <button
-                        key={a}
-                        onClick={() => onToggleRevisionAuthor(a)}
-                      >
-                        {(revisionAuthorFilter === null || revisionAuthorFilter.has(a)) ? '✓ ' : ''}
-                        {a}
-                      </button>
-                    ))}
-                  </>
-                )}
-              </div>
-            )}
+            {dropdown === 'acceptRev' && revisionMenu('accept')}
           </div>
           <div className="rb-split-wrap">
             <button
               className="rb-big"
-              disabled={!hasDoc || revisionCount === 0 || isProtected || trackChangesForced}
+              disabled={revisionOff}
+              aria-haspopup="menu"
+              aria-expanded={dropdown === 'rejectRev'}
               data-tip={t('ribbonRejectTip', { count: revisionCount })}
               onClick={() => toggleDropdown(setDropdown, 'rejectRev')}
             >
@@ -1073,41 +1222,7 @@ export function ReviewTab({
               </span>
               <span>{t('ribbonReject')}</span>
             </button>
-            {dropdown === 'rejectRev' && (
-              <div data-rb-panel="" className="layout-menu">
-                <button
-                  onClick={() => {
-                    onRejectRevision(false)
-                    setDropdown(() => null)
-                  }}
-                >
-                  {t('ribbonRejectOne')}
-                </button>
-                <button
-                  onClick={() => {
-                    onRejectRevision(true)
-                    setDropdown(() => null)
-                  }}
-                >
-                  {t('ribbonRejectAll')}
-                </button>
-                {revisionAuthors.length > 1 && (
-                  <>
-                    <div className="rb-menu-sep" />
-                    <div className="rb-menu-title">{t('appRevFilterTitle')}</div>
-                    {revisionAuthors.map((a) => (
-                      <button
-                        key={a}
-                        onClick={() => onToggleRevisionAuthor(a)}
-                      >
-                        {(revisionAuthorFilter === null || revisionAuthorFilter.has(a)) ? '✓ ' : ''}
-                        {a}
-                      </button>
-                    ))}
-                  </>
-                )}
-              </div>
-            )}
+            {dropdown === 'rejectRev' && revisionMenu('reject')}
           </div>
           <button
             className="rb-big"
@@ -1214,7 +1329,7 @@ interface ViewTabProps {
   filePath: string | null
   zoom: number
   onZoom: (zoom: number) => void
-  onZoomFit: (mode: 'width' | 'page') => void
+  onZoomFit: (mode: 'width' | 'page' | 'multi') => void
   darkPage: boolean
   onDarkPage: (v: boolean) => void
   showRuler: boolean
@@ -1225,6 +1340,7 @@ interface ViewTabProps {
   onViewMode: (mode: ViewMode) => void
   readMode: boolean
   onReadMode: (v: boolean) => void
+  onFocusView: () => void
   showGrid: boolean
   onShowGrid: (v: boolean) => void
   splitView: boolean
@@ -1248,13 +1364,16 @@ export function ViewTab({
   onViewMode,
   readMode,
   onReadMode,
+  onFocusView,
   showGrid,
   onShowGrid,
   splitView,
   onSplitView,
   onPagePreview,
 }: ViewTabProps) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
+  const focusLabel = (densityLabels[lang] ?? densityLabels.en)[2]
+  const [multiLabel, multiTip] = multiPageLabels[lang] ?? multiPageLabels.en
   const [winMenuOpen, setWinMenuOpen] = useState(false)
   const [windows, setWindows] = useState<DocsTabInfo[]>([])
   /** wrap holding both the switch-tabs trigger and its menu */
@@ -1322,6 +1441,12 @@ export function ViewTab({
             </span>
             <span>{t('ribbonDraftView')}</span>
           </button>
+          <button className="rb-big" disabled={!hasDoc} data-tip={focusLabel} onClick={onFocusView}>
+            <span className="rb-big-icon">
+              <IconFocusView size={BIG} />
+            </span>
+            <span>{focusLabel}</span>
+          </button>
           <button
             className={`rb-big ${readMode ? 'active' : ''}`}
             disabled={!hasDoc}
@@ -1355,7 +1480,7 @@ export function ViewTab({
             className="rb-big"
             disabled={!hasDoc}
             data-tip={t('ribbonZoomOut')}
-            onClick={() => onZoom(Math.max(50, zoom - 10))}
+            onClick={() => onZoom(clampDocsZoom(zoom - 10))}
           >
             <span className="rb-big-icon">
               <IconZoomOut size={BIG} />
@@ -1366,7 +1491,7 @@ export function ViewTab({
             className="rb-big"
             disabled={!hasDoc}
             data-tip={t('ribbonZoomIn')}
-            onClick={() => onZoom(Math.min(200, zoom + 10))}
+            onClick={() => onZoom(clampDocsZoom(zoom + 10))}
           >
             <span className="rb-big-icon">
               <IconZoomIn size={BIG} />
@@ -1406,6 +1531,15 @@ export function ViewTab({
               <IconWholePage size={BIG} />
             </span>
             <span>{t('ribbonWholePage')}</span>
+          </button>
+          <button
+            className="rb-big"
+            disabled={!hasDoc}
+            data-tip={multiTip}
+            onClick={() => onZoomFit('multi')}
+          >
+            <span className="rb-big-icon"><IconMultiPage size={BIG} /></span>
+            <span>{multiLabel}</span>
           </button>
         </div>
         <div className="ribbon-group-label">{t('ribbonGroupZoom')}</div>
@@ -1703,4 +1837,230 @@ export function DrawTab({
       </div>
     </>
   )
+}
+
+// Adapted from GenOffice 0688a850 editor/paste-actions.ts and paste-picture.ts.
+// A delayed read or a modal must not follow the caret to a different document.
+type PasteChoice = PasteMode | 'picture'
+type ClipboardPayload = { html: string; text: string; image: Blob | null }
+
+function pasteTarget(editor: Editor) {
+  const { doc, selection } = editor.state
+  return () => !editor.isDestroyed && editor.isEditable && !editor.view.composing &&
+    editor.view.dom.isConnected && editor.state.doc === doc && editor.state.selection.eq(selection)
+}
+
+async function readClipboardPayload(): Promise<ClipboardPayload> {
+  const data: ClipboardPayload = { html: '', text: '', image: null }
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      if (!data.text && item.types.includes('text/plain'))
+        data.text = await (await item.getType('text/plain')).text()
+      if (!data.html && item.types.includes('text/html'))
+        data.html = await (await item.getType('text/html')).text()
+      const type = item.types.find((mime) => /^image\/(png|jpeg|gif)$/.test(mime))
+      if (!data.image && type) data.image = await item.getType(type)
+    }
+  } catch {
+    try { data.text = await navigator.clipboard.readText() } catch { /* denied */ }
+  }
+  return data
+}
+
+// Only copy passive, local formatting into the measurement DOM. Never attach
+// clipboard nodes, stylesheet rules, resource URLs or event attributes.
+function pictureContent(html: string, text: string) {
+  const frame = document.createElement('div')
+  if (!html.trim()) {
+    frame.style.whiteSpace = 'pre-wrap'
+    frame.textContent = text
+    return frame
+  }
+  const source = document.createElement('template')
+  source.innerHTML = html
+  const append = (src: globalThis.Node, parent: HTMLElement) => {
+    for (const node of src.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) parent.append(node.textContent ?? '')
+      if (!(node instanceof HTMLElement) || node.matches('script,style,iframe,object,template,noscript')) continue
+      const out = document.createElement(node.matches('div,p,br,b,strong,i,em,u,s,sub,sup,table,tbody,tr,td,th,ol,ul,li')
+        ? node.localName : 'span')
+      for (const prop of ['color','background-color','font-weight','font-family','font-size','font-style',
+        'text-decoration-line','text-align','border-color','border-width','border-style','padding']) {
+        const value = node.style.getPropertyValue(prop)
+        if (value && !/url|var\(/i.test(value)) out.style.setProperty(prop, value)
+      }
+      append(node, out)
+      parent.append(out)
+    }
+  }
+  append(source.content, frame)
+  return frame
+}
+
+async function pastePayload(editor: Editor, data: ClipboardPayload, valid: () => boolean, mode?: PasteChoice) {
+  if (!valid()) return
+  const { html, text, image } = data
+  if (mode === 'picture' || (!mode && image && !html && !text.trim())) {
+    if (image) {
+      const reader = new FileReader()
+      reader.onload = () => {
+        if (valid() && typeof reader.result === 'string')
+          void insertImageFromDataUrl(editor, reader.result, 'Image (pasted)', valid)
+      }
+      reader.readAsDataURL(image)
+    } else {
+      const picture = await clipboardPicture(html, text)
+      if (picture && valid())
+        await insertImageFromDataUrl(editor, picture.dataUrl, 'Picture (pasted)', valid, picture)
+    }
+    return
+  }
+  const transfer = new DataTransfer()
+  if (html) transfer.setData('text/html', html)
+  if (text) transfer.setData('text/plain', text)
+  const event = new ClipboardEvent('paste', { clipboardData: transfer })
+  if (html && editor.view.props.transformPasted) {
+    if (mode) forceNextPasteMode(mode)
+    if (beginForeignPaste(html)) {
+      stashPastePayload({ html, text, mode: mode ?? defaultPasteMode() })
+      editor.view.pasteHTML(html, event)
+      editor.view.focus()
+      return
+    }
+  }
+  if (html && mode !== 'text') editor.view.pasteHTML(html, event)
+  else {
+    const plain = text || pictureContent(html, '').textContent
+    if (!plain) return
+    transfer.clearData()
+    transfer.setData('text/plain', plain)
+    editor.view.pasteText(plain, event)
+  }
+  editor.view.focus()
+}
+
+export async function pasteFromClipboard(editor: Editor, mode?: PasteChoice) {
+  if (!editor.isEditable || editor.view.composing) return
+  const valid = pasteTarget(editor)
+  const data = await readClipboardPayload()
+  await pastePayload(editor, data, valid, mode)
+}
+
+export function PasteSpecial({ editor, onClose, defaults = false }: {
+  editor: Editor
+  onClose: () => void
+  defaults?: boolean
+}) {
+  const { t, lang } = useI18n()
+  const zh = lang.startsWith('zh')
+  const title = defaults ? (zh ? '设置默认粘贴方式' : 'Set Default Paste')
+    : (zh ? '选择性粘贴' : 'Paste Special')
+  const [valid] = useState(() => pasteTarget(editor))
+  const [payload, setPayload] = useState<ClipboardPayload | null>(null)
+  const [choice, setChoice] = useState<PasteChoice | null>(null)
+  const done = useRef(false)
+  const close = () => {
+    done.current = true
+    onClose()
+    if (valid()) editor.view.focus()
+  }
+  const keys = useModalKeys(close)
+  useEffect(() => {
+    if (defaults) return
+    let live = true
+    void readClipboardPayload().then((data) => { if (live) setPayload(data) })
+    return () => { live = false }
+  }, [defaults])
+  const choices: [PasteChoice, string][] = []
+  if (defaults || payload?.html) choices.push(['source', t('appPasteKeepSource')], ['merge', t('appPasteMergeFormat')])
+  if (defaults || payload?.html || payload?.text) choices.push(['text', t('appPasteTextOnly')])
+  if (payload?.image || payload?.html || payload?.text) choices.push(['picture', zh ? '图片' : 'Picture'])
+  const current = choice ?? (defaults ? defaultPasteMode() : choices[0]?.[0])
+  const apply = () => {
+    if (!current || done.current || !valid()) return
+    close()
+    if (defaults && current !== 'picture') setDefaultPasteMode(current)
+    else if (payload) void pastePayload(editor, payload, valid, current)
+  }
+  return (
+    <div className="modal-backdrop" ref={keys.ref} onKeyDown={keys.onKeyDown}
+      onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
+      <div className="modal" role="dialog" aria-label={title} data-paste-special="">
+        <h2>{title}</h2>
+        {choices.map(([mode, label]) => (
+          <label key={mode} className="modal-radio">
+            <input type="radio" name="paste-format" value={mode} checked={current === mode}
+              onChange={() => setChoice(mode)} />{label}
+          </label>
+        ))}
+        {!choices.length && (payload ? (zh ? '没有可粘贴的内容' : 'No pasteable content') : '…')}
+        <div className="modal-actions">
+          <button className="btn-ghost" onClick={close}>{t('ribbonCancel')}</button>
+          <button className="btn-primary" disabled={!current} onClick={apply}>{t('ribbonOk')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** the widest the drawing gets before the content wraps (Word's text column at 6.5in) */
+const PICTURE_MAX_WIDTH_PX = 624
+/** canvas pixels per CSS pixel, so the picture stays sharp when zoomed or printed */
+const PICTURE_SCALE = 2
+/** Chromium refuses canvases past this many pixels on a side */
+const CANVAS_MAX_PX = 16_384
+
+const XHTML_NS = 'http://www.w3.org/1999/xhtml'
+
+/** what a picture of the clipboard carries: the PNG and the size it is drawn at */
+interface ClipboardPicture {
+  dataUrl: string
+  widthPx: number
+  heightPx: number
+}
+
+/** draws the clipboard content as a PNG; null when there is nothing to draw */
+async function clipboardPicture(
+  html: string,
+  text: string,
+): Promise<ClipboardPicture | null> {
+  if (!html.trim() && !text.trim()) return null
+  const frame = pictureContent(html, text)
+  if (!frame.textContent?.trim()) return null
+  frame.setAttribute('xmlns', XHTML_NS)
+  // document content, not chrome: black on white like the page it lands on
+  frame.style.cssText +=
+    `;display:inline-block;box-sizing:border-box;max-width:${PICTURE_MAX_WIDTH_PX}px;` +
+    'padding:2px;background:#ffffff;color:#000000;' +
+    'font:11pt Calibri,Carlito,Aptos,Arial,sans-serif;line-height:1.2'
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;left:-100000px;top:0;pointer-events:none'
+  host.append(frame)
+  document.body.append(host)
+  try {
+    const box = frame.getBoundingClientRect()
+    const width = Math.max(1, Math.ceil(box.width))
+    const height = Math.max(1, Math.ceil(box.height))
+    if (width * height > 8_000_000) return null
+    const scale = Math.min(PICTURE_SCALE, CANVAS_MAX_PX / width, CANVAS_MAX_PX / height)
+    const xhtml = new XMLSerializer().serializeToString(frame)
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+      `<foreignObject x="0" y="0" width="${width}" height="${height}">${xhtml}</foreignObject></svg>`
+    const image = new Image()
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(width * scale))
+    canvas.height = Math.max(1, Math.round(height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.scale(scale, scale)
+    ctx.drawImage(image, 0, 0, width, height)
+    return { dataUrl: canvas.toDataURL('image/png'), widthPx: width, heightPx: height }
+  } catch {
+    return null
+  } finally {
+    host.remove()
+  }
 }

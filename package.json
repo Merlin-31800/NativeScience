@@ -10,11 +10,10 @@
     "prestart": "node scripts/ensure-electron-native.mjs",
     "predev": "node scripts/ensure-electron-native.mjs",
     "prebuild": "node scripts/ensure-electron-native.mjs",
-    "prepackage": "node scripts/ensure-electron-native.mjs && npm run stage:sidecar-runtime && npm run stage:cats-runtime",
-    "prepackage:portable": "node scripts/ensure-electron-native.mjs && npm run stage:sidecar-runtime && npm run stage:cats-runtime",
+    "prepackage": "node scripts/ensure-electron-native.mjs && npm run stage:sidecar-runtime",
+    "prepackage:portable": "node scripts/ensure-electron-native.mjs && npm run stage:sidecar-runtime",
     "stage:sidecar-runtime": "node scripts/stage-sidecar-runtime.mjs",
-    "stage:cats-runtime": "node scripts/stage-cats-runtime.mjs",
-    "build:sidecar": "cd sidecar && uv run --with pyinstaller pyinstaller --noconfirm --onedir --name nexus-browser-service --paths src --hidden-import nexus_browser_service.secret_redaction --copy-metadata genai_prices --copy-metadata browser-use --copy-metadata browser-harness --copy-metadata pydantic-ai-slim --copy-metadata pydantic-graph --copy-metadata pydantic --copy-metadata openai --copy-metadata anthropic --copy-metadata mcp --copy-metadata google-genai src/nexus_browser_service/__main__.py",
+    "build:sidecar": "cd sidecar && uv run --with pyinstaller pyinstaller --noconfirm --onedir --name nexus-browser-service --paths src --copy-metadata genai_prices --copy-metadata browser-use --copy-metadata browser-harness --copy-metadata pydantic-ai-slim --copy-metadata pydantic-graph --copy-metadata pydantic --copy-metadata openai --copy-metadata anthropic --copy-metadata mcp --copy-metadata google-genai src/nexus_browser_service/__main__.py",
     "native:check": "node scripts/ensure-electron-native.mjs --check",
     "native:repair": "node scripts/ensure-electron-native.mjs",
     "native:test": "node scripts/test-native-repair.mjs",
@@ -48,7 +47,6 @@
     "@dnd-kit/core": "6.3.1",
     "@getpaseo/highlight": "0.21.4",
     "@getpaseo/relay": "0.12.0",
-    "@larksuiteoapi/node-sdk": "^1.78.0",
     "@modelcontextprotocol/sdk": "^1.6.1",
     "@tiptap/core": "^3.31.0",
     "@tiptap/extensions": "^3.31.0",
@@ -140,18 +138,6 @@
       {
         "from": "sidecar/runtime",
         "to": "sidecar/runtime"
-      },
-      {
-        "from": "sidecar/cats_host.py",
-        "to": "sidecar/cats_host.py"
-      },
-      {
-        "from": "sidecar/cats-runtime",
-        "to": "cats-runtime"
-      },
-      {
-        "from": "sidecar/src",
-        "to": "sidecar/src"
       }
     ],
     "win": {

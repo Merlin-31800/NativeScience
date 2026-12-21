@@ -13,22 +13,15 @@ export interface ProbeRequest {
   body?: unknown
 }
 
-/**
- * 私网/本机地址：这类推理服务（Ollama / LM Studio / vLLM / llama.cpp）不需要凭据，
- * 未启动时表现为连接被拒。漏判会把「无 key 但可用」的自建服务整组隐藏。
- */
-const LOCAL_HOST =
-  /(?:^|\/\/)(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(?::|\/|$)/i
-
-export function isLocalBaseURL(baseURL: string): boolean {
-  return LOCAL_HOST.test(baseURL || '')
-}
+export { isLocalBaseURL } from '../../shared/modelAvailability'
 
 function trimBase(baseURL: string): string {
   return (baseURL || '').trim().replace(/\/+$/, '')
 }
 
 function authHeaders(apiFormat: ApiFormat, apiKey: string): Record<string, string> {
+  if (apiFormat === 'codex_app_server') throw new Error('Codex requires its app server')
+  if (apiFormat.startsWith('google_')) return { 'x-goog-api-key': apiKey }
   if (apiFormat === 'anthropic_messages') {
     // x-api-key 始终发送（含空值），与重构前的「测速」行为逐字一致
     return { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }
@@ -46,10 +39,14 @@ export function buildCompletionProbe(
   const base = trimBase(baseURL)
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...authHeaders(apiFormat, apiKey) }
 
+  if (apiFormat.startsWith('google_')) {
+    return { url: base + '/models/' + encodeURIComponent(modelId) + ':generateContent', headers,
+      body: { contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 1 } } }
+  }
   if (apiFormat === 'anthropic_messages') {
     return {
       url:
-        base.endsWith('/v1/messages') || base.endsWith('/messages') ? base : `${base}/v1/messages`,
+        base.endsWith('/v1/messages') || base.endsWith('/messages') ? base : base.endsWith('/v1') ? base + '/messages' : base + '/v1/messages',
       headers,
       body: { model: modelId, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
     }

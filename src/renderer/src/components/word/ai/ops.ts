@@ -1,11 +1,21 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Paragraph line spacing and tabs from GenOffice 0688a850 (Apache-2.0).
+// Native Science, 2026-12-19 DW-001: scoped authorization and atomic editing.
+import { foldPerUnit, literalMatches, withheld } from './text-matches'
+import {closeHistory} from '@tiptap/pm/history'
+import { allowsPictureAlign, isPictureWrap } from '@shared/docxSelectionImage'
 import type { Editor } from '@tiptap/core'
 import type { Node as PmDocNode, Schema } from '@tiptap/pm/model'
 import type { Transaction } from '@tiptap/pm/state'
-import { generateTocFieldXml, type TocEntry } from '@genoffice/docx-engine'
+import { generateTocFieldXml, patchFieldParagraphXml, runPictureAltOf, type Block, type ImageWrap, type TocEntry, type TabStop } from '@genoffice/docx-engine'
+import { newTocBookmark, tocSourceBounds, validTocSourceRange, type TocSourceRange } from '../editor/toc-source'
+import { titleRanges, tocLevels } from '../editor/title-toc'
 import { isEastAsianFontName } from '../font-list'
 import { t } from '../i18n/locale'
-import { blockRangePositions, isTrackedDeleted, liveText } from './doc-utils'
+import { blockRangePositions, isPictureParagraph, isTrackedDeleted, isWithheldPicture, liveText, shownPictures } from './doc-utils'
 import { styleOpDefs, type AiStyleAccess } from './style-ops'
+import { tabSpecsToStops, validateTabs, type TabSpec } from './tab-stops'
+import { parseExactLineTwips } from './lengths'
 import { fieldOpDefs } from './field-ops'
 import { tableOpDefs } from './table-ops'
 
@@ -55,7 +65,8 @@ export interface FontFields {
 
 export interface ParagraphFields {
   align?: 'left' | 'center' | 'right' | 'justify' | null
-  lineSpacing?: number | null
+  /** a number is a multiple of single spacing; a length string ("30pt") is an exact line height */
+  lineSpacing?: number | string | null
   indentLeft?: number | null
   indentRight?: number | null
   /** twips; positive = first-line indent, negative = hanging indent */
@@ -66,6 +77,8 @@ export interface ParagraphFields {
   shadingFill?: string | null
   /** Paragraph borders, a subset of "tblr" */
   borders?: string | null
+  /** the paragraph's own tab stops; [] or null clears them, a `clear` entry cancels a style stop */
+  tabs?: TabSpec[] | null
 }
 
 export interface Op {
@@ -75,6 +88,8 @@ export interface Op {
 }
 
 export interface OpContext {
+  /** Host-only lookup from the last canvas pass. Never accept page values from the model. */
+  tocLayout?: (editor: Editor) => { blocks: Block[]; pageAt: (pos: number) => string | undefined } | null
   /** numbering context so converted list items join real docx numbering on save */
   numIds?: { bullet: string | null; ordered: string | null } | null
   /** record the batch's changes as tracked revisions under this author */
@@ -90,6 +105,8 @@ export interface OpContext {
   source?: 'ai' | 'ui'
   /** flag changed blocks with the yellow AI highlight (default: only for source 'ai') */
   markAi?: boolean
+  /** DW-001 internal, never read from model args. Limit each field to differing runs. */
+  approvedClips?: ReadonlyMap<Op, readonly SelRange[]>
   /** validate and plan only; nothing is dispatched */
   dryRun?: boolean
   /** style catalog for applyStyle (ids, heading levels, pending define_style entries) */
@@ -201,8 +218,12 @@ const PARA_KEYS = [
   'pageBreakBefore',
   'shadingFill',
   'borders',
+  'tabs',
 ] as const
-const IMAGE_KEYS = ['widthPx', 'heightPx', 'align'] as const
+const IMAGE_SETTINGS = ['widthPx', 'heightPx', 'align', 'altText', 'wrap'] as const
+const IMAGE_KEYS = [...IMAGE_SETTINGS, 'pictureIndex', 'imageNumber'] as const
+const isImageBlock = (node: PmDocNode): boolean =>
+  node.type.name === 'docProtected' && node.attrs.blockType === 'image'
 
 function validateTarget(target: unknown, where: string): string | null {
   if (!target || typeof target !== 'object') return `${where}: missing target`
@@ -228,12 +249,16 @@ function validateTarget(target: unknown, where: string): string | null {
       return `${where}: range must be { from, to } positions with from ≤ to`
     }
   }
+  if (tg.scope !== undefined && tg.scope !== 'selection' && tg.scope !== 'document') {
+    return where + ': only selection or document scope is available for body blocks'
+  }
   const hasCondition =
     tg.nodeType !== undefined ||
     tg.headingLevel !== undefined ||
     typeof tg.containsText === 'string' ||
     (Array.isArray(tg.blockIndexes) && tg.blockIndexes.length > 0) ||
     tg.scope === 'selection' ||
+    tg.scope === 'document' ||
     tg.range !== undefined
   if (!hasCondition) return `${where}: target requires at least one condition`
   return null
@@ -285,6 +310,12 @@ const isNumberOrNull = (v: unknown) => v === null || (typeof v === 'number' && N
 /** a present number must be positive; null (= clear) passes */
 const isPositiveOrNull = (v: unknown) =>
   v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0)
+/** Word's w:sz range is 2..3276 half-points. */
+export const MIN_FONT_SIZE_PT = 1
+export const MAX_FONT_SIZE_PT = 1638
+const isFontSizeOrNull = (v: unknown) =>
+  v === null ||
+  (typeof v === 'number' && Number.isFinite(v) && v >= MIN_FONT_SIZE_PT && v <= MAX_FONT_SIZE_PT)
 const isStringOrNull = (v: unknown) => v === null || typeof v === 'string'
 
 function validateFontFields(op: Op, where: string): string | null {
@@ -298,8 +329,8 @@ function validateFontFields(op: Op, where: string): string | null {
   if (op.highlight !== undefined && !isStringOrNull(op.highlight)) {
     return `${where}: highlight must be a color name / hex string or null`
   }
-  if (op.fontSize !== undefined && !isPositiveOrNull(op.fontSize)) {
-    return `${where}: fontSize must be a positive number of points (or null to clear)`
+  if (op.fontSize !== undefined && !isFontSizeOrNull(op.fontSize)) {
+    return `${where}: fontSize must be ${MIN_FONT_SIZE_PT}-${MAX_FONT_SIZE_PT}pt (or null to clear)`
   }
   if (op.fontFamily !== undefined && !isStringOrNull(op.fontFamily)) {
     return `${where}: fontFamily must be a string or null`
@@ -331,8 +362,14 @@ function validateParagraphFields(op: Op, where: string): string | null {
   ) {
     return `${where}: align must be left / center / right / justify (or null)`
   }
+  if (
+    op.lineSpacing !== undefined &&
+    !isNumberOrNull(op.lineSpacing) &&
+    parseExactLineTwips(op.lineSpacing) === undefined
+  ) {
+    return `${where}: lineSpacing must be a multiple (e.g. 1.5), an exact positive length (e.g. "30pt"), or null`
+  }
   for (const k of [
-    'lineSpacing',
     'indentLeft',
     'indentRight',
     'indentFirstLine',
@@ -354,10 +391,32 @@ function validateParagraphFields(op: Op, where: string): string | null {
       return `${where}: borders must be a subset of "tblr" (or null)`
     }
   }
+  if (op.tabs !== undefined) {
+    const error = validateTabs(op.tabs, where)
+    if (error) return error
+  }
   if (present(op, PARA_KEYS).length === 0) {
     return `${where}: give at least one paragraph field (${PARA_KEYS.join(', ')})`
   }
   return null
+}
+
+/** the paragraph's tabStops attr with its own stops replaced; display-only (style-inherited,
+ *  w:ptab) entries survive except where a new stop or a clear sits at their position */
+function mergeTabStopsAttr(existing: unknown, direct: TabStop[]): string {
+  let displayOnly: TabStop[] = []
+  if (typeof existing === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(existing)
+      if (Array.isArray(parsed))
+        displayOnly = (parsed as TabStop[]).filter((s) => s.inherited || s.rel)
+    } catch {
+      /* malformed attr: no display-only stops */
+    }
+  }
+  const taken = new Set(direct.map((s) => s.pos))
+  const kept = displayOnly.filter((s) => !taken.has(s.pos))
+  return JSON.stringify([...direct, ...kept].sort((a, b) => a.pos - b.pos))
 }
 
 function validateAfterBlockIndex(op: Op, where: string): string | null {
@@ -399,7 +458,7 @@ function matchTarget(doc: PmDocNode, target: Target, sel: SelRange): TopBlock[] 
   return topLevelBlocks(doc).filter((b) => {
     if (target.blockIndexes && !target.blockIndexes.includes(b.index)) return false
     if (target.nodeType === 'image') {
-      if (b.node.type.name !== 'docProtected' || b.node.attrs.blockType !== 'image') return false
+      if (!isImageBlock(b.node) && !isPictureParagraph(b.node)) return false
     } else if (target.nodeType === 'table') {
       if (b.node.type.name !== 'docTable') return false
     } else if (target.nodeType && b.node.type.name !== target.nodeType) {
@@ -536,6 +595,8 @@ function applyParagraphPatch(
     }
     for (const p of paragraphsIn(b, scoped)) {
       const attrs = { ...p.node.attrs, ...patch }
+      if (Array.isArray(patch.tabStops))
+        attrs.tabStops = mergeTabStopsAttr(p.node.attrs.tabStops, patch.tabStops as TabStop[])
       const dirty = Object.keys(patch).some((k) => attrs[k] !== p.node.attrs[k])
       if (!dirty) continue
       tr.setNodeMarkup(p.pos, undefined, changedAttrs(ctx, attrs))
@@ -610,6 +671,12 @@ function runSetFont(op: Op, env: RunEnv): OpResult {
   const matched = matchTarget(tr.doc, targetOf(op), sel)
   const boolKeys = present(op, Object.keys(BOOL_MARK_TYPES))
   const markPatch = buildTextMarkPatch(op)
+  const clips = ctx.approvedClips?.get(op)
+  if (clips) {
+    for (const key of ['bold', 'italic']) {
+      if (op[key] !== undefined) markPatch[key + 'Off'] = op[key] === false ? true : null
+    }
+  }
   let changed = 0
   let skippedProtected = 0
   for (const b of matched) {
@@ -621,7 +688,12 @@ function runSetFont(op: Op, env: RunEnv): OpResult {
     const contentFrom = b.pos + 1
     const from = b.clip?.from ?? contentFrom
     const to = b.clip?.to ?? contentFrom + b.node.content.size
-    if (from < to) applyFontRange(env, op, boolKeys, markPatch, from, to, b.node, contentFrom)
+    if (clips) {
+      for (const clip of clips) {
+        const lo = Math.max(from, clip.from), hi = Math.min(to, clip.to)
+        if (lo < hi) applyFontRange(env, op, boolKeys, markPatch, lo, hi, b.node, contentFrom)
+      }
+    } else if (from < to) applyFontRange(env, op, boolKeys, markPatch, from, to, b.node, contentFrom)
     const after = tr.doc.nodeAt(b.pos)
     if (after && !after.eq(before)) {
       changed++
@@ -631,11 +703,24 @@ function runSetFont(op: Op, env: RunEnv): OpResult {
   return { op: 'setFont', matched: matched.length, changed, skippedProtected }
 }
 
+/** the line-spacing attr triple: an exact length sets the exact rule, a multiple (or null) drops any fixed rule */
+function lineSpacingPatch(value: unknown): Record<string, unknown> {
+  const exact = parseExactLineTwips(value)
+  if (exact !== undefined) return { lineSpacing: null, lineRule: 'exact', lineRawTwips: exact }
+  return { lineSpacing: (value as number | null) ?? null, lineRule: null, lineRawTwips: null }
+}
+
 function runSetParagraphFormat(op: Op, env: RunEnv): OpResult {
   const patch: Record<string, unknown> = {}
   for (const k of present(op, PARA_KEYS)) {
-    if (k === 'shadingFill') patch.shadingFill = normalizeHex(op.shadingFill, op.op, 'shadingFill')
-    else if (k === 'pageBreakBefore') patch.pageBreakBefore = op.pageBreakBefore === true
+    if (k === 'shadingFill') {
+      // a plain fill: the pattern a file put behind the old one goes with it
+      patch.shadingFill = normalizeHex(op.shadingFill, op.op, 'shadingFill')
+      patch.shadingPattern = null
+      patch.shadingDisplay = null
+    } else if (k === 'pageBreakBefore') patch.pageBreakBefore = op.pageBreakBefore === true
+    else if (k === 'tabs') patch.tabStops = tabSpecsToStops(op.tabs as TabSpec[] | null)
+    else if (k === 'lineSpacing') Object.assign(patch, lineSpacingPatch(op.lineSpacing))
     else patch[k] = op[k] ?? null
   }
   return applyParagraphPatch(env, op, patch)
@@ -724,6 +809,40 @@ function runStepHangingIndent(op: Op, env: RunEnv): OpResult {
   return { op: 'stepHangingIndent', matched: matched.length, changed, skippedProtected: 0 }
 }
 
+/** UI: Paragraph dialog outline level — a direct w:outlineLvl, the style stays (Word never restyles for it) */
+function runSetOutlineLevel(op: Op, env: RunEnv): OpResult {
+  const { tr, schema, ctx, sel } = env
+  const level = Number(op.level)
+  const target = targetOf(op)
+  const matched = matchTarget(tr.doc, target, sel)
+  const scoped = scopedRange(target, sel)
+  let changed = 0
+  let skippedProtected = 0
+  for (const b of matched) {
+    if (b.node.type.name === 'docProtected') {
+      skippedProtected++
+      continue
+    }
+    for (const p of paragraphsIn(b, scoped)) {
+      const name = p.node.type.name
+      const isHeading = name === 'docHeading'
+      // a styled heading's level belongs to its style; list items have no level slot
+      if (isHeading ? !p.node.attrs.outlineOnly : name !== 'docParagraph') continue
+      if (level === 0) {
+        if (!isHeading) continue
+        const { level: _l, outlineOnly: _o, ...rest } = p.node.attrs
+        tr.setNodeMarkup(p.pos, schema.nodes.docParagraph, changedAttrs(ctx, rest))
+      } else {
+        if (isHeading && Number(p.node.attrs.level) === level) continue
+        const attrs = { ...p.node.attrs, level, outlineOnly: true }
+        tr.setNodeMarkup(p.pos, schema.nodes.docHeading, changedAttrs(ctx, attrs))
+      }
+      changed++
+    }
+  }
+  return { op: 'setOutlineLevel', matched: matched.length, changed, skippedProtected }
+}
+
 function runSetHeadingLevel(op: Op, env: RunEnv): OpResult {
   const { tr, schema, ctx, sel } = env
   const level = Number(op.level)
@@ -748,12 +867,19 @@ function runSetHeadingLevel(op: Op, env: RunEnv): OpResult {
   return { op: 'setHeadingLevel', matched: matched.length, changed, skippedProtected }
 }
 
+/** a character span is in play when it lies inside the top block's clip and, for nested paragraphs, inside the scoped range (a caret-only scope leaves the block whole, as matchTarget does) */
+function insideScope(b: TopBlock, scoped: SelRange | null, from: number, to: number): boolean {
+  if (!insideClip(b, from, to)) return false
+  if (!scoped || b.node.isTextblock || scoped.from === scoped.to) return true
+  return from >= scoped.from && to <= scoped.to
+}
+
 function runFindReplace(op: Op, env: RunEnv): OpResult {
   const { tr, schema, ctx, sel } = env
   const find = String(op.find)
   const replace = String(op.replace ?? '')
   const matchCase = op.matchCase !== false
-  const needle = matchCase ? find : find.toLowerCase()
+  const scoped = op.target ? scopedRange(targetOf(op), sel) : null
   const blocks = op.target ? matchTarget(tr.doc, targetOf(op), sel) : topLevelBlocks(tr.doc)
   const replacements: Array<{ from: number; to: number; marks: PmDocNode['marks'] }> = []
   const touchedIndexes = new Set<number>()
@@ -766,22 +892,37 @@ function runFindReplace(op: Op, env: RunEnv): OpResult {
       continue
     }
     const blockDeleted = isTrackedDeleted(b.node)
-    b.node.forEach((child, offset) => {
-      if (!child.isText || !child.text) return
-      const struck = blockDeleted || child.marks.some((m) => m.type.name === 'del')
-      const hay = matchCase ? child.text : child.text.toLowerCase()
-      let at = hay.indexOf(needle)
-      while (at !== -1) {
-        const from = b.pos + 1 + offset + at
-        if (struck) {
+    for (const p of paragraphsIn(b, scoped)) {
+      const deleted = blockDeleted || isTrackedDeleted(p.node)
+      for (const hit of literalMatches(p.node, find, matchCase)) {
+        const from = p.pos + 1 + hit.from
+        const to = p.pos + 1 + hit.to
+        if (!insideScope(b, scoped, from, to)) continue
+        if (deleted || hit.runs.some(({ node }) => node.marks.some(m => m.type.name === 'del'))) {
           skippedDeleted++
-        } else if (insideClip(b, from, from + needle.length)) {
-          replacements.push({ from, to: from + needle.length, marks: child.marks })
-          touchedIndexes.add(b.index)
+          continue
         }
-        at = hay.indexOf(needle, at + needle.length)
+        // Do not merge an insertion, comment or link into another span, or
+        // pull accepted text into a pending revision. Ordinary formatting
+        // follows the first run, as in GenOffice.
+        const first = hit.runs[0].node
+        const boundaries = (node: PmDocNode) => node.marks.filter(m =>
+          /^(ins|link|comment|field|move)/i.test(m.type.name))
+        const initial = boundaries(first)
+        if (hit.runs.some(({ node }) => withheld(node))) {
+          throw new Error('findReplace would overwrite withheld text')
+        }
+        if (hit.runs.some(({ node }) => {
+          const marks = boundaries(node)
+          return marks.length !== initial.length || marks.some((m, i) => !m.eq(initial[i]))
+        })) {
+          skippedProtected++
+          continue
+        }
+        replacements.push({ from, to, marks: first.marks })
+        touchedIndexes.add(b.index)
       }
-    })
+    }
   }
 
   // apply back-to-front so earlier positions stay valid
@@ -804,12 +945,30 @@ function runFindReplace(op: Op, env: RunEnv): OpResult {
   }
 }
 
+/** does this text node currently carry the color / size the op asks to match? */
+function runStyleMatches(child: PmDocNode, op: Op): boolean {
+  const ts = child.marks.find((m) => m.type.name === 'docTextStyle')
+  if (op.matchColor !== undefined) {
+    const raw = ts?.attrs.color
+    const have = typeof raw === 'string' && raw && raw !== 'auto' ? raw.toUpperCase() : null
+    const want = op.matchColor === 'auto' ? null : normalizeHex(op.matchColor, op.op, 'matchColor')
+    if (have !== want) return false
+  }
+  if (op.matchFontSize !== undefined) {
+    const have = typeof ts?.attrs.sizeHalfPoints === 'number' ? ts.attrs.sizeHalfPoints : null
+    const want =
+      op.matchFontSize === 'default' ? null : Math.round((op.matchFontSize as number) * 2)
+    if (have !== want) return false
+  }
+  return true
+}
+
 function runSetMatchedFont(op: Op, env: RunEnv): OpResult {
   const { tr, ctx, sel } = env
-  const text = String(op.text)
+  const text = typeof op.text === 'string' ? op.text : null
   const matchCase = op.matchCase !== false
-  const needle = matchCase ? text : text.toLowerCase()
   const blocks = op.target ? matchTarget(tr.doc, targetOf(op), sel) : topLevelBlocks(tr.doc)
+  const scoped = op.target ? scopedRange(targetOf(op), sel) : null
   const boolKeys = present(op, Object.keys(BOOL_MARK_TYPES))
   const markPatch = buildTextMarkPatch(op)
   const touched = new Set<number>()
@@ -819,29 +978,45 @@ function runSetMatchedFont(op: Op, env: RunEnv): OpResult {
 
   for (const b of blocks) {
     if (b.node.type.name === 'docProtected') {
-      if (blockText(b.node).includes(text)) skippedProtected++
+      if (text === null || blockText(b.node).includes(text)) skippedProtected++
       continue
     }
     const blockDeleted = isTrackedDeleted(b.node)
-    const contentFrom = b.pos + 1
-    b.node.forEach((child, offset) => {
-      if (!child.isText || !child.text) return
-      const struck = blockDeleted || child.marks.some((m) => m.type.name === 'del')
-      const hay = matchCase ? child.text : child.text.toLowerCase()
-      let at = hay.indexOf(needle)
-      while (at !== -1) {
-        const from = contentFrom + offset + at
-        const to = from + needle.length
-        if (struck) {
+    for (const p of paragraphsIn(b, scoped)) {
+      const deleted = blockDeleted || isTrackedDeleted(p.node)
+      const contentFrom = p.pos + 1
+      function style(from: number, to: number, runs: {node: PmDocNode}[]) {
+        if (from >= to || !insideScope(b, scoped, from, to)) return
+        if (runs.some(({node}) => !runStyleMatches(node, op))) return
+        if (deleted || runs.some(({node}) => node.marks.some(m => m.type.name === 'del'))) {
           skippedDeleted++
-        } else if (insideClip(b, from, to)) {
-          applyFontRange(env, op, boolKeys, markPatch, from, to, b.node, contentFrom)
-          styledCount++
-          touched.add(b.index)
+          return
         }
-        at = hay.indexOf(needle, at + needle.length)
+        if (runs.some(({node}) => withheld(node))) {
+          skippedProtected++
+          return
+        }
+        applyFontRange(env, op, boolKeys, markPatch, from, to, p.node, contentFrom)
+        styledCount++
+        touched.add(b.index)
       }
-    })
+      if (text !== null) {
+        for (const hit of literalMatches(p.node, text, matchCase, op.within as string | undefined)) {
+          style(contentFrom + hit.from, contentFrom + hit.to, hit.runs)
+        }
+      } else {
+        // A style-only match may be clipped to part of a single run.
+        p.node.forEach((node, offset) => {
+          if (!node.isText) return
+          let from = contentFrom + offset, to = from + node.nodeSize
+          if (scoped && scoped.from !== scoped.to) {
+            from = Math.max(from, scoped.from)
+            to = Math.min(to, scoped.to)
+          }
+          style(from, to, [{node}])
+        })
+      }
+    }
   }
   // mark steps never shift positions, so block offsets are still valid here
   for (const b of topLevelBlocks(tr.doc)) {
@@ -976,49 +1151,228 @@ function runClearList(op: Op, env: RunEnv): OpResult {
   return { op: 'clearList', matched: matched.length, changed, skippedProtected }
 }
 
+/** the size an image op asks for, the side it leaves out following in proportion; null when it asks for none it can give */
+function imageOpSize(op: Op, curW: number | null, curH: number | null) {
+  const wantW = (op.widthPx as number | null | undefined) ?? null
+  const wantH = (op.heightPx as number | null | undefined) ?? null
+  if (wantW && wantH) return { w: Math.round(wantW), h: Math.round(wantH) }
+  // a lone dimension with unknown original size cannot be scaled and is skipped
+  if (!curW || !curH) return null
+  if (wantW) return { w: Math.round(wantW), h: Math.round((wantW * curH) / curW) }
+  if (wantH) return { w: Math.round((wantH * curW) / curH), h: Math.round(wantH) }
+  return null
+}
+
+const dirtyAttrs = (next: Record<string, unknown>, was: Record<string, unknown>): boolean =>
+  Object.keys(next).some((k) => next[k] !== was[k])
+
+/** Word stores a floating picture's side in its anchor, separate from paragraph alignment. */
+function setPictureWrap(attrs: Record<string, unknown>, op: Op) {
+  if (op.wrap === undefined) return
+  if (attrs.imageAnchorLocked || (!attrs.genImage && attrs.imageDrawingId == null)) {
+    throw new Error('Changing wrap requires an unlocked standalone body picture with a unique drawing id')
+  }
+  const previous = attrs.imageWrap as ImageWrap | null
+  const side = op.align ?? (previous?.endsWith('-right') ? 'right' : 'left')
+  let wrap: ImageWrap | null
+  switch (op.wrap) {
+    case 'inline': wrap = null; break
+    case 'topAndBottom': wrap = 'topBottom'; break
+    case 'inFront': wrap = 'front'; break
+    case 'behind': wrap = 'behind'; break
+    default: wrap = (String(op.wrap) + '-' + side) as ImageWrap
+  }
+  if (wrap === previous && (op.align == null || !wrap || (
+    attrs.imageOffsetXEmu == null && attrs.imagePosH == null
+  ))) return
+  // A new preset supersedes a dragged position. Do not let old page offsets
+  // take precedence over the requested side, including on the first save.
+  Object.assign(attrs, {
+    imageWrap: wrap, imagePosH: null, imagePosV: null,
+    imageOffsetXEmu: null, imageOffsetYEmu: null, imageRelH: null, imageRelV: null,
+    imageBand: false,
+  })
+}
+
 function runSetImageProperties(op: Op, env: RunEnv): OpResult {
-  const { tr, sel } = env
-  const matched = matchTarget(tr.doc, targetOf(op), sel)
+  const { tr, sel, ctx } = env
+  const target = targetOf(op)
+  let matched = matchTarget(tr.doc, target, sel).filter(
+    ({ node }) => !isWithheldPicture(node) && !isTrackedDeleted(node),
+  )
+  if (op.imageNumber !== undefined) {
+    const block = matched[Number(op.imageNumber) - 1]
+    if (!block) throw new Error('No standalone body picture at this imageNumber')
+    matched = [block]
+  }
+  const altText = op.altText === undefined ? undefined : String(op.altText ?? '').trim()
+  const only = op.pictureIndex as number | undefined
   let changed = 0
   for (const b of matched) {
-    if (b.node.type.name !== 'docProtected' || b.node.attrs.blockType !== 'image') continue
-    const attrs: Record<string, unknown> = { ...b.node.attrs }
-    if (op.align !== undefined) attrs.imageAlign = op.align ?? null
-    const wantW = (op.widthPx as number | null | undefined) ?? null
-    const wantH = (op.heightPx as number | null | undefined) ?? null
-    const curW = Number(b.node.attrs.imageWidthPx) || null
-    const curH = Number(b.node.attrs.imageHeightPx) || null
-    if (wantW && wantH) {
-      attrs.imageWidthPx = Math.round(wantW)
-      attrs.imageHeightPx = Math.round(wantH)
-    } else if (wantW && curW && curH) {
-      attrs.imageWidthPx = Math.round(wantW)
-      attrs.imageHeightPx = Math.round((wantW * curH) / curW)
-    } else if (wantH && curW && curH) {
-      attrs.imageHeightPx = Math.round(wantH)
-      attrs.imageWidthPx = Math.round((wantH * curW) / curH)
+    if (isImageBlock(b.node)) {
+      if (only) continue
+      const attrs: Record<string, unknown> = { ...b.node.attrs }
+      setPictureWrap(attrs, op)
+      if (op.align !== undefined && (op.wrap === undefined || op.wrap === 'inline')) {
+        attrs.imageAlign = op.align ?? null
+      }
+      if (altText !== undefined) attrs.imageAlt = altText || null
+      const size = imageOpSize(
+        op,
+        Number(b.node.attrs.imageWidthPx) || null,
+        Number(b.node.attrs.imageHeightPx) || null,
+      )
+      if (size) {
+        attrs.imageWidthPx = size.w
+        attrs.imageHeightPx = size.h
+      }
+      if (!dirtyAttrs(attrs, b.node.attrs)) continue
+      tr.setNodeMarkup(b.pos, undefined, attrs)
+      changed++
+      continue
     }
-    // save-side patching needs both dimensions; a lone dimension with unknown
-    // original size cannot be scaled and is skipped
-    const dirty = Object.keys(attrs).some((k) => attrs[k] !== b.node.attrs[k])
-    if (!dirty) continue
-    tr.setNodeMarkup(b.pos, undefined, attrs)
-    changed++
+    if (b.node.type.name === 'docProtected') continue
+    if (op.wrap !== undefined) {
+      if (op.wrap !== 'inline' || !isPictureParagraph(b.node)) {
+        throw new Error('Floating layout requires a standalone drawing')
+      }
+    }
+    // a picture among text moves with its paragraph only when the op names that block
+    const aligns = op.align !== undefined && (isPictureParagraph(b.node) || !!target.blockIndexes)
+    shownPictures(b.node).forEach(({ node, offset }, i) => {
+      if (only !== undefined && i !== only) return
+      const pos = b.pos + 1 + offset
+      if (!insideClip(b, pos, pos + node.nodeSize)) return
+      const attrs: Record<string, unknown> = { ...node.attrs }
+      const size = imageOpSize(
+        op,
+        Number(node.attrs.widthPx) || null,
+        Number(node.attrs.heightPx) || null,
+      )
+      if (size) {
+        attrs.widthPx = size.w
+        attrs.heightPx = size.h
+      }
+      const xml = String(node.attrs.xml ?? '')
+      // a picture inserted in this session gets its drawing, and the text with it, on save
+      const alt = node.attrs.altText ?? (xml ? runPictureAltOf(xml) : '')
+      if (altText !== undefined && alt === null) throw new Error('Unsupported picture alt text')
+      if (altText !== undefined && altText !== alt) attrs.altText = altText
+      let touched = dirtyAttrs(attrs, node.attrs)
+      if (touched) tr.setNodeMarkup(pos, undefined, attrs)
+      if (aligns) {
+        const $pos = tr.doc.resolve(pos)
+        const align = op.align ?? null
+        if (PARAGRAPH_TYPES.has($pos.parent.type.name) && $pos.parent.attrs.align !== align) {
+          tr.setNodeMarkup(
+            $pos.before(),
+            undefined,
+            changedAttrs(ctx, { ...$pos.parent.attrs, align }),
+          )
+          touched = true
+        }
+      }
+      if (touched) changed++
+    })
   }
   return { op: 'setImageProperties', matched: matched.length, changed, skippedProtected: 0 }
+}
+
+/** Match the SEQ identifier, never a typed prefix or a cached line of another TOC. */
+function isCaptionFor(node: PmDocNode, label: string): boolean {
+  if (!node.isTextblock) return false
+  let found = false
+  node.forEach((child) => {
+    if (child.marks.some((mark) => mark.type.name === 'del')) return
+    for (const mark of child.marks) {
+      if (mark.type.name !== 'instrField') continue
+      const seq = /^\s*SEQ\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(String(mark.attrs.instr ?? ''))
+      if ((seq?.[1] ?? seq?.[2]) === label) found = true
+    }
+  })
+  return found
+}
+
+function refreshToc({ editor, tr, ctx }: RunEnv): OpResult {
+  const layout = ctx.tocLayout?.(editor)
+  const noLayout = 'updateFields TOC: open the document in the editor and wait for current page layout'
+  if (!layout) throw new Error(noLayout)
+  const blocks = topLevelBlocks(tr.doc)
+  const ranges = titleRanges(tr.doc, layout.blocks, true)
+  const original = new Map(layout.blocks.map(b => [b.docxIndex, b.originalXml]))
+  const xmlOf = (node: PmDocNode) =>
+    String(node.attrs.genXml || node.attrs.linkXml || original.get(node.attrs.docxIndex) || '')
+  const count = blocks.filter(({ node }) =>
+    /<w:instrText\b[^>]*>\s*TOC\b/i.test(xmlOf(node))).length
+  if (!ranges.length || ranges.length !== count)
+    throw new Error('updateFields TOC: no complete TOC or unsupported field boundaries')
+
+  let matched = 0
+  let changed = 0
+  for (const range of ranges) {
+    if (range.locked) throw new Error('updateFields TOC: locked TOC')
+    const instr = range.instr.replace(/&quot;/g, '"')
+    const caption = /\\c\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(instr)
+    const label = caption?.[1] ?? caption?.[2]
+    if (/\\[^bchozu]/i.test(instr) || (/\\c/i.test(instr) && !label))
+      throw new Error('updateFields TOC: unsupported TOC switches')
+    const { from, to } = tocLevels(instr)
+    const bounds = tocSourceBounds(tr.doc, layout.blocks, instr)
+    if (!bounds) throw new Error('updateFields TOC: missing or unsupported source bookmark')
+    const sources = blocks.filter(({ node, pos }) => {
+      if (pos < bounds.from || pos >= bounds.to) return false
+      if (label ? !isCaptionFor(node, label) : node.type.name !== 'docHeading') return false
+      const level = Number(node.attrs.level) || 1
+      return (label || (level >= from && level <= to)) && liveText(node).trim()
+    })
+    const lines = blocks.filter(({ pos }) => pos >= range.from && pos < range.to)
+    const stale = 'updateFields TOC: entries do not match current headings or SEQ captions'
+    if (!sources.length || lines.length !== sources.length) throw new Error(stale)
+    lines.forEach(({ node, pos }, i) => {
+      const display = node.attrs.fieldDisplay
+      const source = sources[i]
+      if (display?.kind !== 'tocLine' || display.deleted ||
+          display.left?.trim() !== liveText(source.node).trim()) throw new Error(stale)
+      const xml = xmlOf(node)
+      if (/\bw:fldLock\s*=\s*["'](?:1|on|true)["']/i.test(xml) ||
+          patchFieldParagraphXml(xml, { right: 'probe' }) === xml)
+        throw new Error('updateFields TOC: locked or unsupported page slot')
+      const right = layout.pageAt(source.pos)
+      if (!right?.trim()) throw new Error(noLayout)
+      matched++
+      if (display.right === right) return
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, fieldDisplay: { ...display, right } })
+      changed++
+    })
+  }
+  return { op: 'updateFields', matched, changed, skippedProtected: 0 }
 }
 
 function runInsertToc(op: Op, env: RunEnv): OpResult {
   const { tr, schema } = env
   const afterBlockIndex = Number(op.afterBlockIndex)
+  const captionLabel = op.captionLabel as string | undefined
+  const levels = op.levels as number | undefined
   const blocks = topLevelBlocks(tr.doc)
+  const range = op.sourceRange as TocSourceRange | undefined
+  const start = range?.startBlockIndex ?? 0
+  const end = range?.endBlockIndex ?? blocks.length - 1
+  if (range && (start >= blocks.length || end >= blocks.length))
+    throw new Error('insertToc: sourceRange out of range')
+  if (range && afterBlockIndex >= start && afterBlockIndex < end)
+    throw new Error('insertToc: place the TOC outside sourceRange')
+  const bookmark = range ? newTocBookmark() : null
   const entries: TocEntry[] = []
-  for (const b of blocks) {
-    if (b.node.type.name === 'docHeading' && b.node.textContent.trim()) {
-      entries.push({ level: Number(b.node.attrs.level) || 1, text: b.node.textContent })
-    }
+  for (const { node, index } of blocks) {
+    if (index < start || index > end) continue
+    if (captionLabel ? !isCaptionFor(node, captionLabel) : node.type.name !== 'docHeading') continue
+    const level = captionLabel ? 1 : Number(node.attrs.level) || 1
+    if (levels && level > levels) continue
+    const text = liveText(node)
+    if (text.trim()) entries.push({ level, text })
   }
   if (entries.length === 0) {
+    if (captionLabel) throw new Error('insertToc: no editable SEQ captions for ' + captionLabel)
     throw new Error(
       'insertToc: the document has no headings (levels 1-6), cannot generate a table of contents',
     )
@@ -1028,18 +1382,40 @@ function runInsertToc(op: Op, env: RunEnv): OpResult {
   }
   // one protected block per TOC line (same shape as the ribbon's TOC button);
   // the begin fldChar is dirty so Word recalculates page numbers on open
-  const nodes = generateTocFieldXml(entries).map((xml, i) =>
-    schema.nodes.docProtected.create({
+  const nodes = generateTocFieldXml(entries).map((xml, i) => {
+    if (captionLabel) {
+      // Same TableofFigures style and native field switches as FigureTableControls.
+      const instruction = ' TOC \\h \\z \\c "' + captionLabel + '" '
+      xml = xml.replace('w:val="TOC1"', 'w:val="TableofFigures"')
+        .replace(/(<w:instrText\b[^>]*>)[^<]*/, (_, open) => open + instruction)
+    } else if (levels) {
+      // Keep the requested range even if a new draft only has level-one headings.
+      xml = xml.replace(/\\o "1-\d"/, '\\o "1-' + levels + '"')
+    }
+    if (bookmark && i === 0)
+      xml = xml.replace(' TOC ', ' TOC \\b "' + bookmark.name + '" ')
+    return schema.nodes.docProtected.create({
       docxIndex: null,
       blockType: 'passthrough',
       label: 'TOC field',
+      ...(captionLabel ? { styleId: 'TableofFigures' } : {}),
       genXml: xml,
       fieldDisplay: { kind: 'tocLine', left: entries[i].text, right: '', level: entries[i].level },
-    }),
-  )
+    })
+  })
   const pos =
     afterBlockIndex === -1 ? 0 : blocks[afterBlockIndex].pos + blocks[afterBlockIndex].node.nodeSize
-  tr.insert(pos, nodes)
+  // Insert from right to left using the original block offsets. At a shared
+  // boundary the TOC itself always stays outside the bookmark.
+  if (bookmark) {
+    const marker = (genXml: string) => schema.nodes.docProtected.create({
+      docxIndex: null, blockType: 'passthrough', invisibleMarker: true, genXml,
+    })
+    if (afterBlockIndex >= end) tr.insert(pos, nodes)
+    tr.insert(blocks[end].pos + blocks[end].node.nodeSize, marker(bookmark.end))
+    tr.insert(blocks[start].pos, marker(bookmark.start))
+    if (afterBlockIndex < start) tr.insert(pos, nodes)
+  } else tr.insert(pos, nodes)
   return { op: 'insertToc', matched: entries.length, changed: nodes.length, skippedProtected: 0 }
 }
 
@@ -1061,15 +1437,37 @@ register({
 
 register({
   name: 'setMatchedFont',
-  signature: `{ op: "setMatchedFont", text, matchCase?, target?, ${FONT_SIGNATURE_FIELDS} }  // character-level: styles only the occurrences of text (not the whole block); target narrows the scanned blocks, omitted = whole document`,
-  keys: ['text', 'matchCase', ...FONT_KEYS],
+  signature: `{ op: "setMatchedFont", text?, within?, matchCase?, matchColor?: "#RRGGBB"|"auto", matchFontSize?: pt|"default", target?, ${FONT_SIGNATURE_FIELDS} }  // character-level: styles only the runs that match (not the whole block) — occurrences of text, and/or runs currently in matchColor / at matchFontSize (as shown by read_blocks spans); give at least one of text / matchColor / matchFontSize; target narrows the scanned blocks, omitted = whole document (table cells included). Optional within limits text matches to a literal phrase, e.g. text:"2", within:"TiO2", baseline:"subscript"`,
+  keys: ['text', 'within', 'matchCase', 'matchColor', 'matchFontSize', ...FONT_KEYS],
   target: 'optional',
   validate(op, where) {
     const shape = validateShape(op, this, where)
     if (shape) return shape
-    if (typeof op.text !== 'string' || op.text === '') return `${where}: text must not be empty`
+    if (op.text !== undefined && (typeof op.text !== 'string' || op.text === ''))
+      return `${where}: text must not be empty`
     if (op.matchCase !== undefined && typeof op.matchCase !== 'boolean') {
       return `${where}: matchCase must be a boolean`
+    }
+    if (op.within !== undefined) {
+      if (typeof op.within !== 'string' || typeof op.text !== 'string' || !op.within) {
+        return where + ': within requires a non-empty literal phrase and text'
+      }
+      const fold = op.matchCase === false ? foldPerUnit : (s: string) => s
+      if (!fold(op.within).includes(fold(op.text))) return where + ': within must contain text'
+    }
+    if (op.matchColor !== undefined && op.matchColor !== 'auto') {
+      const error = checkHex(op.matchColor, where, 'matchColor')
+      if (error) return error
+    }
+    if (
+      op.matchFontSize !== undefined &&
+      op.matchFontSize !== 'default' &&
+      !(typeof op.matchFontSize === 'number' && isFontSizeOrNull(op.matchFontSize))
+    ) {
+      return `${where}: matchFontSize must be ${MIN_FONT_SIZE_PT}-${MAX_FONT_SIZE_PT}pt or "default" (runs without an explicit size)`
+    }
+    if (op.text === undefined && op.matchColor === undefined && op.matchFontSize === undefined) {
+      return `${where}: give text, matchColor or matchFontSize (what to match)`
     }
     return validateFontFields(op, where)
   },
@@ -1079,7 +1477,7 @@ register({
 register({
   name: 'setParagraphFormat',
   signature:
-    '{ op: "setParagraphFormat", target, align?: "left"|"center"|"right"|"justify"|null, lineSpacing?, indentLeft?, indentRight?, indentFirstLine?, spaceBefore?, spaceAfter?, pageBreakBefore?: boolean, shadingFill?: "#RRGGBB"|null, borders?: subset of "tblr"|null }  // paragraph format of the targeted blocks (whole blocks, even for a partial selection); lengths in twips, lineSpacing as a multiple; indentFirstLine positive = first-line indent, negative = hanging; a two-character CJK indent ≈ font size in pt × 40 twips',
+    '{ op: "setParagraphFormat", target, align?: "left"|"center"|"right"|"justify"|null, lineSpacing?, indentLeft?, indentRight?, indentFirstLine?, spaceBefore?, spaceAfter?, pageBreakBefore?: boolean, shadingFill?: "#RRGGBB"|null, borders?: subset of "tblr"|null, tabs?: [{ pos: twips|"6.5in", align?: "left"|"center"|"right"|"decimal"|"bar", leader?: "none"|"dot"|"hyphen"|"underscore"|"middleDot", clear?: true }]|null }  // paragraph format of the targeted blocks (whole blocks, even for a partial selection); lengths in twips; lineSpacing is a number = multiple of single spacing (1.5) or a length string = exact line height ("30pt"), null clears it; indentFirstLine positive = first-line indent, negative = hanging; a two-character CJK indent ≈ font size in pt × 40 twips; tabs replaces the paragraph\'s own stops ([] / null clears them, clear: true cancels a style stop); a tab character in HTML is <span data-tab></span>',
   keys: PARA_KEYS,
   target: 'required',
   validate(op, where) {
@@ -1107,7 +1505,7 @@ register({
 register({
   name: 'findReplace',
   signature:
-    '{ op: "findReplace", find, replace, matchCase?, target? }  // plain-text find & replace inside runs (no cross-block matching); the replacement keeps the matched text\'s formatting — the right op for small in-place fixes; target narrows the scanned blocks (blockIndexes / scope:"selection" / nodeType), omitted = whole document',
+    '{ op: "findReplace", find, replace, matchCase?, target? }  // plain-text find & replace across runs within a paragraph (no cross-block matching); the replacement keeps the matched text\'s formatting — the right op for small in-place fixes; target narrows the scanned blocks (blockIndexes / scope:"selection" / nodeType), omitted = whole document',
   keys: ['find', 'replace', 'matchCase'],
   target: 'optional',
   validate(op, where) {
@@ -1188,7 +1586,7 @@ register({
 register({
   name: 'setImageProperties',
   signature:
-    '{ op: "setImageProperties", target, widthPx?, heightPx?, align?: "left"|"center"|"right"|null }  // image blocks only (target nodeType "image"); giving one dimension scales the other proportionally',
+    '{ op: "setImageProperties", target, widthPx?, heightPx?, align?: "left"|"center"|"right"|null, altText?, pictureIndex?, imageNumber?, wrap? }  // pictures of the matched blocks: image blocks and paragraphs holding only a picture (target nodeType "image"), and pictures in a line of text (name their block with blockIndexes; pictureIndex is the I of doc:B.I, omitted = every picture of the block; align then aligns that paragraph); giving one dimension scales the other proportionally; altText null or "" clears it. For standalone body images only, wrap is inline/square/tight/through/topAndBottom/behind/inFront. A preset replaces prior offsets. imageNumber is 1-based with target {nodeType:"image"} only.',
   keys: IMAGE_KEYS,
   target: 'required',
   validate(op, where) {
@@ -1206,8 +1604,38 @@ register({
     ) {
       return `${where}: align must be left / center / right (or null)`
     }
-    if (present(op, IMAGE_KEYS).length === 0) {
-      return `${where}: give at least one of ${IMAGE_KEYS.join(', ')}`
+    if (op.altText !== undefined && op.altText !== null && typeof op.altText !== 'string') {
+      return `${where}: altText must be a string (or null)`
+    }
+    if (
+      op.pictureIndex !== undefined &&
+      !(Number.isInteger(op.pictureIndex) && Number(op.pictureIndex) >= 0)
+    ) {
+      return `${where}: pictureIndex must be a non-negative integer`
+    }
+    if (typeof op.altText === 'string' && /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(op.altText)) {
+      return where + ': invalid XML character in altText'
+    }
+    const target = targetOf(op)
+    const allowed = ['nodeType', 'blockIndexes', 'containsText', 'matchCase', 'headingLevel', 'range', 'scope']
+    if (Object.keys(target).some(k => !allowed.includes(k))) {
+      return where + ': invalid image target field. Put pictureIndex or imageNumber on the op'
+    }
+    if (op.imageNumber !== undefined && (
+      !Number.isSafeInteger(op.imageNumber) || Number(op.imageNumber) < 1 ||
+      target.nodeType !== 'image' || Object.keys(target).length !== 1 || op.pictureIndex !== undefined
+    )) return where + ': imageNumber needs a positive integer and only target {nodeType:"image"}'
+    if (op.wrap !== undefined) {
+      if (!isPictureWrap(op.wrap)) return where + ': invalid picture wrap'
+      if (target.nodeType !== 'image' && !target.blockIndexes?.length) {
+        return where + ': specify an image target or exact block indexes for wrapping'
+      }
+      if (op.align != null && !allowsPictureAlign(op.wrap, op.align as 'left' | 'center' | 'right')) {
+        return where + ': alignment incompatible with wrap'
+      }
+    }
+    if (present(op, IMAGE_SETTINGS).length === 0) {
+      return `${where}: give at least one of ${IMAGE_SETTINGS.join(', ')}`
     }
     return null
   },
@@ -1217,16 +1645,30 @@ register({
 register({
   name: 'insertToc',
   signature:
-    '{ op: "insertToc", afterBlockIndex }  // insert a TOC field after that block (-1 = start of document); entries come from the current headings, Word computes page numbers on open; fails if the document has no headings',
-  keys: ['afterBlockIndex'],
+    '{ op: "insertToc", afterBlockIndex, levels?: 1-9, sourceRange?: {startBlockIndex, endBlockIndex?}, captionLabel?: string }  // insert native TOC (-1 = document start). For headings, sourceRange limits sources to inclusive body blocks (default end = last), excluding front matter. Place TOC outside the range. Re-read indexes after insertion including two hidden bookmark boundaries. Use levels for headings OR captionLabel for the exact editable SEQ identifier, e.g. Figure or Table. Page numbers require layout. Fails without matching entries.',
+  keys: ['afterBlockIndex', 'levels', 'sourceRange', 'captionLabel'],
   target: 'none',
   validate(op, where) {
-    return validateShape(op, this, where) ?? validateAfterBlockIndex(op, where)
+    const error = validateShape(op, this, where) ?? validateAfterBlockIndex(op, where)
+    if (error) return error
+    if (op.levels !== undefined &&
+      (!Number.isInteger(op.levels) || Number(op.levels) < 1 || Number(op.levels) > 9))
+      return where + ': levels must be an integer from 1 to 9'
+    if (op.sourceRange !== undefined && !validTocSourceRange(op.sourceRange))
+      return where + ': invalid sourceRange, expected inclusive nonnegative startBlockIndex and optional endBlockIndex'
+    if (op.captionLabel !== undefined) {
+      if (op.sourceRange !== undefined) return where + ': sourceRange applies to heading TOCs only'
+      if (op.levels !== undefined) return where + ': choose either levels or captionLabel'
+      if (typeof op.captionLabel !== 'string' || !/^[\p{L}][\p{L}\p{M}\p{N}_ -]{0,39}$/u.test(op.captionLabel) ||
+        op.captionLabel !== op.captionLabel.trim())
+        return where + ': invalid SEQ captionLabel'
+    }
+    return null
   },
   apply: runInsertToc,
 })
 
-for (const def of fieldOpDefs({ validateShape, matchTarget, markChanged })) {
+for (const def of fieldOpDefs({ validateShape, matchTarget, markChanged, refreshToc })) {
   register(def)
 }
 
@@ -1260,6 +1702,23 @@ register({
     return null
   },
   apply: runSetParagraphAttrs,
+})
+
+register({
+  name: 'setOutlineLevel',
+  signature: '{ op: "setOutlineLevel", target, level: 0-9 }',
+  keys: ['level'],
+  target: 'required',
+  hidden: true,
+  validate(op, where) {
+    const shape = validateShape(op, this, where)
+    if (shape) return shape
+    if (!Number.isInteger(op.level) || Number(op.level) < 0 || Number(op.level) > 9) {
+      return `${where}: level must be an integer between 0 and 9`
+    }
+    return null
+  },
+  apply: runSetOutlineLevel,
 })
 
 register({
@@ -1316,7 +1775,15 @@ function summarize(results: OpResult[]): string {
   const total = results.reduce((sum, r) => sum + r.changed, 0)
   if (total === 0) {
     const skipped = results.reduce((sum, r) => sum + r.skippedProtected, 0)
-    return skipped > 0 ? t('aiCmdNoneSkipped', { count: skipped }) : t('aiCmdNone')
+    if (skipped > 0) return t('aiCmdNoneSkipped', { count: skipped })
+    // blocks were found but needed no edit: say so, or the model retries other selectors.
+    // deleteBlocks is the only op whose `matched` includes its tracked-deleted targets;
+    // elsewhere skippedDeleted counts hits already left out of `matched`, hence the clamp.
+    const unchanged = results.reduce(
+      (sum, r) => sum + Math.max(0, r.matched - (r.skippedDeleted ?? 0)),
+      0,
+    )
+    return unchanged > 0 ? t('aiCmdNoneUnchanged', { count: unchanged }) : t('aiCmdNone')
   }
   const parts = results.map((r) => {
     let part: string
@@ -1403,7 +1870,9 @@ export function executeOps(editor: Editor, ops: unknown, ctx: OpContext = {}): E
       `${errors.join('\n')}\nNothing was applied (atomic): fix the op(s) and resend the whole batch.`,
     )
   }
-  if (ctx.dryRun) return { ok: true, results: [], summary: '', plan }
+  const toc = planned.some(([op]) => op.op === 'updateFields' && op.scope === 'TOC')
+  if (toc && planned.length !== 1) return failure('updateFields TOC must be the only op in its batch')
+  if (ctx.dryRun && !toc) return { ok: true, results: [], summary: '', plan }
 
   const tr = editor.state.tr
   const schema = editor.schema
@@ -1422,8 +1891,10 @@ export function executeOps(editor: Editor, ops: unknown, ctx: OpContext = {}): E
     return failure(e instanceof Error ? e.message : String(e))
   }
 
+  if (ctx.dryRun) return { ok: true, results: [], summary: '', plan }
   if (tr.steps.length > 0) {
     // intent record for consumers downstream of the Step stream (journal, analytics)
+    if (ctx.source !== 'ui') closeHistory(tr)
     tr.setMeta('docsOps', { source: ctx.source ?? 'ai', ops: planned.map(([op]) => op.op) })
     // route through the TrackChanges recorder so AI format/text edits become
     // reviewable revisions under the AI author (same pipeline as manual edits)
@@ -1454,7 +1925,7 @@ export function executeOps(editor: Editor, ops: unknown, ctx: OpContext = {}): E
 export function runUiOps(editor: Editor, ops: Op[], opts: { focus?: boolean } = {}): boolean {
   const outcome = executeOps(editor, ops, { source: 'ui' })
   if (!outcome.ok) {
-    console.error('runUiOps rejected', outcome.error)
+    console.error('runUiOps rejected: INVALID_INPUT')
     return false
   }
   if (opts.focus !== false) editor.commands.focus()

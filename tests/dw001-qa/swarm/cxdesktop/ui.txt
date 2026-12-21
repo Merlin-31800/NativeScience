@@ -1,0 +1,93 @@
+
+  const until=async(fn,max=120)=>{
+   for(let i=0;i<max;i++){
+    if(await fn())return
+    if(bus.some(e=>e.kind==='probe'&&(e.type==='error'||(e.type==='status_change'&&e.status==='completed'&&!bus.some(r=>r.type==='tool_call_start'&&r.intended)))) )throw Error('Agent failure')
+    await wait(125)
+   }
+   throw Error('Timed out')
+  }
+  let model,modelCount
+  if(live){
+   await click(id('desktop-settings'))
+   await click(id('settings-appearance')+' + button')
+   await click('nav button[title^="Codex"]')
+   await until(()=>read('!!document.querySelector(".mp-login[data-signed-in=true]")'),480)
+   const catalog=await read('window.electronAPI.codexAccount()')
+   assert(catalog.signedIn&&catalog.models.length)
+   model=catalog.defaultModel||catalog.models[0]
+   assert(/^[\w.-]+$/.test(model)&&catalog.models.includes(model))
+   modelCount=catalog.models.length
+   const chooseModel='.mp-codex button[aria-label="使用 '+model+'"]'
+   await read('document.querySelector('+JSON.stringify(chooseModel)+').scrollIntoView({block:"center"})')
+   await wait(220)
+   await click(chooseModel)
+   await until(()=>read('!!document.querySelector(".mp-codex .mp-selected")'))
+   const config=await read('window.electronAPI.getProviderConfig()')
+   const active=config.providers.find(t=>t.id==='codex')
+   assert(active.enabled&&!active.apiKey&&active.apiFormat==='codex_app_server')
+   assert.equal(config.activeProviderId,'codex')
+   assert.equal(config.activeModelId,model)
+   await click(id('desktop-settings-panel')+' button:first-of-type')
+  }
+  const selection=decision!=='closed',allow=decision!=='deny'
+  let selected
+  if(selection){
+    await click(id('desktop-right'));await click(id('new-tab-card-word'));await wait(720)
+    await click(id('word-open-file'));await wait(950)
+    await choose(18,true)
+    selected=await record('selected')
+    assert.deepEqual(selected.pm,[31,19]);assert(selected.session)
+  }
+  const state=()=>bus.filter(e=>e.kind==='probe')
+  const rows=k=>state().filter(e=>e.type===k)
+  const began=performance.now()
+  await click('[data-testid^="composer-drop-"] textarea')
+  await wc.insertText(info.prompt)
+  await wait(200)
+  await click('button[title="发送"]')
+  const expectedRead=selection&&live
+  if(expectedRead){
+    await until(()=>read('!!document.querySelector("dialog.dw-writing-confirm[open][data-tool]")'),720)
+    const d=await record('confirm-read'),start=rows('tool_call_start')[0]
+    assert(start.read&&d.dialog.includes(start.id)&&d.dialog.includes(selected.session)&&d.dialog.includes('[19, 31)')&&d.dialog.includes('docx_read_blocks'))
+    assert.equal(selected.hash,d.hash)
+    await click('dialog.dw-writing-confirm[open] .ai-ask-confirm')
+    await until(()=>rows('tool_call_complete').length===1,240)
+    assert(!rows('tool_call_complete')[0].refused)
+  }
+  if(selection){
+    await until(()=>read('!!document.querySelector("dialog.dw-writing-confirm[open][data-tool]")'),720)
+    const d=await record('confirm'), start=rows('tool_call_start').at(-1)
+    assert(start.intended&&d.dialog.includes(start.id)&&d.dialog.includes(selected.session)&&d.dialog.includes('[19, 31)')&&d.dialog.includes('docx_apply_ops'))
+    assert.equal(selected.hash,d.hash)
+    await click('dialog.dw-writing-confirm[open] '+(allow?'.ai-ask-confirm':'.ai-ask-cancel'))
+  }
+  await until(()=>rows('tool_call_complete').length&&rows('message_delta').length&&['completed','idle'].includes(rows('status_change').at(-1)?.status),760)
+  const request=rows('tool_call_start').at(-1)
+  assert(request.intended)
+  assert.equal(rows('error').length,0)
+  const done=rows('tool_call_complete').slice(expectedRead?1:0)
+  assert.equal(done.length,1)
+  assert.equal(done[0].id,request.id)
+  assert.equal(done[0].applied,allow)
+  assert.equal(done[0].refused,!allow)
+  let glyphs
+  if(selection){
+   await wait(500)
+   const changed=await record('changed')
+   assert.equal(changed.dirty,allow)
+   assert.equal(changed.hash,selected.hash)
+   if(allow){await click(editor);await key('S',['control']);await until(()=>read('!window.__aidocs.hasUnsavedChanges()'))}
+   glyphs=(await record('end')).glyphs
+  }else if(allow){
+    await until(()=>read('window.__aidocs?.getFilePath()?.endsWith("size.docx")&&window.__aidocs.editor?.isEditable&&!window.__aidocs.hasUnsavedChanges()'))
+    // Auto-opening the edited file starts the Word model binding. Do not tear down
+    // the desktop in the middle of that handshake or race the socket audit.
+    if(live)await until(()=>bus.some(e=>e.kind==='ipc'&&e.channel==='docs:writing:model'&&e.ok),360)
+    assert.deepEqual((await read('window.__aidocs.editor.getText()')).split(/\s+/),['left','B','middle','right'])
+  }else assert(!await read('!!document.querySelector("[data-word-host]")'))
+  return {model,modelCount,glyphs,approved:selection?allow:null,requestMs:request.ms-began,applied:done[0].applied,
+   rejected:done[0].refused,deltas:rows('message_delta').length,chars:rows('message_delta').reduce((n,r)=>n+r.chars,0),totalMs:performance.now()-began}
+ }catch(error){throw error}
+}

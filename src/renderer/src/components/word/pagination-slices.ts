@@ -259,6 +259,7 @@ export function computeSectionedSlicesF2(
   geoms: SectionGeom[],
   totalHeight: number,
   out?: SliceOutputs,
+  noteSeparatorHeight = FOOTNOTE_SEPARATOR_H,
 ): PageSlice[] {
   if (out?.rowFills) out.rowFills.length = 0
   if (out?.rowSplits) out.rowSplits.length = 0
@@ -401,7 +402,7 @@ export function computeSectionedSlicesF2(
     contentH = Math.max((firstOfSection ? g.firstContentHeight : undefined) ?? g.contentHeight, 1)
     pages.push({ section, regions: [], ...(continued ? { continued: true } : {}) })
     openRegion(y, section, headerH, headerTop)
-    pageNoteSepPx = curBlockNotes ? FOOTNOTE_SEPARATOR_H : 0
+    pageNoteSepPx = curBlockNotes ? noteSeparatorHeight : 0
     pageFloatBottom = 0
   }
   // advance on overflow: change column if not the last, turn the page on the last (headerH/headerTop: table header repeated at column top after a table break)
@@ -648,7 +649,7 @@ export function computeSectionedSlicesF2(
       pages[pages.length - 1]?.section === curSection
         ? colH
         : Math.max((continued ? undefined : g.firstContentHeight) ?? g.contentHeight, 1)
-    return fresh - (curBlockNotes ? FOOTNOTE_SEPARATOR_H : 0)
+    return fresh - (curBlockNotes ? noteSeparatorHeight : 0)
   }
   // whether height h fits in the current column (runaway degrade: everything fits)
   const fits = (h: number): boolean => runaway || usedInCol + h <= capColH() + 0.01
@@ -682,7 +683,7 @@ export function computeSectionedSlicesF2(
     const block = blocks[bi]
     curBi = bi
     curBlockNotes = (block.footnoteExtraPx ?? 0) > 0
-    if (curBlockNotes) pageNoteSepPx = FOOTNOTE_SEPARATOR_H
+    if (curBlockNotes) pageNoteSepPx = noteSeparatorHeight
 
     // section change
     const bSection = block.section ?? curSection
@@ -1099,7 +1100,7 @@ export function computeSectionedSlicesF2(
           anchorNeedH = head.height + (head.notesPx ?? 0)
           // the head row's notes open the page's footnote area: the table will
           // charge that separator strip, so the chain must demand it too
-          if (head.notesPx && !pageNoteSepPx) anchorNeedH += FOOTNOTE_SEPARATOR_H
+          if (head.notesPx && !pageNoteSepPx) anchorNeedH += noteSeparatorHeight
         } else if (anchorBlock.oversizeLineH !== undefined) {
           // an oversized anchor clips to whatever remains below the chain, so it
           // demands the rest of a fresh column: the chain pushes and the pair

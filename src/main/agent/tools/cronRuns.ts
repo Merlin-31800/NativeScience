@@ -2,11 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'crypto'
 import type { CronRun } from '../../../shared/types'
-import { FAIL_STREAK_PAUSE_THRESHOLD } from '../../../shared/cronLimits'
-import { advanceCronFailureStreak } from '../../../shared/scheduleLifecycle'
 import { acquireCronRegistryLock, releaseCronRegistryLock } from './cronTools'
-
-export { FAIL_STREAK_PAUSE_THRESHOLD }
 
 /**
  * 自动化任务执行记录(<workspace>/.nexus/runs.jsonl):
@@ -215,7 +211,7 @@ export function recoverInterruptedRuns(workspaceRoot: string, now = Date.now(), 
 }
 
 /** 连续失败计数与自动暂停(OpenClaw 语义):ok 归零,失败 +1,达阈值置 paused。 */
-// FAIL_STREAK_PAUSE_THRESHOLD is shared via ../../../shared/cronLimits and re-exported above.
+export const FAIL_STREAK_PAUSE_THRESHOLD = 5
 
 /** busy-skip(会话忙,submit 409)是良性结果:不应计入连续失败,否则长 run 连挡 5 次会误自动暂停任务 */
 export function isCronBusySkip(err: unknown): boolean {
@@ -280,10 +276,9 @@ export function recordFailureStreak(
     const crons = loadCrons(workspaceRoot)
     const entry = crons.find((c) => c.id === cronId)
     if (!entry) return { failStreak: 0, autoPaused: false }
-    const advance = advanceCronFailureStreak(entry.failStreak, ok)
-    entry.failStreak = advance.failStreak
+    entry.failStreak = ok ? 0 : (entry.failStreak ?? 0) + 1
     let autoPaused = false
-    if (!ok && advance.reachedPauseThreshold && !entry.paused) {
+    if (!ok && entry.failStreak >= FAIL_STREAK_PAUSE_THRESHOLD && !entry.paused) {
       entry.paused = true
       entry.disabledReason = `连续失败 ${entry.failStreak} 次，已自动暂停`
       autoPaused = true

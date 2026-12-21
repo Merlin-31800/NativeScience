@@ -77,72 +77,6 @@ export function nodeTransport(ws: WebSocket): Transport {
   ws.on("error", () => transport.onerror?.(new Error("连接失败")));
   return transport;
 }
-/** Host-owned acts_for lookup for remote-ws audience decisions. */
-export type RemoteActsForResolver = (
-  sessionId?: string,
-) => string | null | undefined;
-
-export interface RemoteActsForStore {
-  getActsFor(sessionId: string): { actsFor?: unknown } | null | undefined;
-}
-
-/**
- * Wave 6A B-INDEX-W6 (C4): adapt the host-owned `bot_conversation_acts_for`
- * store to the RemoteBridge resolver contract. `getActsFor` returns a binding
- * record (`{ actsFor }`); missing rows, malformed values and lookup errors all
- * resolve to `null` (fail-closed on the bridge side — never default to owner).
- */
-export function resolveRemoteActsFor(
-  store: RemoteActsForStore | null | undefined,
-  sessionId?: string,
-): string | null {
-  try {
-    if (!store || typeof store.getActsFor !== "function") return null;
-    if (typeof sessionId !== "string" || !sessionId.trim()) return null;
-    const row = store.getActsFor(sessionId);
-    if (!row) return null;
-    const value = typeof row.actsFor === "string" ? row.actsFor.trim() : "";
-    return value || null;
-  } catch {
-    return null;
-  }
-}
-
-/** Per-phone RemoteBridge device options (mirrors RemoteService.connectPhone). */
-export interface RemotePhoneBridgeDevice {
-  queue: RemoteTaskQueue;
-  phoneId: string;
-  queueWritableWorkspaceIds?(): string[];
-  trusted(): boolean;
-}
-
-/**
- * Builds the per-phone RemoteBridge with the host acts_for resolver passed as
- * the bridge's `rpc` option (RemoteBridge constructor arg #7, after `device`).
- * Exported so wiring tests can exercise the real bridge + resolver at runtime.
- */
-export function createRemoteBridgeForPhone(
-  host: RemoteHostClient,
-  grants: {
-    workspaces: () => string[];
-    workspaceIds: () => string[];
-    writableWorkspaceIds: () => string[];
-  },
-  send: (reply: RemoteReply) => void,
-  device: RemotePhoneBridgeDevice,
-  resolveActsFor?: RemoteActsForResolver,
-): RemoteBridge {
-  return new RemoteBridge(
-    host,
-    grants.workspaces,
-    send,
-    grants.workspaceIds,
-    grants.writableWorkspaceIds,
-    device,
-    { resolveActsFor },
-  );
-}
-
 export class RemoteService {
   private readonly taskQueue: RemoteTaskQueue;
   private state!: State;
@@ -166,8 +100,6 @@ export class RemoteService {
     private host: RemoteHostClient,
     private currentWorkspace: () => string,
     private changed: () => void,
-    /** Optional host-owned acts_for resolver (5-arg callers keep legacy behavior). */
-    private resolveActsFor?: RemoteActsForResolver,
   ) {
     this.taskQueue = new RemoteTaskQueue(host);
     this.cloud = new RemoteCloud(
@@ -184,10 +116,6 @@ export class RemoteService {
           randomUUID(),
         ),
     );
-  }
-  /** Read-only accessor for wiring tests: the host acts_for resolver handed to phone bridges. */
-  getActsForResolver(): RemoteActsForResolver | undefined {
-    return this.resolveActsFor;
   }
   private fresh(): State {
     const box = generateKeyPair(),
@@ -682,21 +610,19 @@ export class RemoteService {
                     }
                     void channel!.send(text).catch(() => ws.close());
                   };
-                  link.bridge = createRemoteBridgeForPhone(
+                  link.bridge = new RemoteBridge(
                     this.host,
-                    {
-                      workspaces: () => this.state.workspaces,
-                      workspaceIds: () => this.state.workspaceIds ?? [],
-                      writableWorkspaceIds: () =>
-                        this.links.get(phoneId) === link
-                          ? this.writableIds()
-                          : [],
-                    },
+                    () => this.state.workspaces,
                     send,
+                    () => this.state.workspaceIds ?? [],
+                    () =>
+                      this.links.get(phoneId) === link
+                        ? this.writableIds()
+                        : [],
                     {
                       queue: this.taskQueue,
                       phoneId,
-                      queueWritableWorkspaceIds: () => this.writableIds(),
+                      queueWritableWorkspaceIds:()=>this.writableIds(),
                       // A phone may sleep or close its socket while the
                       // computer drains its authorized session queue.
                       trusted: () =>
@@ -707,7 +633,6 @@ export class RemoteService {
                           !this.stopped
                         ),
                     },
-                    this.resolveActsFor,
                   );
                   send({ type: "authenticated" });
                   return;

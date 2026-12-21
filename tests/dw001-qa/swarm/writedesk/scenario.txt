@@ -1,0 +1,70 @@
+await click('button.ai-entry')
+await click('.ai-composer textarea')
+await key('Tab',['shift'])
+await key('End')
+const field='.ai-composer textarea'
+const value=sel=>read('document.querySelector('+JSON.stringify(sel)+')?.value')
+assert.equal(await value('.ai-composer select'),'append')
+await click(field)
+await key('A',['control'])
+await wc.insertText(plan)
+await wait(120)
+assert.equal(await value(field),plan)
+const requests=()=>fs.readFileSync(p.join(root,'main.jsonl'),'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.event==='writer')
+const start='.dw-writing-start'
+await click(start)
+const preview=(await record('consent')).dialog
+assert(preview.includes(plan)&&!preview.includes('甲组')&&!preview.includes('乙组'))
+await click('dialog .ai-ask-cancel')
+assert.equal(requests().length,0)
+const passive=async k=>{
+ const row=await record(k)
+ assert(!row.undo&&!row.dirty&&!row.redo)
+ assert.equal(row.text,selected.text)
+ assert.equal(row.hash,selected.hash)
+}
+await passive('cancelled')
+for(const first of [true,false]){
+ const partial=first||keep
+ await click(start)
+ await click('dialog .ai-ask-confirm')
+ const proposal=()=>read('document.querySelector(".dw-proposal")?.innerText')
+ for(let n=0;n<60&&!await proposal();n++)await wait(50)
+ const draft=await proposal()
+ await shot(first?'discard':partial?'partial':'complete')
+ assert(draft?.includes('First result.')&&!draft.includes('Broken tail'))
+ assert.equal(draft.includes('Second result.'),!partial)
+ await passive('proposed')
+ if(partial){
+   assert(await read('!!document.querySelector(".dw-proposal strong[role=status]")'))
+   if(!first)break
+   await click('.dw-proposal .ai-queue-discard')
+   await passive('discarded')
+ }
+}
+assert.equal(requests().length,2)
+const acceptedAt=performance.now()
+await click('.dw-proposal .ai-queue-send')
+const result=await record('accepted')
+assert(result.dirty&&result.undo&&!result.redo)
+assert.equal(result.text,selected.text+'\n\nFirst result.'+(keep?'':'\n\nSecond result.'))
+if(keep)assert(await read('!!document.querySelector(".dw-writing-turn span")'))
+assert.equal(result.hash,selected.hash)
+await click(editor)
+for(const k of ['Z','Y','S']){
+ await record('before'+k)
+ await key(k,['control'])
+ for(let n=0;n<100;n++){
+   await wait(30)
+   if(await read('window.__aidocs.hasUnsavedChanges()')===(k==='Y')) break
+ }
+ await read('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+ const state=await record(k)
+ assert.equal(state.text,k==='Z'?selected.text:result.text)
+ assert.equal(state.dirty,k==='Y')
+ assert.equal(state.hash===selected.hash,k!=='S')
+ if(k==='Z')assert(!state.undo&&state.redo)
+ if(k==='Y')assert(state.undo&&!state.redo)
+}
+await shot('saved')
+return {trace,acceptedCheckMs:result.ms-acceptedAt}

@@ -12,6 +12,8 @@ import {
   type RemoteFile,
   type RemoteFileEntry,
 } from "../../../src/shared/remoteFiles";
+import { Icon } from "./Glass";
+import { FileIcon, Glyph } from "./paseo/Glyph";
 import { FilePreview, fileBytes } from "./FilePreview";
 import { FileEditorView } from "./FileEditorView";
 import { canEditFile, PhoneFileEditor } from "./PhoneFileEditor";
@@ -186,32 +188,28 @@ export function WorkspaceFiles({
         onPress={() => open(item.path, item.kind === "directory")}
         style={({ pressed }) => [s.entry, pressed && s.pressed]}
       >
-        <View style={[s.icon, item.kind === "directory" && s.folder]}>
-          <Text style={s.iconText}>
-            {item.kind === "directory"
-              ? "▰"
-              : item.kind === "symlink"
-                ? "↗"
-                : "≡"}
-          </Text>
-        </View>
-        <View style={s.entryText}>
-          <Text style={s.name} numberOfLines={1}>
-            {item.name}
-          </Text>
-          <Text style={s.meta}>
+        {item.kind === "directory" ? <Glyph name="chevron-right" color={colors.subtle} /> :
+          blocked ? <Icon name="file" size={16} color={colors.subtle} /> : <FileIcon fileName={item.name} />}
+        <Text
+          style={[s.name, blocked && s.meta]}
+          numberOfLines={1}
+          ellipsizeMode="middle"
+        >
+          {item.name}
+        </Text>
+        {item.kind !== "directory" || blocked ? (
+          <Text style={s.meta} numberOfLines={1}>
             {item.protected
               ? "受保护路径"
               : item.kind === "symlink"
                 ? "链接 · 不跟随"
-                : item.kind === "directory"
-                  ? "文件夹"
-                  : item.kind === "other"
-                    ? "暂不支持此类型"
-                    : fileBytes(item.bytes ?? 0)}
+                : item.kind === "other"
+                  ? "暂不支持此类型"
+                  : fileBytes(item.bytes ?? 0)}
           </Text>
-        </View>
-        <Text style={s.chevron}>{blocked ? "—" : "›"}</Text>
+        ) : (
+          null
+        )}
       </Pressable>
     );
   }
@@ -489,7 +487,7 @@ const useStyles = themedStyles((c) => ({
     paddingTop: 10,
   },
   titleText: { flex: 1, minWidth: 0 },
-  title: { fontSize: 19, fontWeight: "600", color: c.ink },
+  title: { fontSize: 16, fontWeight: "600", color: c.ink },
   caption: { color: c.muted, fontSize: 11, lineHeight: 18 },
   control: {
     minHeight: 44,
@@ -538,36 +536,24 @@ const useStyles = themedStyles((c) => ({
     paddingHorizontal: 10,
     borderWidth: 1,
     borderColor: c.line,
-    backgroundColor: c.canvas,
-    borderRadius: 10,
+    backgroundColor: c.card,
+    borderRadius: 14,
     fontSize: 16,
     color: c.ink,
   },
   list: { paddingHorizontal: 12, paddingVertical: 6, flexGrow: 1 },
   entry: {
-    minHeight: 66,
+    minHeight: 34,
     flexDirection: "row",
-    gap: 12,
+    gap: 8,
     alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 10,
-    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+    borderRadius: 9,
   },
   pressed: { backgroundColor: c.bubble },
-  icon: {
-    width: 32,
-    height: 36,
-    borderRadius: 7,
-    backgroundColor: c.code,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  folder: { backgroundColor: c.bubble },
-  iconText: { color: c.muted, fontSize: 20 },
-  entryText: { flex: 1, minWidth: 0, gap: 3 },
-  name: { fontSize: 14, color: c.ink },
-  meta: { fontSize: 11, color: c.muted },
-  chevron: { fontSize: 21, color: c.subtle },
+  name: { flex: 1, minWidth: 0, fontSize: 14, color: c.ink, opacity:0.76 },
+  meta: { fontSize: 12, color: c.muted },
   loading: {
     flexDirection: "row",
     alignItems: "center",

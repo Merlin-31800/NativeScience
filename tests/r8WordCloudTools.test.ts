@@ -26,9 +26,9 @@ const ctx = { workspaceRoot: process.cwd(), sessionId: 'r8d', toolCallId: 'r8d' 
 afterAll(() => closeHeadlessSessions())
 
 describe('R8-D: 目录与分类', () => {
-  test('wordTools 含 insert_image（29 个）', () => {
+  test('wordTools 含 insert_image（30 个）', () => {
     expect(wordTools.map((t) => t.name)).toContain('docx_insert_image')
-    expect(wordTools).toHaveLength(29)
+    expect(wordTools).toHaveLength(30)
   })
 
   test('generate_image 未配置 provider → 诚实报错（不假装可用）', async () => {

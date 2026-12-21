@@ -3,52 +3,17 @@ import { existsSync, mkdirSync, appendFileSync, statSync, openSync, readSync, cl
 import { createInterface } from 'node:readline'
 import { join } from 'path'
 import os from 'os'
-import { createHash, randomUUID } from 'crypto'
-import { ChatMessage, ChatAttachment, SessionRecord, SessionSummary, MessageBlock, ToolCallPayload } from '../../shared/types'
+import { randomUUID } from 'crypto'
+import { ChatMessage, SessionRecord, SessionSummary, MessageBlock, ToolCallPayload } from '../../shared/types'
 import { extractSessionTitle } from '../../shared/sessionUtils'
 import { normalizeToolProgress } from '../../shared/toolProgress'
 import { atomicWriteFile } from '../docx/atomic-write'
 import type { LLMMessage } from '../agent/providers/LLMProvider'
-import {
-  readTurnJournal, parseTurnJournal, readJournalVersion, resolveContextBoundary,
-  sealInterruptedMessage, transcriptToModelMessages, lifecycleFromReason,
-  pendingQueuedPrompts, pendingQueuedPromptsFromOperations,
-  JOURNAL_VERSION, JOURNAL_READ_ONLY_CODE, JOURNAL_READ_ONLY_MESSAGE, INVALID_CONTEXT_BOUNDARY_CODE,
-  CONTEXT_BOUNDARY_REASONS, journalReadOnlyError,
-  type JournalTurn, type TurnStartOptions, type JournalLifecycle, type JournalEndedAs,
-  type ContextBoundaryReason, type ContextBoundaryInfo, type QueuedPromptRecord
-} from './turnJournal'
+import { readTurnJournal, sealInterruptedMessage, transcriptToModelMessages, type JournalTurn, type TurnStartOptions } from './turnJournal'
 import { replaceDurably } from './durableFile'
 import { removeSessionArtifacts } from '../agent/tools/ToolResultStorage'
 
 export { extractSessionTitle }
-export {
-  JOURNAL_VERSION, JOURNAL_READ_ONLY_CODE, JOURNAL_READ_ONLY_MESSAGE, INVALID_CONTEXT_BOUNDARY_CODE
-}
-
-export interface CommitTurnOptions {
-  lifecycle?: JournalLifecycle
-  endedAs?: JournalEndedAs
-  reason?: string
-}
-
-export interface QueuePromptInput {
-  clientMessageId: string
-  prompt: string
-  payloadFingerprint?: string
-  attachments?: ChatAttachment[]
-  queuedAt?: number
-  runId?: string
-}
-
-export interface QueuedPrompt extends QueuedPromptRecord {
-  duplicate?: boolean
-}
-
-/** Stable fingerprint used by the host drain step to reject stale queued payloads. */
-export function promptPayloadFingerprint(prompt: string, attachments?: ChatAttachment[]): string {
-  return createHash('sha256').update(JSON.stringify([prompt, attachments ?? []])).digest('hex')
-}
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -574,82 +539,6 @@ export interface MetaLine {
     sessionId: string
     messageUuid: string
   }
-  journalVersion?: number
-  readOnly?: boolean
-  readOnlyReason?: 'journal_read_only'
-  contextBoundaryId?: string
-  lifecycle?: 'running' | JournalLifecycle
-}
-
-function parseJournalHeaderLine(firstLine: string): { journalVersion: number; sessionId?: string } | undefined {
-  try {
-    const entry = JSON.parse(firstLine)
-    if (entry?.type !== 'journal-meta') return undefined
-    const version = Number(entry.journalVersion)
-    if (!Number.isFinite(version) || version <= 0) return undefined
-    return { journalVersion: version, ...(typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}) }
-  } catch {
-    return undefined
-  }
-}
-
-/** Lightweight tail scan for list summaries (full-file parse remains authoritative). */
-function summarizeTailJournal(head: string, tail: string): { lifecycle?: 'running' | JournalLifecycle; contextBoundaryId?: string } {
-  let lifecycle: 'running' | JournalLifecycle | undefined
-  const boundaries: ContextBoundaryInfo[] = []
-  const knownIds = new Set<string>()
-  const scan = (text: string): void => {
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        const entry = JSON.parse(line)
-        if (!entry || typeof entry !== 'object') continue
-        if (typeof entry.uuid === 'string') knownIds.add(entry.uuid)
-        if (entry.t === 'msg' && typeof entry.id === 'string') knownIds.add(entry.id)
-        if (entry.type === 'turn-snapshot' && typeof entry.assistant?.id === 'string') knownIds.add(entry.assistant.id)
-        if (entry.type === 'turn-start' && typeof entry.runId === 'string') {
-          lifecycle = 'running'
-        } else if (entry.type === 'turn-commit' && typeof entry.runId === 'string') {
-          const value = entry.lifecycle
-          const raw: JournalLifecycle = value === 'failed' || value === 'interrupted' || value === 'unverifiable' || value === 'completed'
-            ? value
-            : 'completed'
-          lifecycle = displayTurnLifecycle(raw, entry.endedAs === 'unverifiable' ? 'unverifiable' : entry.endedAs === 'interrupted' ? 'interrupted' : undefined)
-        } else if (entry.type === 'turn-interrupted' && typeof entry.runId === 'string') {
-          lifecycle = entry.endedAs === 'unverifiable' ? 'unverifiable' : 'interrupted'
-        } else if (entry.type === 'context-boundary' && typeof entry.boundaryId === 'string' && typeof entry.afterMessageId === 'string') {
-          boundaries.push({
-            boundaryId: entry.boundaryId,
-            afterMessageId: entry.afterMessageId,
-            ...(entry.reason === 'clear' || entry.reason === 'compact' || entry.reason === 'fork' ? { reason: entry.reason } : {}),
-            ...(typeof entry.timestamp === 'string' ? { timestamp: entry.timestamp } : {})
-          })
-        }
-      } catch { /* torn tail fragments are ignored */ }
-    }
-  }
-  scan(head)
-  scan(tail)
-  const boundary = resolveContextBoundary(boundaries, knownIds)
-  return {
-    ...(lifecycle ? { lifecycle } : {}),
-    ...(boundary ? { contextBoundaryId: boundary.boundaryId } : {})
-  }
-}
-
-function displayTurnLifecycle(lifecycle: JournalLifecycle | undefined, endedAs: JournalEndedAs | undefined): JournalLifecycle {
-  const value = lifecycle ?? 'completed'
-  if (value === 'failed' && endedAs === 'unverifiable') return 'unverifiable'
-  if (value === 'failed' && endedAs === 'interrupted') return 'interrupted'
-  return value
-}
-
-function deriveLastTurnLifecycle(turns: Map<string, JournalTurn>): 'running' | JournalLifecycle | undefined {
-  const lastTurn = [...turns.values()].at(-1)
-  if (!lastTurn) return undefined
-  if (!lastTurn.committed && !lastTurn.interrupted) return 'running'
-  if (lastTurn.interrupted) return lastTurn.endedAs === 'unverifiable' ? 'unverifiable' : 'interrupted'
-  return displayTurnLifecycle(lastTurn.lifecycle, lastTurn.endedAs)
 }
 
 export class SessionStore {
@@ -764,35 +653,6 @@ export class SessionStore {
     return join(projectDir, `${safeId}.jsonl`)
   }
 
-  private async readJournalHeaderVersionFromFile(filePath: string): Promise<number> {
-    try {
-      const handle = await fs.open(filePath, 'r')
-      try {
-        const buffer = Buffer.alloc(8192)
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-        if (bytesRead <= 0) return 1
-        const head = buffer.toString('utf-8', 0, bytesRead)
-        const firstLine = head.split('\n')[0]
-        return readJournalVersion(firstLine)
-      } finally {
-        await handle.close()
-      }
-    } catch {
-      return 1
-    }
-  }
-
-  /** Reject every mutation of a session written by a newer journal format. */
-  private async assertWritablePath(filePath: string): Promise<void> {
-    const version = await this.readJournalHeaderVersionFromFile(filePath)
-    if (version > JOURNAL_VERSION) throw journalReadOnlyError()
-  }
-
-  private async assertWritable(sessionId: string): Promise<void> {
-    const filePath = await this.findSessionFilePath(sessionId)
-    if (filePath) await this.assertWritablePath(filePath)
-  }
-
   // ── JSONL Pure Append-Only Helpers (ZERO TRUNCATION) ──────────
 
   /** Parse a .jsonl file into { meta, messages } with crash resiliency and dual compatibility */
@@ -812,17 +672,12 @@ export class SessionStore {
             workspacePath: '',
             createdAt: fileStat?.birthtimeMs || Date.now(),
             updatedAt: fileStat?.mtimeMs || Date.now(),
-            activeLeafId: null,
-            journalVersion: 1
+            activeLeafId: null
           },
           messages: []
         }
       }
 
-      const journalState = parseTurnJournal(raw)
-      const journal = journalState.turns
-      const journalVersion = journalState.journalVersion
-      const readOnly = journalVersion > JOURNAL_VERSION
       let id: string | null = null
       let workspacePath = ''
       let customTitle: string | undefined = undefined
@@ -837,6 +692,7 @@ export class SessionStore {
       let lastPrompt: string | undefined = undefined
       let forkedFrom: { sessionId: string; messageUuid: string } | undefined = undefined
       const messages: ChatMessage[] = []
+      const journal = readTurnJournal(raw)
       const durableAssistantIds = new Set([...journal.values()]
         .filter((turn) => turn.committed || turn.interrupted).map((turn) => turn.assistantMessageId))
 
@@ -870,7 +726,6 @@ export class SessionStore {
               toolResults: obj.message?.toolResults,
               thinking: obj.message?.thinking,
               attachments: obj.message?.attachments,
-              ...(typeof obj.message?.errorCode === 'string' ? { errorCode: obj.message.errorCode } : {}),
               timestamp: msgTime,
               isStreaming: false
             }
@@ -926,17 +781,10 @@ export class SessionStore {
             if (obj.sessionId && !id) id = obj.sessionId
           } else if (obj.type === 'pr-link') {
             if (obj.sessionId && !id) id = obj.sessionId
-          } else if (obj.type === 'journal-meta') {
-            // Version header only; the first-line decision is made by readJournalMeta/parseTurnJournal.
-            if (obj.sessionId && !id) id = obj.sessionId
-          } else if (obj.type === 'context-boundary') {
-            // Journal boundary marker; no UI message is emitted.
-          } else if (obj.type === 'queue-operation') {
-            // Queue commands are journal metadata, never transcript messages (old samples included).
-            if (obj.sessionId && !id) id = obj.sessionId
           } else if (
             obj.type === 'file-history-snapshot' ||
             obj.type === 'attribution-snapshot' ||
+            obj.type === 'queue-operation' ||
             obj.type === 'speculation-accept' ||
             obj.type === 'content-replacement' ||
             obj.type === 'marble-origami-commit' ||
@@ -977,8 +825,7 @@ export class SessionStore {
         if (turn.interrupted) {
           const existing = messageMap.get(turn.assistantMessageId)
           // Recovery writes a native sealed assistant; do not append its interruption marker twice.
-          if (!existing) messageMap.set(turn.assistantMessageId, sealInterruptedMessage(turn.assistant, turn,
-            turn.endedAs === 'unverifiable' ? 'unverifiable' : 'interrupted'))
+          if (!existing) messageMap.set(turn.assistantMessageId, sealInterruptedMessage(turn.assistant, turn))
         } else if (turn.assistant) {
           messageMap.set(turn.assistantMessageId, { ...turn.assistant, parentId: turn.latestSteerId ?? turn.userMessageId, isStreaming: true })
         }
@@ -995,17 +842,6 @@ export class SessionStore {
         aiTitle ||
         (firstPrompt ? (firstPrompt.length > 30 ? firstPrompt.slice(0, 27) + '...' : firstPrompt) : 'New Conversation')
 
-      const activeChain = buildConversationChain(messages, activeLeafId)
-      const boundary = resolveContextBoundary(journalState.boundaries, new Set(activeChain.map((message) => message.id)))
-      const lastTurn = [...journal.values()].at(-1)
-      const lifecycle: 'running' | JournalLifecycle | undefined = lastTurn
-        ? (!lastTurn.committed && !lastTurn.interrupted
-          ? 'running'
-          : lastTurn.interrupted
-            ? (lastTurn.endedAs === 'unverifiable' ? 'unverifiable' : 'interrupted')
-            : displayTurnLifecycle(lastTurn.lifecycle, lastTurn.endedAs))
-        : undefined
-
       const meta: MetaLine = {
         type: 'session',
         id,
@@ -1020,11 +856,7 @@ export class SessionStore {
         agentColor,
         mode,
         lastPrompt,
-        forkedFrom,
-        journalVersion,
-        ...(readOnly ? { readOnly: true, readOnlyReason: 'journal_read_only' as const } : {}),
-        ...(boundary ? { contextBoundaryId: boundary.boundaryId } : {}),
-        ...(lifecycle ? { lifecycle } : {})
+        forkedFrom
       }
 
       return { meta, messages }
@@ -1041,10 +873,6 @@ export class SessionStore {
     preservedEntries: string[] = []
   ): Promise<void> {
     const lines: string[] = []
-    lines.push(JSON.stringify({
-      type: 'journal-meta', journalVersion: JOURNAL_VERSION, sessionId: meta.id,
-      createdAt: new Date(meta.createdAt || Date.now()).toISOString()
-    }))
 
     if (meta.customTitle) {
       const titleEntry: CustomTitleEntry = {
@@ -1081,8 +909,7 @@ export class SessionStore {
           toolCalls: msg.toolCalls,
           toolResults: msg.toolResults,
           thinking: msg.thinking,
-          attachments: msg.attachments,
-          ...(msg.errorCode ? { errorCode: msg.errorCode } : {})
+          attachments: msg.attachments
         }
       }
       lines.push(JSON.stringify(entry))
@@ -1145,8 +972,7 @@ export class SessionStore {
         toolCalls: msg.toolCalls,
         toolResults: msg.toolResults,
         thinking: msg.thinking,
-        attachments: msg.attachments,
-        ...(msg.errorCode ? { errorCode: msg.errorCode } : {})
+        attachments: msg.attachments
       }
     }
     this.appendLineToFile(filePath, JSON.stringify(entry))
@@ -1244,10 +1070,6 @@ export class SessionStore {
       const lastPrompt = extractLastJsonStringField(tail, 'lastPrompt')
       const tag = extractLastJsonStringField(tail, 'tag')
       const firstPrompt = extractFirstPromptFromHead(head)
-      const journalHeader = parseJournalHeaderLine(firstLine)
-      const journalVersion = journalHeader?.journalVersion ?? 1
-      const readOnly = journalVersion > JOURNAL_VERSION
-      const tailSummary = summarizeTailJournal(head, tail)
 
       // 2. Check legacy t: 'meta'
       let legacyTitle: string | undefined
@@ -1319,11 +1141,7 @@ export class SessionStore {
         updatedAt: fileStat?.mtimeMs || Date.now(),
         activeLeafId: activeLeafId || null,
         tag,
-        lastPrompt,
-        journalVersion,
-        ...(readOnly ? { readOnly: true, readOnlyReason: 'journal_read_only' as const } : {}),
-        ...(tailSummary.contextBoundaryId ? { contextBoundaryId: tailSummary.contextBoundaryId } : {}),
-        ...(tailSummary.lifecycle ? { lifecycle: tailSummary.lifecycle } : {})
+        lastPrompt
       }
     } catch {
       return null
@@ -1388,10 +1206,7 @@ export class SessionStore {
                     createdAt: meta.createdAt || Date.now(),
                     updatedAt: meta.updatedAt || Date.now(),
                     activeLeafId: meta.activeLeafId,
-                    messageCount: msgCount,
-                    ...(meta.readOnly ? { readOnly: true, readOnlyReason: 'journal_read_only' as const } : {}),
-                    ...(meta.contextBoundaryId ? { contextBoundaryId: meta.contextBoundaryId } : {}),
-                    ...(meta.lifecycle ? { lifecycle: meta.lifecycle } : {})
+                    messageCount: msgCount
                   })
                 }
               }
@@ -1456,20 +1271,6 @@ export class SessionStore {
           (item) => item.id.replace(/[^a-zA-Z0-9_-]/g, '_') === safeId
         )
 
-        // Read-only status is a safety signal: keep it fresh even when mtime granularity hides a rewrite.
-        const headerVersion = await this.readJournalHeaderVersionFromFile(filePath)
-        const isReadOnly = headerVersion > JOURNAL_VERSION
-        if (cachedEntry && Boolean(cachedEntry.readOnly) !== isReadOnly) {
-          if (isReadOnly) {
-            cachedEntry.readOnly = true
-            cachedEntry.readOnlyReason = 'journal_read_only'
-          } else {
-            delete cachedEntry.readOnly
-            delete cachedEntry.readOnlyReason
-          }
-          changed = true
-        }
-
         if (!cachedEntry || fileStat.mtimeMs > (cachedEntry.updatedAt || 0) + 1000) {
           const meta = await this.readMetaOnly(filePath)
           if (meta) {
@@ -1482,10 +1283,7 @@ export class SessionStore {
               createdAt: meta.createdAt || fileStat.birthtimeMs || Date.now(),
               updatedAt: meta.updatedAt || fileStat.mtimeMs || Date.now(),
               activeLeafId: meta.activeLeafId,
-              messageCount: msgCount,
-              ...(meta.readOnly ? { readOnly: true, readOnlyReason: 'journal_read_only' as const } : {}),
-              ...(meta.contextBoundaryId ? { contextBoundaryId: meta.contextBoundaryId } : {}),
-              ...(meta.lifecycle ? { lifecycle: meta.lifecycle } : {})
+              messageCount: msgCount
             }
 
             if (cachedEntry) {
@@ -1537,10 +1335,7 @@ export class SessionStore {
       activeLeafId: session.activeLeafId,
       messageCount: session.messages.length,
       lastPrompt: session.lastPrompt ?? [...session.messages].reverse().find((m) => m.role === 'user')?.content?.slice(0, 60),
-      tag: session.tag, agentName: session.agentName, agentColor: session.agentColor, mode: session.mode,
-      ...(session.readOnly ? { readOnly: true, readOnlyReason: 'journal_read_only' as const } : {}),
-      ...(session.contextBoundaryId ? { contextBoundaryId: session.contextBoundaryId } : {}),
-      ...(session.lifecycle ? { lifecycle: session.lifecycle } : {})
+      tag: session.tag, agentName: session.agentName, agentColor: session.agentColor, mode: session.mode
     }
 
     if (existingIdx >= 0) {
@@ -1613,12 +1408,11 @@ export class SessionStore {
 
   public beginTurn(sessionId: string, prompt: string, options: TurnStartOptions): Promise<void> {
     return this.enqueueSession(sessionId, async () => {
-      const filePath = await this.requireSessionFile(sessionId)
-      await this.assertWritablePath(filePath)
       if (!prompt.trim() || !options.runId || !options.userMessageId || !options.assistantMessageId ||
           options.userMessageId === options.assistantMessageId || !Number.isFinite(options.timestamp)) {
         throw new Error('Invalid turn identifiers, prompt, or timestamp')
       }
+      const filePath = await this.requireSessionFile(sessionId)
       const raw = await fs.readFile(filePath, 'utf-8')
       const turns = readTurnJournal(raw)
       const previous = turns.get(options.runId)
@@ -1639,18 +1433,14 @@ export class SessionStore {
         role: 'user', content: prompt, timestamp: options.timestamp,
         ...(options.attachments?.length ? { attachments: options.attachments } : {})
       }
-      const entries: Array<Record<string, unknown>> = []
-      if (!raw.trim()) {
-        entries.push({ type: 'journal-meta', journalVersion: JOURNAL_VERSION, sessionId, createdAt: new Date(options.timestamp).toISOString() })
-      }
-      entries.push(
+      const entries: Array<Record<string, unknown>> = [
         { type: 'turn-start', sessionId, cwd: snapshot.workspacePath, ...options, parentId: user.parentId },
         this.nativeMessage(sessionId, snapshot.workspacePath, user),
         { type: 'turn-snapshot', sessionId, runId: options.runId, leafUuid: options.assistantMessageId,
           assistant: { id: options.assistantMessageId, parentId: options.userMessageId, role: 'assistant',
             content: '', blocks: [], timestamp: options.timestamp, isStreaming: true } },
         { type: 'last-prompt', sessionId, lastPrompt: prompt.slice(0, 200) }
-      )
+      ]
       if (!snapshot.customTitle && (snapshot.title === 'New Conversation' || snapshot.title === 'New Session')) {
         entries.push({ type: 'ai-title', sessionId, aiTitle: extractSessionTitle([user]) })
       }
@@ -1678,7 +1468,6 @@ export class SessionStore {
   public appendTurnSnapshot(sessionId: string, runId: string, assistant: ChatMessage, steers: ChatMessage[] = []): Promise<void> {
     return this.enqueueSession(sessionId, async () => {
       const filePath = await this.requireSessionFile(sessionId)
-      await this.assertWritablePath(filePath)
       const turn = readTurnJournal(await fs.readFile(filePath, 'utf-8')).get(runId)
       if (!turn || turn.assistantMessageId !== assistant.id || assistant.role !== 'assistant') throw new Error('Snapshot does not belong to this turn')
       if (turn.committed || turn.interrupted) {
@@ -1693,20 +1482,10 @@ export class SessionStore {
     })
   }
 
-  public commitTurn(sessionId: string, runId: string, assistant: ChatMessage, checkpoint: LLMMessage[], reason: string,
-    steers?: ChatMessage[], opts?: CommitTurnOptions): Promise<void>
-  public commitTurn(sessionId: string, runId: string, assistant: ChatMessage, checkpoint: LLMMessage[], reason: string,
-    opts: CommitTurnOptions): Promise<void>
-  public commitTurn(sessionId: string, runId: string, assistant: ChatMessage, checkpoint: LLMMessage[], reason: string,
-    steersOrOpts: ChatMessage[] | CommitTurnOptions = [], maybeOpts?: CommitTurnOptions): Promise<void> {
-    const steers = Array.isArray(steersOrOpts) ? steersOrOpts : []
-    const opts = Array.isArray(steersOrOpts) ? maybeOpts : steersOrOpts
+  public commitTurn(sessionId: string, runId: string, assistant: ChatMessage, checkpoint: LLMMessage[], reason: string, steers: ChatMessage[] = []): Promise<void> {
     return this.enqueueSession(sessionId, async () => {
       const filePath = await this.requireSessionFile(sessionId)
-      await this.assertWritablePath(filePath)
-      const raw = await fs.readFile(filePath, 'utf-8')
-      const journalState = parseTurnJournal(raw)
-      const turn = journalState.turns.get(runId)
+      const turn = readTurnJournal(await fs.readFile(filePath, 'utf-8')).get(runId)
       if (!turn || turn.assistantMessageId !== assistant.id || assistant.role !== 'assistant') throw new Error('Commit does not belong to this turn')
       if (turn.committed) return
       if (turn.interrupted) throw new Error('Cannot commit an interrupted turn')
@@ -1714,37 +1493,13 @@ export class SessionStore {
       if (!snapshot) throw new Error('Unable to read session')
       const pending = this.pendingSteerEntries(sessionId, turn, steers)
       const sealed = { ...assistant, parentId: turn.latestSteerId ?? turn.userMessageId, isStreaming: false }
-      const effectiveReason = opts?.reason ?? reason
-      let lifecycle: JournalLifecycle | undefined
-      let endedAs: JournalEndedAs | undefined
-      if (opts) {
-        lifecycle = opts.lifecycle ?? lifecycleFromReason(effectiveReason, opts.endedAs)
-        endedAs = opts.endedAs ?? (lifecycle === 'interrupted' ? 'interrupted' : lifecycle === 'unverifiable' ? 'unverifiable' : undefined)
-      }
-      const commitEntry: Record<string, unknown> = {
-        type: 'turn-commit', sessionId, runId, leafUuid: assistant.id, reason: effectiveReason, timestamp: Date.now()
-      }
-      if (lifecycle) commitEntry.lifecycle = lifecycle
-      if (endedAs) commitEntry.endedAs = endedAs
-      const entries: Array<Record<string, unknown>> = [
+      await this.appendDurable(filePath, [
         ...pending,
         this.nativeMessage(sessionId, snapshot.workspacePath, sealed),
         { type: 'model-checkpoint', version: 1, sessionId, runId, leafUuid: assistant.id,
           messages: checkpoint.filter((message) => message.role !== 'system') },
-        commitEntry
-      ]
-      // A cancelled turn clears pending queued prompts; interrupted turns keep the queue per spec.
-      if (effectiveReason === 'cancelled') {
-        const queued = pendingQueuedPromptsFromOperations(journalState.queueOperations)
-        for (const item of queued) {
-          entries.push({
-            type: 'queue-operation', op: 'dequeue', sessionId, clientMessageId: item.clientMessageId,
-            payloadFingerprint: item.payloadFingerprint, queuedAt: item.queuedAt, timestamp: new Date().toISOString(),
-            reason: 'turn_cancelled'
-          })
-        }
-      }
-      await this.appendDurable(filePath, entries)
+        { type: 'turn-commit', sessionId, runId, leafUuid: assistant.id, reason, timestamp: Date.now() }
+      ])
       await this.updateSessionIndexFromDisk(sessionId)
     })
   }
@@ -1766,12 +1521,10 @@ export class SessionStore {
     if (!snapshot) return null
     if (leafId && !snapshot.messages.some((message) => message.id === leafId)) return null
     const chain = buildConversationChain(snapshot.messages, leafId ?? snapshot.activeLeafId)
-    const raw = await fs.readFile(filePath, 'utf-8')
-    const journalState = parseTurnJournal(raw)
-    const committed = new Map([...journalState.turns.values()]
+    const committed = new Map([...readTurnJournal(await fs.readFile(filePath, 'utf-8')).values()]
       .filter((turn) => turn.committed && turn.checkpoint)
       .map((turn) => [turn.assistantMessageId, turn.checkpoint!]))
-    for (const line of raw.split('\n')) {
+    for (const line of (await fs.readFile(filePath, 'utf-8')).split('\n')) {
       try {
         const entry = JSON.parse(line)
         if (entry.type === 'branch-checkpoint' && entry.version === 1 && Array.isArray(entry.messages)) {
@@ -1779,16 +1532,9 @@ export class SessionStore {
         }
       } catch { /* Torn legacy tails are ignored. */ }
     }
-    // A context boundary truncates the model context: never walk back past its anchor.
-    const boundary = resolveContextBoundary(journalState.boundaries, new Set(chain.map((message) => message.id)))
-    const boundaryIndex = boundary ? chain.findIndex((message) => message.id === boundary.afterMessageId) : -1
-    const stopAt = boundaryIndex >= 0 ? boundaryIndex : -1
-    for (let i = chain.length - 1; i > stopAt; i--) {
+    for (let i = chain.length - 1; i >= 0; i--) {
       const checkpoint = committed.get(chain[i].id)
       if (checkpoint) return [...checkpoint, ...await transcriptToModelMessages(chain.slice(i + 1), { workspaceRoot: snapshot.workspacePath, allowExternalPaths: options.allowExternalPaths })]
-    }
-    if (boundaryIndex >= 0) {
-      return transcriptToModelMessages(chain.slice(boundaryIndex + 1), { workspaceRoot: snapshot.workspacePath, allowExternalPaths: options.allowExternalPaths })
     }
     // A fork retains copied message IDs; recover the exact source branch checkpoint when available.
     const source = snapshot.forkedFrom
@@ -1800,18 +1546,10 @@ export class SessionStore {
     return null
   }
 
-  public async recoverInterruptedTurns(sessionId?: string, opts: { endedAs?: JournalEndedAs } = {}): Promise<void> {
-    const endedAs: JournalEndedAs = opts.endedAs === 'unverifiable' ? 'unverifiable' : 'interrupted'
-    const targets = (await this.listSessions()).filter((item) => !sessionId || item.id === sessionId)
-    // Validate writability for every target before any append so a read-only session cannot cause a partial sweep.
-    for (const summary of targets) {
-      const filePath = await this.requireSessionFile(summary.id)
-      if (filePath) await this.assertWritablePath(filePath)
-    }
-    for (const summary of targets) {
+  public async recoverInterruptedTurns(sessionId?: string): Promise<void> {
+    for (const summary of (await this.listSessions()).filter((item) => !sessionId || item.id === sessionId)) {
       await this.enqueueSession(summary.id, async () => {
         const filePath = await this.requireSessionFile(summary.id)
-        await this.assertWritablePath(filePath)
         const raw = await fs.readFile(filePath, 'utf-8')
         const snapshot = await this.getSessionSnapshot(summary.id)
         if (!snapshot) return
@@ -1819,9 +1557,9 @@ export class SessionStore {
         for (const turn of readTurnJournal(raw).values()) {
           if (turn.committed || turn.interrupted) continue
           const existing = snapshot.messages.find((message) => message.id === turn.assistantMessageId)
-          const sealed = sealInterruptedMessage(turn.assistant ?? existing, turn, endedAs)
+          const sealed = sealInterruptedMessage(turn.assistant ?? existing, turn)
           entries.push(this.nativeMessage(summary.id, snapshot.workspacePath, sealed),
-            { type: 'turn-interrupted', sessionId: summary.id, runId: turn.runId, leafUuid: sealed.id, timestamp: Date.now(), endedAs, recovered: true })
+            { type: 'turn-interrupted', sessionId: summary.id, runId: turn.runId, leafUuid: sealed.id, timestamp: Date.now() })
         }
         if (entries.length) {
           await this.appendDurable(filePath, entries)
@@ -1829,103 +1567,6 @@ export class SessionStore {
         }
       })
     }
-  }
-
-  public markContextBoundary(
-    sessionId: string,
-    input: { afterMessageId: string; reason: ContextBoundaryReason }
-  ): Promise<ContextBoundaryInfo> {
-    return this.enqueueSession(sessionId, async () => {
-      const filePath = await this.requireSessionFile(sessionId)
-      await this.assertWritablePath(filePath)
-      if (!input || typeof input.afterMessageId !== 'string' || !CONTEXT_BOUNDARY_REASONS.includes(input.reason)) {
-        throw Object.assign(new Error('Invalid context boundary request'), { code: INVALID_CONTEXT_BOUNDARY_CODE })
-      }
-      const parsed = await this.parseSessionFile(filePath)
-      if (!parsed || !parsed.messages.some((message) => message.id === input.afterMessageId)) {
-        throw Object.assign(new Error(`Context boundary anchor ${input.afterMessageId} is not a known message in this session`), { code: INVALID_CONTEXT_BOUNDARY_CODE })
-      }
-      const entry: ContextBoundaryInfo & Record<string, unknown> = {
-        type: 'context-boundary', sessionId, boundaryId: randomUUID(),
-        afterMessageId: input.afterMessageId, reason: input.reason,
-        timestamp: new Date().toISOString()
-      }
-      await this.appendDurable(filePath, [entry])
-      await this.updateSessionIndexFromDisk(sessionId)
-      return { boundaryId: entry.boundaryId, afterMessageId: entry.afterMessageId, reason: entry.reason, timestamp: entry.timestamp, sessionId }
-    })
-  }
-
-  public queuePrompt(sessionId: string, input: QueuePromptInput): Promise<QueuedPrompt> {
-    return this.enqueueSession(sessionId, async () => {
-      const filePath = await this.requireSessionFile(sessionId)
-      await this.assertWritablePath(filePath)
-      if (!input || typeof input.prompt !== 'string' || !input.prompt.trim() || typeof input.clientMessageId !== 'string' || !input.clientMessageId.trim()) {
-        throw new Error('Invalid queued prompt')
-      }
-      const clientMessageId = input.clientMessageId
-      const raw = await fs.readFile(filePath, 'utf-8')
-      const journalState = parseTurnJournal(raw)
-      const existingEnqueue = journalState.queueOperations.find((entry) => entry.op === 'enqueue' && entry.clientMessageId === clientMessageId)
-      if (existingEnqueue) {
-        const pending = pendingQueuedPromptsFromOperations(journalState.queueOperations).find((item) => item.clientMessageId === clientMessageId)
-        if (pending) return { ...pending, duplicate: true }
-        return {
-          clientMessageId,
-          prompt: typeof existingEnqueue.prompt === 'string' ? existingEnqueue.prompt : input.prompt,
-          payloadFingerprint: typeof existingEnqueue.payloadFingerprint === 'string' ? existingEnqueue.payloadFingerprint : (input.payloadFingerprint ?? promptPayloadFingerprint(input.prompt, input.attachments)),
-          queuedAt: Number.isFinite(Number(existingEnqueue.queuedAt)) ? Number(existingEnqueue.queuedAt) : Date.now(),
-          ...(Array.isArray(existingEnqueue.attachments) && existingEnqueue.attachments.length ? { attachments: existingEnqueue.attachments } : {}),
-          ...(typeof existingEnqueue.runId === 'string' ? { runId: existingEnqueue.runId } : {}),
-          duplicate: true
-        }
-      }
-      const payloadFingerprint = input.payloadFingerprint ?? promptPayloadFingerprint(input.prompt, input.attachments)
-      const queuedAt = Number.isFinite(input.queuedAt) ? Number(input.queuedAt) : Date.now()
-      await this.appendDurable(filePath, [{
-        type: 'queue-operation', op: 'enqueue', sessionId, clientMessageId, payloadFingerprint,
-        prompt: input.prompt, queuedAt,
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        ...(input.runId ? { runId: input.runId } : {}),
-        timestamp: new Date(queuedAt).toISOString()
-      }])
-      await this.updateSessionIndexFromDisk(sessionId)
-      return {
-        clientMessageId, prompt: input.prompt, payloadFingerprint, queuedAt,
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        ...(input.runId ? { runId: input.runId } : {}),
-        duplicate: false
-      }
-    })
-  }
-
-  public cancelQueuedPrompt(sessionId: string, clientMessageIdOrInput: string | { clientMessageId?: string }): Promise<boolean> {
-    const clientMessageId = typeof clientMessageIdOrInput === 'string' ? clientMessageIdOrInput : clientMessageIdOrInput?.clientMessageId ?? ''
-    return this.enqueueSession(sessionId, async () => {
-      const filePath = await this.requireSessionFile(sessionId)
-      await this.assertWritablePath(filePath)
-      if (!clientMessageId) return false
-      const raw = await fs.readFile(filePath, 'utf-8')
-      const pending = pendingQueuedPrompts(raw).find((item) => item.clientMessageId === clientMessageId)
-      if (!pending) return false
-      await this.appendDurable(filePath, [{
-        type: 'queue-operation', op: 'dequeue', sessionId, clientMessageId,
-        payloadFingerprint: pending.payloadFingerprint, queuedAt: pending.queuedAt,
-        timestamp: new Date().toISOString()
-      }])
-      await this.updateSessionIndexFromDisk(sessionId)
-      return true
-    })
-  }
-
-  public async readQueuedPrompts(sessionId: string): Promise<QueuedPromptRecord[]> {
-    const filePath = await this.requireSessionFile(sessionId)
-    const raw = await fs.readFile(filePath, 'utf-8')
-    return pendingQueuedPrompts(raw)
-  }
-
-  public listQueuedPrompts(sessionId: string): Promise<QueuedPromptRecord[]> {
-    return this.readQueuedPrompts(sessionId)
   }
 
   public async listSessions(workspacePath?: string): Promise<SessionSummary[]> {
@@ -1971,9 +1612,6 @@ export class SessionStore {
       mode: parsed.meta.mode,
       lastPrompt: parsed.meta.lastPrompt,
       forkedFrom: parsed.meta.forkedFrom,
-      ...(parsed.meta.readOnly ? { readOnly: true, readOnlyReason: 'journal_read_only' as const } : {}),
-      ...(parsed.meta.contextBoundaryId ? { contextBoundaryId: parsed.meta.contextBoundaryId } : {}),
-      ...(parsed.meta.lifecycle ? { lifecycle: parsed.meta.lifecycle } : {}),
       messages: activeMessages
     }
   }
@@ -1994,9 +1632,7 @@ export class SessionStore {
       messages: []
     }
 
-    const initialEntries: Array<Record<string, unknown>> = [
-      { type: 'journal-meta', journalVersion: JOURNAL_VERSION, sessionId: id, createdAt: new Date(now).toISOString() }
-    ]
+    const initialEntries: Array<Record<string, unknown>> = []
     if (title && title !== 'New Conversation' && title !== 'New Session') {
       record.customTitle = title
       const entry: CustomTitleEntry = {
@@ -2033,12 +1669,9 @@ export class SessionStore {
       return false
     }
 
-    const writablePath = await this.findSessionFilePath(sessionId)
-    if (!writablePath || !existsSync(writablePath)) return false
-    await this.assertWritablePath(writablePath)
-
     try {
-      const filePath = writablePath
+      const filePath = await this.findSessionFilePath(sessionId)
+      if (!filePath || !existsSync(filePath)) return false
 
       // 1. Read metadata from 64KB Head/Tail (never full file)
       const meta = await this.readMetaOnly(filePath)
@@ -2121,7 +1754,6 @@ export class SessionStore {
     await this.init()
     const filePath = await this.findSessionFilePath(sessionId)
     if (!filePath || !existsSync(filePath)) return null
-    await this.assertWritablePath(filePath)
     if ([...readTurnJournal(await fs.readFile(filePath, 'utf-8')).values()].some((turn) => !turn.committed && !turn.interrupted)) {
       throw new Error('Cannot switch branch while a turn is running')
     }
@@ -2253,7 +1885,6 @@ export class SessionStore {
     await this.init()
     const filePath = await this.findSessionFilePath(sessionId)
     if (!filePath || !existsSync(filePath)) return false
-    await this.assertWritablePath(filePath)
 
     this.appendCustomTitleLine(filePath, sessionId, newTitle)
 
@@ -2281,7 +1912,6 @@ export class SessionStore {
     await this.init()
     const filePath = await this.findSessionFilePath(sessionId)
     if (!filePath || !existsSync(filePath)) return false
-    await this.assertWritablePath(filePath)
 
     const tagEntry: TagMessage = {
       type: 'tag',
@@ -2311,9 +1941,7 @@ export class SessionStore {
     // whole-file save exists only to materialize a NEW file (bootstrap/fork);
     // rewriting an existing one would strip every turn-journal marker
     // (turn-start/checkpoint/commit) and resurrect deleted messages.
-    const existingFile = await this.findSessionFilePath(session.id, session.workspacePath)
-    if (existingFile) {
-      await this.assertWritablePath(existingFile)
+    if (await this.findSessionFilePath(session.id, session.workspacePath)) {
       throw new Error('Transcript is append-only: refusing to rewrite an existing session file')
     }
     try {
@@ -2363,10 +1991,8 @@ export class SessionStore {
 
   private async deleteSessionUnqueued(id: string): Promise<boolean> {
     await this.init()
-    const targetPath = await this.findSessionFilePath(id)
-    if (targetPath && existsSync(targetPath)) await this.assertWritablePath(targetPath)
     try {
-      const filePath = targetPath
+      const filePath = await this.findSessionFilePath(id)
       if (filePath && existsSync(filePath)) {
         const meta = await this.readMetaOnly(filePath)
         await fs.unlink(filePath)

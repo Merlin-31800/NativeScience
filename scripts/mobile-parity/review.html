@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Native Science · 手机端对照核验</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f8;color:#181e29;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:940px;margin:auto;padding:clamp(14px,3vw,34px)}header,.row,.tabs,.line,.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header,.line{justify-content:space-between}
+.crumb{color:#405572;letter-spacing:.09em;font-size:11px;font-weight:650}a{color:#245db8;text-decoration:none}a:hover{text-decoration:underline}h1{font-size:clamp(23px,4vw,32px);letter-spacing:-.04em;margin:16px 0 4px}h2{font-size:18px;margin:0 0 4px}p{margin:4px 0 14px;color:#556476}.summary{margin-bottom:19px;gap:10px 18px;font-size:13px;color:#475567}b{color:#1c273a}
+.warn,.pass{color:#9b4d14;background:#fff1dc;padding:4px 9px;border-radius:6px;font-size:12px}.pass{background:#ddf4e9;color:#186147}
+button,select{border:1px solid #d8dee6;background:white;color:inherit;padding:8px 12px;font:inherit;line-height:1.35;border-radius:9px;cursor:pointer;touch-action:manipulation}button:hover,select:hover{border-color:#7e96bc}button[aria-pressed=true]{background:#171d27;color:#fff;border-color:#171d27}button:focus-visible,input:focus-visible{outline:3px solid #82adff}
+.tabs{margin:12px 0 10px}.tools{gap:6px;margin:10px 0 12px}.tools button,.tools select{font-size:13px;padding:7px 10px}.tools .active{background:#e7efff;color:#234f99;border-color:#c5d5f4}
+.ruler{display:grid;grid-template-columns:auto minmax(40px,1fr) auto;gap:10px;align-items:center;margin:12px 0}
+input{accent-color:#4274dd;width:100%;margin:0;cursor:pointer}.ruler button{border:0;background:transparent;padding:4px 0;font-size:13px;font-weight:600}
+.card,details{background:#fff;border:1px solid #d9dfe7;border-radius:14px;box-shadow:0 4px 18px #172a4b04;padding:16px;margin-bottom:12px;min-width:0}.card p{font-size:13px;margin:8px 0}
+.stage{background:#e8ebf1;border-radius:13px;overflow:hidden;display:flex;justify-content:center;align-items:flex-start;gap:10px;padding:14px;position:relative;isolation:isolate}.stage.night{background:#2b3138}.screen{width:min(100%,var(--w));position:relative;overflow:hidden;border-radius:10px;background:white;box-shadow:0 1px 5px #1113;touch-action:pan-y;cursor:ew-resize}
+img{display:block;width:100%;user-select:none;-webkit-user-drag:none}.layer{position:absolute;inset:0;clip-path:inset(0 var(--r) 0 0)}.rule{width:2px;background:#4274dd;position:absolute;top:0;bottom:0;left:var(--x);transform:translateX(-1px)}.stage.control .rule:after{top:16%}.rule:after{content:'↔';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#4274dd;color:white;width:30px;height:30px;text-align:center;line-height:28px;border:2px solid white;box-shadow:0 2px 9px #16244435;border-radius:50%}
+.stage.split .screen{flex:1;max-width:var(--w);cursor:default}.split .screen:before{display:block;content:attr(data-name);text-align:center;font:600 12px/30px system-ui;background:#fff;color:#263b5a}
+.meta{font-size:12px;color:#59687d;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0 0}.note{padding:12px 0 0}.matrix{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #e8ebf1;vertical-align:top}th{background:#f6f8fb;color:#465974}td{overflow-wrap:anywhere}tr:last-child td{border-bottom:none}summary{font-weight:600;cursor:pointer}details[open] summary{margin-bottom:12px}pre{font:13px/1.85 system-ui,sans-serif;white-space:pre-wrap;word-break:break-word;margin:0;color:#344257}
+.trace{display:grid;grid-template-columns:1fr 1fr;gap:12px}.trace>div{min-width:0;background:#f5f7fa;border-radius:10px;padding:12px}.trace pre{font:15px/21px system-ui;min-height:126px;margin-top:10px}.subtle{color:#617084;font-size:12px}.tools input{flex:1;min-width:90px}#extra:empty,#axis[hidden],.rule[hidden]{display:none}footer{margin-top:16px;font-size:12px;color:#6a788b}.titlebar{border-bottom:1px solid #dbe2ec;margin-bottom:12px;padding-bottom:12px}.mini{font-size:12px;padding:6px 10px}.stack{display:grid;gap:10px;grid-template-columns:repeat(2,1fr)}.stack img{max-width:300px;border-radius:8px}
+@media(max-width:510px){main{padding:14px}.card,details{padding:12px}.stage{padding:7px;gap:5px}.tabs{gap:6px}.tabs button{padding:7px 10px;font-size:13px}.summary{gap:6px 12px}.trace{grid-template-columns:1fr}.ruler button{font-size:12px}.trace pre{min-height:84px}.crumb{letter-spacing:.03em}th,td{padding:6px;font-size:12px}}
+</style></head><body><main>
+<header><span class="crumb">NATIVE SCIENCE　/　手机端验收</span><a href="http://127.0.0.1:18766/phone" target="_blank" rel="noopener">打开本机实测页 ↗</a></header>
+<h1>Paseo 与手机端逐项对照</h1>
+<p>拖动蓝线查看两边，或切换并排查看。点击两端的名称可看单侧全图。整屏默认显示同分辨率的版本，可切换 390 px。点「改前 / 改后」后可选择第二至第十轮作为基准。</p>
+<div class="row summary" id="summary"></div>
+<div class="tabs" id="mode"></div><div id="scene" class="tools"></div>
+<div class="card">
+<div class="line titlebar"><h2 id="heading"></h2><div class="row" id="options"></div></div>
+<div id="extra"></div>
+<div id="axis" class="ruler"><button id="left">Paseo</button><input type="range" min="0" max="100" value="50" id="range" aria-label="分界线位置，向右显示更多 Paseo"><button id="right">Native Science</button></div>
+<div id="show"></div><div id="desc"></div>
+</div>
+<div class="card"><div class="line"><h2>逐项核验</h2><span class="subtle">点选检查项可跳转</span></div><div class="matrix" id="matrix"></div></div>
+<details id="blind"><summary>独立盲审 · 第十一轮原文</summary><pre id="audit"></pre><p id="key"></p></details>
+<details><summary>电脑实测与通信架构</summary>
+<p>打开右上角的实测页，在本机测试桌面端和网页用同一测试账号登录。选择电脑，核对配对码并在电脑授权，再选工作区和会话。真实任务调用电脑上的模型配置。页面只监听本机回环地址。</p>
+<p>预览路由 /preview 用「消息、流式、审批、长输出、长会话」切换样例。本页右上角链接打开 /phone，内层加载应用根路由，走账号和配对流程。</p>
+<div class="matrix"><table><thead><tr><th>项目</th><th>Paseo</th><th>Native Science</th></tr></thead><tbody>
+<tr><td>任务与连接</td><td>客户端连接守护进程，由服务端适配 Agent。</td><td>手机经设备授权和加密中继连接桌面 RemoteBridge，任务由电脑队列处理。</td></tr>
+<tr><td>文件与 Git</td><td>共享文件树和连续差异视图。</td><td>手机使用已授权的工作区，文件和 Git 操作由桌面服务执行。受限文件保留提示。</td></tr>
+<tr><td>工具与通信</td><td>工具状态和操作摘要来自会话事件。</td><td>会话订阅、发送和审批使用受限的远程调用。此次未发现已接通的飞书或 Telegram Bot 适配器。</td></tr>
+<tr><td>玻璃材质</td><td>整屏参考来自 iPhone 展示图。</td><td>Web 使用模糊与透明背景。iOS 端按系统能力选择原生材质，当前测试环境无法核验该效果。</td></tr>
+</tbody></table></div></details>
+<details><summary>核验方法与边界</summary>
+<p>同内容组件用本机 Edge 在同一坐标分别渲染，DPR 为 1，宽度 320、390 和 430 CSS 像素。外部画布和留白相同，比较截图解码后的全部 RGBA 像素。展示图会随面板宽度缩放，数值来自原始图。</p>
+<p>Paseo 固定版本 <a href="https://github.com/getpaseo/paseo/tree/ee891d4f6f34b4218fd1ddbf5103c67cba20cf18">ee891d4</a>。直接运行主题、Markdown 样式、Enriched Web 渲染器和文字推进算法。气泡和按钮提取原始样式，配合 React Native Web 与 Lucide 图标隔离渲染。未挂载整个 Paseo 客户端，也未覆盖它的业务层高亮、公式、复制菜单和网络发送。</p>
+<p>文件、工具行与统计组件左侧运行 Paseo 展示图对应提交 460ba8e 的原始 TSX，右侧使用本项目 ReviewRows、ActivityRow、DiffStat 和用量图标。两侧使用相同的 Web 宿主，未运行原生菜单和悬浮提示。其余右侧组件取自本项目 ChatSurface、RichBody.web 和流式文本模块。整屏左侧取自 Paseo 仓库的 iPhone 展示图，右侧为 Expo Web 构建版连接隔离的本地测试服务。会话场景读取同一份 stage.mts 展示文本与五项工具参数，通过测试服务送到应用，不执行样本命令。其余整屏数据和系统栏有差异，只比较结构。未接真实模型，未使用用户桌面做自动化，也未验证 iOS 原生玻璃折射。</p>
+<p>十一轮盲审独立进行。样本按对随机交换 A/B，审查时不提供来源与开发结论。第十一轮评审对应本页新版。改前可选第二至第十轮，测试数据及操作状态有差异。T 系列为受控时钟下的字符串采样，不代表真实设备帧率。</p>
+<pre id="environment"></pre></details>
+<footer>本地离线报告　·　2026-12-17 至 19　·　Paseo / Native Science</footer></main>
+<script>
+const data=/*PAYLOAD*/;
+const $=id=>document.getElementById(id),put=(id,s)=>$(id).textContent=s,clear=id=>$(id).replaceChildren();
+const names={prompt:'用户气泡',prose:'正文与行内代码',outline:'标题与列表',table:'四列表格',wide:'长路径表格',code:'代码块',quote:'引用',send:'待发送',pressed:'按下',release:'松开',disabled:'禁用'};
+const notes={prompt:'用户原文保留标点，气泡内边距 16 px，右上角 2 px，其余圆角 16 px。',prose:'系统字体，正文 15 / 21 px，段间距 12 px。行内代码 0.8 em，保留直引号与命令标点。',outline:'从 H1 到 H6 依次为 24、21、18、17、15、15 px。列表缩进 20 px，项目间隔 4 px。',table:'按内容分列，单元格上下 8 px、左右 12 px。左对齐文件名、居中类型、右对齐数字。320 px 下部分中文表头会换行。',wide:'长路径只在表格区域横向滚动，页面宽度不变。窄屏首列会逐字换行。',code:'等宽字体 12 / 21 px，内边距 12 px，圆角 8 px。比较基础代码渲染，不含语言高亮工具栏。',quote:'左侧竖线 3 px，正文左侧留白 20 px。比较基础引用样式。'};
+const buttons=['send','pressed','release','disabled'];
+let large=true,previous=0,prior=false,mode=0,idx=0,w=390,dark=false,split=false,end=false,pos=50,timer=0;
+const all=data.entries,ok=all.filter(e=>!e.pixels).length,frames=data.trace.flat(),same=frames.filter(x=>x[1]===x[2]).length;
+$('summary').innerHTML='<span class="warn">整屏未通过一比一</span><span>组件截图 <b>'+(ok+data.store.filter(e=>!e.pixels).length+all.filter(e=>e.end).length)+' / '+(all.length+data.store.length+all.filter(e=>e.end).length)+'</b></span><span>元素 <b>'+all.reduce((n,e)=>n+e.metrics[0].boxes.length,0)+' / 396</b></span><span>文字采样 <b>'+same+' / '+frames.length+'</b></span><a href="#blind" id="reviewLink">查看盲审 ↓</a>';
+$('reviewLink').onclick=()=>$('blind').open=true;
+function button(id,label,fn,active){let e=document.createElement('button');e.textContent=label;e.onclick=fn;if(active!==undefined)e.setAttribute('aria-pressed',String(active));$(id).append(e);return e}
+function go(m,i=0){prior=false;mode=m;idx=i;end=false;pos=50;render()}
+function slide(p){pos=Math.min(100,Math.max(0,p));let x=100-pos;$('range').value=x;$('show').style.setProperty('--x',x+'%');$('show').style.setProperty('--r',pos+'%');let rule=document.querySelector('.rule');if(rule)rule.hidden=pos===0||pos===100}
+$('left').onclick=()=>{split=false;pos=0;render()};$('right').onclick=()=>{split=false;pos=100;render()};
+$('range').oninput=e=>{pos=100-Number(e.target.value);if(split){split=false;render()}else slide(pos)};
+function stage(images,width,night=false,solo=false){
+ const a=$('show');a.className='stage'+(split&&!solo?' split':'')+(night?' night':'');a.style.setProperty('--w',width+'px');
+ const screen=(i)=>'<div class="screen" data-name="'+(i?$("right").textContent:$("left").textContent)+'"><img draggable="false" alt="'+(i?$("right").textContent:$("left").textContent)+'" src="'+images[i]+'">';
+ if(solo)a.innerHTML=screen(1)+'</div>';
+ else if(split)a.innerHTML=screen(0)+'</div>'+screen(1)+'</div>';
+ else{
+ a.innerHTML=screen(1)+'<div class="layer"><img alt="'+$('left').textContent+'" draggable="false" src="'+images[0]+'"></div><div class="rule"></div></div>';
+ const s=a.firstChild,drag=e=>{const r=s.getBoundingClientRect();slide(Math.round(100*(r.right-e.clientX)/r.width))};
+ s.onpointerdown=e=>{s.setPointerCapture(e.pointerId);drag(e)};s.onpointermove=e=>{if(s.hasPointerCapture(e.pointerId))drag(e)};slide(pos)
+ }
+}
+function table(head,rows){return '<table><thead><tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>'}
+function source(id){return all.find(x=>x.id===id&&x.w===w&&x.dark===dark)}
+function component(id){
+ const e=source(id),pair=e.metrics,btn=buttons.includes(id);
+ stage(end&&e.end?e.end:e.images,w,dark);if(btn) $("show").classList.add("control")
+ const boxes=pair[0].boxes,delta=boxes.filter((b,i)=>JSON.stringify(b)!==JSON.stringify(pair[1].boxes[i])).length;
+ $('desc').innerHTML='<div class="meta"><span class="pass">'+e.pixels+' 个不同像素 / '+e.total.toLocaleString()+'</span><span>'+e.width+' × '+e.height+' px　·　元素一致 '+(boxes.length-delta)+' / '+boxes.length+'</span></div><p>'+(notes[id]||'36 px 绿色圆盘、20 px 箭头，按下透明度 0.7，无缩放，禁用透明度 0.5。两侧 Web 外框均为 36 × 36 px，启用时中心和向右 17 px 处各响应一次，向右 20 px 处与禁用时中心均不响应。外层保留 44 px 布局占位。')+'</p>';
+ if(e.end)$('desc').innerHTML+='<p>已测到末端位移 '+pair[0].scroll[0]+' px，两侧一致。下方数值按滚动前记录。</p>';
+ const rows=boxes.map((b,i)=>{const info=x=>x[3]+' × '+x[4]+' · '+x[5]+' / '+x[6]+' · '+x[7];return [b[0],info(b),info(pair[1].boxes[i])]});
+ $('desc').innerHTML+='<details '+(btn?'open':'')+'><summary>元素宽高 · 字号 / 行高 · 字重</summary><div class="matrix">'+table(['元素','Paseo','Native Science'],rows)+'</div></details>'
+}
+function replay(){
+ const frames=data.trace[idx],el=$('extra');el.className='tools';const play=button('extra','播放',()=>{cancelAnimationFrame(timer);if(+cursor.value>=99)cursor.value=0;const start=performance.now()-frames[cursor.value][0]*2;function tick(now){while(+cursor.value<99&&frames[+cursor.value+1][0]*2<=now-start)cursor.value++;paint();if(+cursor.value<99)timer=requestAnimationFrame(tick)}timer=requestAnimationFrame(tick)})
+ button('extra','暂停',()=>cancelAnimationFrame(timer));const cursor=document.createElement('input');cursor.type='range';cursor.min=0;cursor.max=99;cursor.value=0;cursor.setAttribute('aria-label','时间采样点');el.append(cursor);let label=document.createElement('span');el.append(label);
+ $('show').className='trace';$('show').innerHTML='<div><b>Paseo</b><pre id="a"></pre></div><div><b>Native Science</b><pre id="b"></pre></div>'
+ function paint(){const [t,a,b]=frames[cursor.value];label.textContent=t+' ms · '+(+cursor.value+1)+'/100';put('a',a);put('b',b)}
+ cursor.oninput=()=>{cancelAnimationFrame(timer);paint()};paint();
+ $('desc').innerHTML='<p>按 0.5 倍速回放两个算法输出的文字前缀。可暂停后用方向键逐帧看组合表情、代码围栏和表格。此处展示传给排版器的原始文本。</p><p>另在本项目构建版里记录了一次突发回复，每帧可见长度为 '+data.frames.join(' → ')+'。</p>'
+}
+function render(){
+ cancelAnimationFrame(timer);['mode','scene','extra','options','show','desc'].forEach(clear);$('extra').className='';
+ const types=['整屏','文字与表格','发送动效','回复逐帧','本项目实测','文件与工具'];
+ types.forEach((t,i)=>button('mode',t,()=>go(i),i===mode))
+ const choices=[data.cases.map(x=>x.title),Object.values(names).slice(0,7),buttons.map(x=>names[x]),['中文与表情','代码围栏','表格增量'],data.gallery.map(x=>x[1]),['展开目录','收起目录','文件标题','增删与用量','工具常态','按住工具','松开工具']][mode]
+ choices.forEach((t,i)=>button('scene',t,()=>go(mode,i),i===idx))
+ put('heading',choices[idx]);$('axis').hidden=mode===3||mode===4;
+ if(mode===1||mode===2||mode===5){
+ const select=document.createElement('select');select.setAttribute('aria-label','样本宽度');for(let x of [320,390,430])select.add(new Option(x+' px',x,false,w===x));select.onchange=()=>{w=+select.value;end=false;render()};$('options').append(select)
+ button('options',dark?'浅色':'深色',()=>{dark=!dark;render()}).className='mini';
+ }
+ $('range').setAttribute('aria-label',prior?'分界线位置，向右显示更多改前画面':'分界线位置，向右显示更多 Paseo');
+ put('left',prior?'改前':'Paseo');put('right',prior?'改后':'Native Science');
+ if(mode===0&&data.cases[idx].prior)button('options',prior?'对照 Paseo':'改前 / 改后',()=>{prior=!prior;previous=0;pos=50;render()},prior).className='mini'
+ if(mode<3||mode===5)button('options',split?'滑动对比':'左右并排',()=>{split=!split;pos=50;render()}).className='mini';
+ if(mode===0){
+ if(prior){
+   const baseline=document.createElement('select');baseline.setAttribute('aria-label','改前版本');
+   ['第二轮','第三轮','第四轮','第五轮','第六轮','第七轮','第八轮','第九轮','第十轮'].forEach((name,i)=>baseline.add(new Option('改前 · '+name,i,false,i===previous)));
+   baseline.onchange=()=>{previous=+baseline.value;pos=50;render()};$('options').append(baseline)
+ }
+ const c=data.cases[idx],sameSize=large&&!prior&&!!c.large;
+ if(!prior&&c.large)button('options',large?'改看 390 px':'改看 440 px ×3',()=>{large=!large;pos=50;render()},large).className='mini';
+ stage([data.assets[prior?c.baselines[previous]:c.a],data.assets[sameSize?c.large:c.b]],sameSize?440:390,true);
+ $('desc').innerHTML='<div class="meta"><span class="warn">'+(prior?'本项目两轮对比':'整屏仍有差异')+'</span><span>'+(prior?'改前 × 改后':sameSize?'两侧均为 1320 × 2868 px':'iPhone 原图 × Expo Web 构建版')+' · 同宽展示</span></div><p>'+(prior&&previous===8?['复查对话排版。','复查工具状态及点击入口。','复查侧栏与草稿。','重新测量相同六行的纵向位置。','连续差异行高从 16 调整为 18 px，行号栏从 34 调整为 38 px。'][idx]:prior&&previous===7?['复测同一组对话和已加载变更统计。','复测工具过程和详情开合。','复测历史分组及底部操作入口。','标题和目录区域共增加 10 px 的垂直间距，调整左右缩进。','默认横向滚动，浮动按钮直径改为 56 px，可在更多菜单开启自动换行。'][idx]:prior&&previous===6?['本轮复测会话和增删统计入口。','工具行复测与第八轮使用相同交互。','侧栏复测，工作区名称来自临时目录。','文件跳转后可滚动到长文件末段。','修复连续滚动时文件高度未及时更新、末段回弹到顶部的问题。'][idx]:prior&&previous===5?['工具名称与摘要分列，图标、字号和按压反馈跟随上游组件。','改为深色场景，读文件、编辑与命令三种工具可点按。','历史记录移到搜索前，设置入口移至右下角。','同一组四个变更文件，含两个目录、合并目录名和汇总。','调整了跳转按钮位置。'][idx]:prior&&previous===4?['增加用量圆环，收紧回复下方留白。','执行记录下方保留用量入口。','分组使用描边图标，会话右侧可展开详情。','新增按目录折叠和汇总，标题可点按搜索。','右上角可查看分支，更多菜单可换行。调整行高和跳转按钮位置。'][idx]:prior&&previous===3?['第六轮接入 Git 增删统计。完整查看连续差异后，回到会话可点击胶囊返回变更。','本组未读取工作区全部差异，不显示增删统计。','第六轮沿用第五轮侧栏，工作区名来自不同临时仓库。','本轮复测文件跳转面板，布局保持不变。','第六轮将完整的连续差异统计带回会话。未读取的文件不计作零。'][idx]:prior&&previous===2?['工具竖线左移 4 px，行距收至 28 px。标题字重减至 500，输入框圆角收至 15 px。','统一工具行间距与竖线颜色，点击完成的记录可查看详情。','会话行高 39 px，增加分组和会话状态点。','拖柄改为 29 × 4 px，标题下移，分隔线延伸至两侧。','文件栏收至 27 px，新增行底色为 #243128，删除行为 #2C2523，右侧显示文件状态。'][idx]:prior&&previous===1?['输入区 85 → 78 px，接入隔离文件服务后，顶栏文件入口、加号和回复后的变更入口可见。','工具记录保持可展开，输入区收窄并显示模型图标。','侧栏入口缩至 34 px，底部操作分成左三、右二。','跳转面板采用纯色底和分隔线，文件有类型标志，状态放在增删数右侧。','连续视图去掉行首加减号和蓝色分段背景，刷新改为图标。'][idx]:prior?['原胶囊顶栏改成平铺按钮，输入区从 92 px 调整到 78 px。','右侧展示工具执行结束的状态，实时输出详见本项目实测。','从 82% 宽的日期列表改为全宽状态分组，点历史记录仍能按日期查看。','改前为 320 px，改后为 390 px，面板贴底并收起搜索栏。','工具栏移到分段菜单，单列行号、文件树浮钮和底部提交入口已接入。'][idx]:c.note)+'</p><p>'+(sameSize?'右侧为 440 × 956 CSS 像素，三倍密度，模拟顶部 62、底部 34 像素安全区。'+(idx===4?'当前右侧使用同一组示例变更，已跳至 daemon-client.ts 并滚动到末段。':''):'整屏按相同宽度查看。')+'数据、系统字体与设备状态仍有差别，不计算像素相似度。</p>'
+ }else if(mode===1||mode===2){
+ const id=mode===1?Object.keys(names)[idx]:buttons[idx];
+ if(source(id).end)button('options',end?'回到行首':'查看行尾',()=>{end=!end;render()}).className='mini'
+ if(mode===2){
+ $('extra').className='tools';const hold=button('extra','按住试试',()=>{});hold.style.touchAction='none';
+ const set=i=>{idx=i;component(buttons[i]);put('heading',choices[i]);[...$('scene').children].forEach((e,j)=>e.setAttribute('aria-pressed',String(j===i)))}
+ hold.onpointerdown=e=>{hold.setPointerCapture(e.pointerId);set(1)};hold.onlostpointercapture=()=>set(2);hold.onkeydown=e=>{if(e.key===' '||e.key==='Enter')set(1)};hold.onkeyup=()=>set(2);
+ let tip=document.createElement('span');tip.className='subtle';tip.textContent='回放实测状态，不会发出消息';$('extra').append(tip)
+ }
+ component(id)
+ }else if(mode===5){
+ const e=data.store.find(x=>x.name===w+(dark?'d':'l')+'-'+['tree','tree-fold','header','pill','tools','tools-press','tools-release'][idx]);
+ stage(e.images,w,dark);
+ const notes=['含嵌套目录、中文文件名及四位增删数。点击目录可收起。','点击同一目录后收起，重新展开再选择文件。','六个文件标题，包含新增、修改和删除。点按文件名核对回调。','两种增删数与无可用占比的圆环。记录第一个胶囊的点按回调，圆环详情另见本项目实测。','源组件和应用组件分别展示读文件、编辑、命令及长路径，标题与摘要分列。','鼠标按住读取行 140 毫秒，图标切换为箭头，文字高亮，整行透明度 0.9。','抬起并移开 140 毫秒后，图标与文字恢复。每次按压两侧各收到一次读取回调。'];
+ $('desc').innerHTML='<div class="meta"><span class="pass">'+e.pixels+' 个不同像素 / '+(e.width*e.height).toLocaleString()+'</span><span>'+e.width+' × '+e.height+' px</span></div><p>'+notes[idx]+'</p>';
+ }else if(mode===3)replay();
+ else{stage([null,data.assets[data.gallery[idx][0]]],390,false,true);put('desc',idx>=21&&idx<24?'本项目构建版 · 两个隔离仓库的增删数不同。仅当连续差异完整加载后，回到会话才显示上次查看的统计。点胶囊可重新打开变更页。':'本项目构建版 · 隔离测试数据，未提供等状态的参考图。')}
+}
+const checks=[
+ [5,4,'工具行','读取、编辑、命令及长文件名','像素一致'],
+ [5,5,'工具按下','箭头、字号、图文间距和透明度','像素一致'],
+ [5,6,'工具松开','恢复图标与文字、触发一次读取回调','像素与回调一致'],
+ [5,0,'嵌套文件树','类型图标、层级、目录统计、中文文件名','像素一致'],
+ [5,1,'目录折叠','收起、重新展开、选中文件','像素与回调一致'],
+ [5,2,'差异标题','六个文件，状态、名称、统计与点按','像素与回调一致'],
+ [5,3,'变更胶囊和用量圆环','千位显示、无占比状态、点击变更胶囊','像素与回调一致'],
+ [1,0,'用户气泡','15 / 21 px，右上角与留白','像素一致'],
+ [1,1,'正文与行内代码','中文折行、加粗、英文标点、等宽字体','像素一致'],
+ [1,2,'六级标题与列表','字号、字重、缩进、行距','像素一致'],
+ [1,3,'表格','对齐、边框、交替行底色、内容分列','像素一致'],
+ [1,4,'横向滚动','长路径、代码在 10 对溢出样本均可滚至末尾','通过'],
+ [1,5,'代码块','字号、行高、代码背景及长行滚动','像素一致'],
+ [1,6,'引用','左线、背景、内边距','像素一致'],
+ [2,1,'发送按钮','外框与圆盘均为 36 px，中心、内侧和外侧点击一致','通过'],
+ [3,0,'文字推进',same+' / '+frames.length+' 个受控采样点相同','通过'],
+ [4,0,'输入与焦点','两行布局 78 px，边框过渡 200 ms ease-in-out，保留玻璃材质','局部一致'],
+ [4,6,'多行草稿','三行展开按钮，长文本可进入全屏编辑','单侧实测'],
+ [4,7,'工具执行中','当前操作、参数与进度在会话内展示','单侧实测'],
+ [4,8,'工具详情','底部详情可查看参数和结果','单侧实测'],
+ [4,10,'文件预览','文档、源码与目录跳转','单侧实测'],
+ [0,1,'工具调用','读取、编辑、命令。运行中展开，完成后弹出详情','局部一致'],
+ [0,2,'会话与侧栏','平铺顶栏、全宽侧栏、状态分组、搜索与草稿','布局不同'],
+ [0,3,'文件树','贴底跳转、按需搜索、增删数与状态','布局不同'],
+ [4,21,'增删统计','完整读取后在会话显示，点击返回变更，未新增 Git 查询','单侧实测'],
+ [4,31,'差异长行','实测代码横向滚动，保留单侧截图','单侧实测'],
+ [0,4,'Git Diff','连续单列行号、浮动文件树、提交与批注','布局不同']
+];
+$('matrix').innerHTML=table(['检查项','核对内容','结论'],checks.map(([m,i,t,d,v],k)=>['<a href="#mode" data-jump="'+k+'">'+t+'</a>',d,v]));
+document.querySelectorAll('[data-jump]').forEach(a=>a.onclick=()=>go(...checks[+a.dataset.jump].slice(0,2)));
+put('audit',data.review);put('key','揭盲后，整屏组的 Paseo 侧依次为 '+Array.from({length:10}).map((c,i)=>'S'+(i+1)+'–'+data.mapping['S'+(i+1)]).join('、')+'。');
+put('environment','Edge '+data.browser+' · '+data.ui.length+' 项 UI 检查与 '+data.flow.length+' 组流式与控制测试、'+data.work.length+' 组工作流通过。\n\n'+data.ui.join(' · ')+'\n\n'+data.flow.join(' · ')+'\n\n'+data.work.join(' · '));render();
+</script></body></html>

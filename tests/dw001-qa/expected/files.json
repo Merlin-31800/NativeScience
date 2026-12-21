@@ -1,0 +1,10 @@
+{
+  "cross-after.docx": {
+    "bytes": 3332,
+    "sha256": "961454dd3c17925e93886a82ae508451fe91a1b3c4a5ae9f939ffd3eb2152fc5"
+  },
+  "repeat-after.docx": {
+    "bytes": 3179,
+    "sha256": "29b4a85cfce353f553a86a3cf5d5c26b07b043d5f55f2c95947d6094369fc222"
+  }
+}

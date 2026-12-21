@@ -1,12 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { access, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { AgentImage, AgentMessage, AgentToolCall, AgentToolDef } from '@genoffice/agent-core'
 import type { AiChatResponse, AiProviderConfig, CodexModelCatalog } from './types'
-import { parseToolInput, type StreamCallbacks } from './protocols/shared'
+import type { StreamCallbacks } from './protocols/shared'
 import { createStreamWatchdog } from './watchdog'
 
 interface CodexAppServerTurn {
@@ -24,12 +24,6 @@ export interface RpcMessage {
   params?: unknown
   result?: unknown
   error?: unknown
-}
-
-interface RpcError {
-  code?: unknown
-  message?: unknown
-  data?: unknown
 }
 
 interface PendingRequest {
@@ -55,7 +49,6 @@ interface ModelEntry {
   isDefault?: unknown
 }
 
-const DIAGNOSTIC_LIMIT = 16_000
 const REQUEST_TIMEOUT_MS = 30_000
 const IDLE_SHUTDOWN_MS = 120_000
 const MAX_NATIVE_SESSIONS = 64
@@ -172,7 +165,7 @@ async function codexOnPath(
   if (platform !== 'win32') directories.push(...(await commonUnixBinDirs(env)))
   for (const directory of directories) {
     const cleanDirectory = cleanCliPath(directory)
-    if (!cleanDirectory) continue
+    if (!cleanDirectory || !isAbsolute(cleanDirectory)) continue
     for (const name of names) {
       const candidate = join(cleanDirectory, name)
       if (!(await fileExists(candidate))) continue
@@ -218,6 +211,13 @@ export async function resolveCodexCliPath(
     }
   }
 
+  if (platform === 'win32' && !options.managedInstallRoot) {
+    const local = env.LOCALAPPDATA ?? env.LocalAppData
+    if (local) {
+      const cli = join(local, 'Programs', 'CodexCLI', 'bin', 'codex.exe')
+      if (await fileExists(cli)) return cli
+    }
+  }
   if (managedRoot) {
     const managed = await newestManagedCodex(managedRoot, platform)
     if (managed) return managed
@@ -229,17 +229,12 @@ export async function resolveCodexCliPath(
   )
 }
 
-function appendDiagnostic(current: string, chunk: Buffer | string): string {
-  const next = current + chunk.toString()
-  return next.length <= DIAGNOSTIC_LIMIT ? next : next.slice(-DIAGNOSTIC_LIMIT)
-}
-
+// Never relay raw CLI diagnostics: they may include account data, paths or prompts.
 function rpcError(error: unknown): Error {
-  const value = error && typeof error === 'object' ? (error as RpcError) : undefined
-  const message = typeof value?.message === 'string' ? value.message : 'Unknown app-server error'
-  const code = typeof value?.code === 'number' ? ` (${value.code})` : ''
-  const data = value?.data === undefined ? '' : `: ${JSON.stringify(value.data)}`
-  return new Error(`Codex app-server error${code}: ${message}${data}`)
+  const code = objectValue(error)?.code
+  return new Error(
+    'Codex app-server request failed' + (typeof code === 'number' ? ' (' + code + ')' : ''),
+  )
 }
 
 function cancelledError(): Error {
@@ -250,6 +245,14 @@ function cancelledError(): Error {
 
 function codexChildEnv(cliPath: string): NodeJS.ProcessEnv {
   const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (
+      /^(?:OPENAI_|CODEX_API_KEY|CODEX_ACCESS_TOKEN|CODEX_THREAD_ID|CODEX_INTERNAL_|CODEX_APP_SERVER_|CODEX_BASE_URL|CODEX_CLI_API_BASE_URL|CODEX_SHELL|NODE_OPTIONS|ELECTRON_RUN_AS_NODE)/i.test(
+        key,
+      )
+    )
+      delete env[key]
+  }
   // Electron on Windows can omit HOME even though USERPROFILE is present. The
   // native Codex launcher uses HOME to find its normal login/config directory.
   if (process.platform === 'win32' && !env.HOME && env.USERPROFILE) env.HOME = env.USERPROFILE
@@ -261,7 +264,32 @@ function codexChildEnv(cliPath: string): NodeJS.ProcessEnv {
 }
 
 export function codexAppServerLaunchArgs(): string[] {
-  return ['app-server', '--listen', 'stdio://']
+  const disabled = [
+    'apps',
+    'plugins',
+    'memories',
+    'view_image',
+    'shell_tool',
+    'unified_exec',
+    'shell_snapshot',
+    'image_generation',
+    'multi_agent',
+    'code_mode',
+    'code_mode_host',
+    'hooks',
+  ]
+  return [
+    'app-server',
+    '--listen',
+    'stdio://',
+    '-c',
+    'web_search="disabled"',
+    '-c',
+    'mcp_servers={}',
+    ...disabled.flatMap((key) => ['--disable', key]),
+    '--enable',
+    'skip_host_skill_discovery',
+  ]
 }
 
 class CodexAppServerClient {
@@ -271,7 +299,6 @@ class CodexAppServerClient {
   private readonly sessions = new Map<string, NativeSession>()
   private readonly initialized: Promise<void>
   private nextId = 1
-  private stderr = ''
   private closed = false
   private users = 0
   private idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -281,22 +308,19 @@ class CodexAppServerClient {
     private readonly onClose: () => void,
   ) {
     this.child = spawn(cliPath, codexAppServerLaunchArgs(), {
+      cwd: tmpdir(),
       env: codexChildEnv(cliPath),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
     const lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity })
     lines.on('line', (line) => this.onLine(line))
-    this.child.stderr.on('data', (chunk: Buffer) => {
-      this.stderr = appendDiagnostic(this.stderr, chunk)
-    })
-    this.child.once('error', (error) => this.fail(error))
-    this.child.once('close', (code) => {
-      const detail = this.stderr.trim()
-      this.fail(
-        new Error(`Codex app-server exited (${code ?? 'unknown'})${detail ? `: ${detail}` : ''}`),
-      )
-    })
+    this.child.stderr.resume()
+    this.child.stdin.on('error', () => this.fail(new Error('Codex app-server input closed')))
+    this.child.once('error', () => this.fail(new Error('Cannot start Codex app-server')))
+    this.child.once('close', (code) =>
+      this.fail(new Error('Codex app-server exited (' + (code ?? 'unknown') + ')')),
+    )
     this.initialized = this.initialize()
   }
 
@@ -373,8 +397,8 @@ class CodexAppServerClient {
 
   private async initialize(): Promise<void> {
     await this.requestWire('initialize', {
-      clientInfo: { name: 'genoffice', title: 'GenOffice', version: '0.1.0' },
-      capabilities: { experimentalApi: false, requestAttestation: false },
+      clientInfo: { name: 'nativescience', title: 'Native Science', version: '0.1.0' },
+      capabilities: { experimentalApi: true, requestAttestation: false },
     })
     this.notify('initialized')
   }
@@ -415,9 +439,9 @@ class CodexAppServerClient {
     try {
       message = JSON.parse(line) as RpcMessage
     } catch {
-      this.stderr = appendDiagnostic(this.stderr, `\nInvalid stdout JSON: ${line}`)
       return
     }
+    if (this.closed || !message || typeof message !== 'object') return
     if (typeof message.method === 'string' && message.id !== undefined) {
       // GenOffice deliberately disables Codex-owned tools. Reply instead of
       // leaving an unexpected server request pending forever.
@@ -452,7 +476,9 @@ class CodexAppServerClient {
     this.pending.clear()
     for (const session of this.sessions.values()) this.disposeSession(session, false)
     this.sessions.clear()
+    for (const listener of this.notificationListeners) listener({ method: 'transport/closed' })
     this.notificationListeners.clear()
+    if (!this.child.killed && this.child.exitCode === null) this.child.kill()
     this.onClose()
   }
 
@@ -611,11 +637,8 @@ export function parseCodexAppServerTurn(
     .replace(/\s*```$/, '')
   try {
     parsed = JSON.parse(trimmed) as CodexAppServerTurn
-  } catch (error) {
-    throw new Error(
-      `Codex app-server returned an invalid structured response: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    )
+  } catch {
+    throw new Error('Codex app-server returned an invalid structured response')
   }
   if (!parsed || typeof parsed !== 'object' || typeof parsed.text !== 'string') {
     throw new Error('Codex app-server returned a response with an invalid text field')
@@ -624,22 +647,27 @@ export function parseCodexAppServerTurn(
     throw new Error('Codex app-server returned a response with an invalid toolCalls field')
   }
   const names = new Set(tools.map((tool) => tool.name))
+  const ids = new Set<string>()
   const toolCalls = parsed.toolCalls.map((call): AgentToolCall => {
     if (!call || typeof call !== 'object' || typeof call.name !== 'string') {
       throw new Error('Codex app-server returned an invalid tool call')
     }
     if (!names.has(call.name)) {
-      throw new Error(`Codex app-server requested an unknown tool: ${call.name}`)
+      throw new Error('Codex app-server requested an unknown tool')
     }
-    const { input, error } = parseToolInput(
-      typeof call.inputJson === 'string' ? call.inputJson : '',
-    )
-    return {
-      id: typeof call.id === 'string' && call.id ? call.id : `codex-${randomUUID()}`,
-      name: call.name,
-      input,
-      ...(error ? { inputError: error } : {}),
+    let input: unknown
+    try {
+      input = JSON.parse(call.inputJson)
+    } catch {
+      throw new Error('Codex app-server returned invalid tool arguments')
     }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new Error('Codex app-server tool arguments must be an object')
+    }
+    const id = typeof call.id === 'string' && call.id ? call.id : randomUUID()
+    if (ids.has(id)) throw new Error('Duplicate Codex tool call id')
+    ids.add(id)
+    return { id, name: call.name, input: input as Record<string, unknown> }
   })
   if (!parsed.text && toolCalls.length === 0) {
     throw new Error('Codex app-server returned no content')
@@ -695,31 +723,49 @@ function finalMessageFromTurn(params: unknown): string {
   return ''
 }
 
+const bindingSecret = randomBytes(32)
+
+async function chatGPTAccount(client: CodexAppServerClient): Promise<string> {
+  const response = objectValue(await client.request('account/read', { refreshToken: false }))
+  const account = objectValue(response?.account)
+  if (account?.type !== 'chatgpt') {
+    throw new Error('Codex CLI is not signed in. Run codex login, then try again.')
+  }
+  const user = response?.userId || account.email
+  const workspace =
+    objectValue(response?.workspaceRouting)?.chatgptAccountId || account.workspaceName
+  if (typeof user !== 'string' || !user) throw new Error('Cannot verify the active Codex account')
+  return createHmac('sha256', bindingSecret)
+    .update(JSON.stringify([user, workspace]))
+    .digest('hex')
+}
+
+/** Process-local permission binding. Never persist it or return account data to the renderer. */
+export async function codexAccountBinding(): Promise<string> {
+  return withClient(undefined, chatGPTAccount)
+}
+
 const CODEX_PERMISSION_PROFILE = 'genoffice'
 
-/**
- * Codex keeps its own shell tool even when told not to use it, and the plain
- * read-only sandbox still lets that tool read the whole disk. A permission
- * profile confines reads to platform paths plus our temp dir. An explicit
- * `sandbox` would disable the profile, so it is only used in the fallback.
- */
+/** A read-only sandbox still allows reading unrelated files. Require a confined
+ * profile and opt out of Codex execution environments as well as native tools. */
 export function codexThreadStartParams(
   config: AiProviderConfig,
   tempDir: string,
-  mode: 'profile' | 'read-only',
+  disabledServers: Record<string, { enabled: false }> = {},
 ): Record<string, unknown> {
-  const base = {
+  return {
     ...(config.model.trim() ? { model: config.model.trim() } : {}),
+    modelProvider: 'openai',
     cwd: tempDir,
+    environments: [],
     approvalPolicy: 'never',
-    serviceName: 'genoffice',
+    serviceName: 'nativescience',
     baseInstructions: CODEX_BASE_INSTRUCTIONS,
     ephemeral: true,
-  }
-  if (mode === 'read-only') return { ...base, sandbox: 'read-only' }
-  return {
-    ...base,
+    permissions: CODEX_PERMISSION_PROFILE,
     config: {
+      mcp_servers: disabledServers,
       default_permissions: CODEX_PERMISSION_PROFILE,
       permissions: {
         [CODEX_PERMISSION_PROFILE]: { filesystem: { ':minimal': 'read', [tempDir]: 'read' } },
@@ -733,38 +779,120 @@ export function activePermissionProfileId(result: unknown): string | undefined {
   return typeof active?.id === 'string' ? active.id : undefined
 }
 
+async function mcpInventory(client: CodexAppServerClient, threadId?: string) {
+  const off: Record<string, { enabled: false }> = Object.create(null)
+  let cursor: string | null = null
+  for (let page = 0; page < 10; page++) {
+    const response = objectValue(
+      await client.request('mcpServerStatus/list', {
+        threadId,
+        detail: 'toolsAndAuthOnly',
+        cursor,
+        limit: 100,
+      }),
+    )
+    if (!Array.isArray(response?.data)) throw new Error('Cannot verify Codex MCP isolation')
+    for (const entry of response.data) {
+      if (
+        typeof entry?.name !== 'string' ||
+        (threadId && (entry.runtimeStatus !== 'disabled' || Object.keys(entry.tools ?? {}).length))
+      ) {
+        throw new Error('Codex MCP isolation failed')
+      }
+      off[entry.name] = { enabled: false }
+    }
+    if (!response.nextCursor) return off
+    if (typeof response.nextCursor !== 'string') break
+    cursor = response.nextCursor
+  }
+  throw new Error('Cannot verify Codex MCP inventory')
+}
+
 async function startNativeThread(
   client: CodexAppServerClient,
   config: AiProviderConfig,
   tempDir: string,
 ): Promise<string> {
-  let profileResult: unknown
-  try {
-    profileResult = await client.request(
-      'thread/start',
-      codexThreadStartParams(config, tempDir, 'profile'),
-    )
-    if (activePermissionProfileId(profileResult) === CODEX_PERMISSION_PROFILE) {
-      return threadIdFrom(profileResult)
-    }
-  } catch {
-    // Older Codex builds reject the profile keys; fall through to the sandbox.
-    profileResult = undefined
-  }
-  // A user config.toml sandbox_mode or an older Codex ignored the profile. Discard
-  // that thread before falling back so it does not linger under looser permissions.
-  const abandoned = optionalThreadId(profileResult)
-  if (abandoned) {
-    await client.request('thread/delete', { threadId: abandoned }).catch(() => undefined)
-  }
-  return threadIdFrom(
-    await client.request('thread/start', codexThreadStartParams(config, tempDir, 'read-only')),
+  const disabled = await mcpInventory(client)
+  const result = objectValue(
+    await client.request('thread/start', codexThreadStartParams(config, tempDir, disabled)),
   )
+  const threadId = threadIdFrom(result)
+  try {
+    if (
+      activePermissionProfileId(result) !== CODEX_PERMISSION_PROFILE ||
+      result?.approvalPolicy !== 'never' ||
+      result.modelProvider !== 'openai' ||
+      objectValue(result.sandbox)?.type !== 'readOnly' ||
+      !Array.isArray(result.instructionSources) ||
+      result.instructionSources.length > 0
+    ) {
+      throw new Error('Cannot verify Codex isolation. Update the Codex CLI and retry.')
+    }
+    await mcpInventory(client, threadId)
+    return threadId
+  } catch (error) {
+    void client.request('thread/delete', { threadId }).catch(() => undefined)
+    throw error
+  }
 }
 
 export interface CodexTurnTransport {
   request(method: string, params: unknown): Promise<unknown>
   onNotification(listener: (message: RpcMessage) => void): () => void
+}
+
+// Decode only a leading JSON text field. If the server changes field order,
+// retain the final-response path. Never stream an argument or a partial escape.
+class TextDeltas {
+  private prefix = ''
+  private opened = false
+  private done = false
+  private escape = ''
+  private high = ''
+  emitted = ''
+
+  constructor(private readonly emit: (value: string) => void) {}
+
+  push(chunk: string): void {
+    if (this.done) return
+    if (!this.opened) {
+      this.prefix += chunk
+      const match = /^\s*\{\s*"text"\s*:\s*"/.exec(this.prefix)
+      if (!match) {
+        if (this.prefix.length > 128) this.done = true
+        return
+      }
+      chunk = this.prefix.slice(match[0].length)
+      this.prefix = ''
+      this.opened = true
+    }
+    let decoded = this.high
+    this.high = ''
+    for (const character of chunk) {
+      if (this.escape) {
+        this.escape += character
+        if (this.escape.startsWith('\\u') && this.escape.length < 6) continue
+        decoded += JSON.parse('"' + this.escape + '"')
+        this.escape = ''
+      } else if (character === '\\') {
+        this.escape = character
+      } else if (character === '"') {
+        this.done = true
+        break
+      } else {
+        decoded += character
+      }
+    }
+    if (/[\uD800-\uDBFF]$/.test(decoded)) {
+      this.high = decoded.slice(-1)
+      decoded = decoded.slice(0, -1)
+    }
+    if (decoded) {
+      this.emitted += decoded
+      this.emit(decoded)
+    }
+  }
 }
 
 export async function waitForTurn(
@@ -777,6 +905,9 @@ export async function waitForTurn(
   if (signal.aborted) throw cancelledError()
   let turnId = ''
   let finalText = ''
+  let itemId = ''
+  let interrupted = false
+  const deltas = new TextDeltas(cb.onDelta)
   let settled = false
   return new Promise<string>((resolve, reject) => {
     const finish = (error?: Error) => {
@@ -787,51 +918,84 @@ export async function waitForTurn(
       if (error) reject(error)
       else resolve(finalText)
     }
+    const interrupt = () => {
+      if (!turnId || interrupted) return
+      interrupted = true
+      void client.request('turn/interrupt', { threadId, turnId }).catch(() => undefined)
+    }
     const onAbort = () => {
-      if (turnId) {
-        void client.request('turn/interrupt', { threadId, turnId }).catch(() => undefined)
-      }
+      interrupt()
       finish(cancelledError())
     }
     const unsubscribe = client.onNotification((message) => {
+      if (settled) return
+      if (message.method === 'transport/closed') {
+        finish(new Error('Codex app-server closed during response'))
+        return
+      }
       const params = objectValue(message.params)
       if (params?.threadId !== threadId) return
-      cb.onActivity?.()
-      const eventTurnId = typeof params.turnId === 'string' ? params.turnId : ''
+      const turn = objectValue(params.turn)
+      const eventTurnId = params.turnId ?? turn?.id
       if (turnId && eventTurnId && eventTurnId !== turnId) return
-      if (message.method === 'turn/started') {
-        const turn = objectValue(params.turn)
-        if (typeof turn?.id === 'string') turnId = turn.id
-      } else if (message.method === 'item/completed') {
-        const item = objectValue(params.item)
-        if (item?.type === 'agentMessage' && typeof item.text === 'string') finalText = item.text
-      } else if (message.method === 'item/reasoning/summaryTextDelta') {
-        if (typeof params.delta === 'string') cb.onReasoningDelta?.(params.delta)
-      } else if (message.method === 'turn/completed') {
-        const turn = objectValue(params.turn)
-        if (typeof turn?.id === 'string') turnId = turn.id
-        if (!finalText) finalText = finalMessageFromTurn(params)
-        if (turn?.status === 'failed') {
-          const error = objectValue(turn.error)
-          finish(
-            new Error(typeof error?.message === 'string' ? error.message : 'Codex turn failed'),
-          )
-        } else {
+      if (typeof eventTurnId === 'string') turnId = eventTurnId
+      try {
+        cb.onActivity?.()
+        if (message.method === 'item/agentMessage/delta') {
+          if (typeof params.delta !== 'string') return
+          const id = String(params.itemId ?? '')
+          if (itemId && id !== itemId) throw new Error('Ambiguous Codex response')
+          itemId = id
+          deltas.push(params.delta)
+        } else if (message.method === 'item/completed' || message.method === 'item/started') {
+          const item = objectValue(params.item)
+          if (
+            item?.type === 'agentMessage' &&
+            message.method === 'item/completed' &&
+            typeof item.text === 'string'
+          ) {
+            finalText = item.text
+          } else if (
+            item?.type &&
+            !['userMessage', 'reasoning', 'agentMessage', 'contextCompaction'].includes(
+              String(item.type),
+            )
+          ) {
+            interrupt()
+            finish(new Error('Unexpected Codex native tool event'))
+          }
+        } else if (message.method === 'turn/completed') {
+          if (turn?.status !== 'completed') {
+            finish(
+              turn?.status === 'interrupted' ? cancelledError() : new Error('Codex turn failed'),
+            )
+            return
+          }
+          finalText = finalMessageFromTurn(params) || finalText
+          if (deltas.emitted) {
+            const text = objectValue(JSON.parse(finalText))?.text
+            if (typeof text !== 'string' || !text.startsWith(deltas.emitted))
+              throw new Error('Codex stream diverged')
+          }
           finish()
+        } else if (message.method === 'error' && params.willRetry !== true) {
+          finish(new Error('Codex turn failed'))
         }
-      } else if (message.method === 'error') {
-        // willRetry: a dropped model stream Codex reconnects on its own ("Reconnecting... 2/5");
-        // the turn is still live and ends with turn/completed.
-        if (params.willRetry === true) return
-        const error = objectValue(params.error) ?? params
-        finish(new Error(typeof error?.message === 'string' ? error.message : 'Codex turn failed'))
+      } catch {
+        interrupt()
+        finish(new Error('Invalid Codex response stream'))
       }
     })
     signal.addEventListener('abort', onAbort, { once: true })
-    void start()
+    void Promise.resolve()
+      .then(() => {
+        if (signal.aborted) throw cancelledError()
+        return start()
+      })
       .then((result) => {
         const turn = objectValue(objectValue(result)?.turn)
         if (typeof turn?.id === 'string') turnId = turn.id
+        if (signal.aborted) interrupt()
       })
       .catch((error) => finish(error instanceof Error ? error : new Error(String(error))))
   })
@@ -844,13 +1008,19 @@ async function runCodexAppServer(
   tools: AgentToolDef[],
   maxTokens: number,
   cb: StreamCallbacks,
+  expectedBinding?: string,
 ): Promise<void> {
+  if (cb.signal.aborted) throw cancelledError()
   const nativeSessionId = cb.sessionId ?? `one-shot-${randomUUID()}`
   // One-shot chats and the connection test have no reusable transport id, so
   // their thread and temp dir are dropped as soon as the turn ends.
   const ephemeral = cb.sessionId === undefined
   await withClient(config.cliPath, async (client) => {
-    const signature = sessionSignature(system, tools, config.model.trim())
+    if (cb.signal.aborted) throw cancelledError()
+    const binding = await chatGPTAccount(client)
+    if (expectedBinding !== undefined && expectedBinding !== binding)
+      throw new Error('Codex account changed')
+    const signature = binding + sessionSignature(system, tools, config.model.trim())
     let session = client.getSession(nativeSessionId)
     let nextMessages = incrementalMessages(session, signature, messages)
     if (!session || nextMessages === null) {
@@ -870,12 +1040,15 @@ async function runCodexAppServer(
     try {
       const imagePaths = await materializeImages(nextMessages, session.tempDir)
       const prompt = buildCodexAppServerPrompt(system, nextMessages, tools, maxTokens)
+      if (binding !== (await chatGPTAccount(client))) throw new Error('Codex account changed')
+      let streamed = 0
       const raw = await waitForTurn(
         client,
         session.threadId,
         () =>
           client.request('turn/start', {
             threadId: session.threadId,
+            environments: [],
             input: [
               { type: 'text', text: prompt, text_elements: [] },
               ...imagePaths.map((path) => ({ type: 'localImage', path })),
@@ -883,12 +1056,22 @@ async function runCodexAppServer(
             outputSchema: codexAppServerOutputSchema(tools),
           }),
         cb.signal,
-        cb,
+        {
+          ...cb,
+          onDelta(text) {
+            streamed += text.length
+            cb.onDelta(text)
+          },
+        },
       )
       const turn = parseCodexAppServerTurn(raw, tools)
       session.messageFingerprints = messages.map(fingerprint)
-      if (turn.text) cb.onDelta(turn.text)
-      for (const call of turn.toolCalls) cb.onToolCall(call)
+      if (cb.signal.aborted) throw cancelledError()
+      if (turn.text.length > streamed) cb.onDelta(turn.text.slice(streamed))
+      for (const call of turn.toolCalls) {
+        if (cb.signal.aborted) throw cancelledError()
+        cb.onToolCall(call)
+      }
     } catch (error) {
       client.deleteSession(nativeSessionId)
       throw error
@@ -924,17 +1107,26 @@ export async function chatCodexAppServer(
   system: string,
   user: string,
   signal: AbortSignal,
+  options: { expectedBinding?: string; maxTokens?: number } = {},
 ): Promise<AiChatResponse> {
   let content = ''
   // No sessionId: a one-shot chat/connection test is not reused, so it runs as
   // an ephemeral turn whose thread and temp dir are dropped when it ends.
-  await runCodexAppServer(config, system, [{ role: 'user', text: user }], [], 1024, {
-    signal,
-    onDelta: (text) => {
-      content += text
+  await runCodexAppServer(
+    config,
+    system,
+    [{ role: 'user', text: user }],
+    [],
+    options.maxTokens ?? 1024,
+    {
+      signal,
+      onDelta: (text) => {
+        content += text
+      },
+      onToolCall: () => undefined,
     },
-    onToolCall: () => undefined,
-  })
+    options.expectedBinding,
+  )
   return content
     ? { ok: true, content }
     : { ok: false, error: 'Codex app-server returned no content' }
@@ -942,10 +1134,7 @@ export async function chatCodexAppServer(
 
 export async function listCodexModels(cliPath?: string): Promise<CodexModelCatalog> {
   return withClient(cliPath, async (client) => {
-    const account = objectValue(await client.request('account/read', { refreshToken: false }))
-    if (account?.requiresOpenaiAuth === true && account.account == null) {
-      throw new Error('Codex CLI is not signed in. Run codex login, then try again.')
-    }
+    await chatGPTAccount(client)
     const models: string[] = []
     let defaultModel = ''
     let cursor: string | null = null

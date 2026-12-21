@@ -19,7 +19,6 @@ import {
   validateMarketplaceManifest,
   validatePackManifest
 } from '../../shared/artifactMarket'
-import { resolvePathBoundary } from '../utils/workspacePath'
 
 /**
  * Artifact 市场内核（主进程）：存储布局 1:1 对齐 ZCode 插件市场四件套
@@ -109,16 +108,9 @@ export function createArtifactMarketService(opts: {
   }
 
   function resolveWithin(root: string, rel: string): string | null {
-    // Explicit policy: lexical check + parent-fallback realpath (supports targets
-    // that do not exist yet while blocking symlink/dangling-link escapes), UNC
-    // rejected, workspace root itself allowed (manifest source may be `.`).
-    const result = resolvePathBoundary(root, rel, {
-      rejectUnc: true,
-      allowRoot: true,
-      trim: false,
-      realpath: 'parent-fallback'
-    })
-    return result.ok ? result.path : null
+    const resolved = path.resolve(root, rel)
+    const rootResolved = path.resolve(root)
+    return resolved === rootResolved || resolved.startsWith(rootResolved + path.sep) ? resolved : null
   }
 
   /** directory 源 → 市场根；file 源 → 该 json 文件。远端源 P0 拒绝（fail-closed） */

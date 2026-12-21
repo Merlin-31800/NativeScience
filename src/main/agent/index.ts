@@ -7,6 +7,7 @@ import {
 } from './tools/fileTools'
 import { runCommandTool } from './tools/commandTool'
 import { globTool, grepTool } from './tools/globGrepTools'
+import { wordPdfTool } from './tools/wordPdfTool'
 import { docxCreateTool } from './tools/docxTools'
 import { wordTools, openHeadlessSessionForTool } from './tools/wordTools'
 import {
@@ -27,7 +28,7 @@ import { createToolSearchTool } from './tools/ToolSearchTool'
 import { notebookEditTool } from './tools/notebookTool'
 import { askUserQuestionTool } from './tools/askUserQuestionTool'
 import { enterPlanModeTool, exitPlanModeTool } from './tools/planModeTools'
-import { createSkillTool } from './tools/skillTool'
+import { skillTool } from './tools/skillTool'
 import { taskCreateTool, taskListTool, taskOutputTool, taskStopTool } from './tools/taskTools'
 import { connectMcpServers, closeMcpConnections, ensureMcpManager } from './tools/mcpTools'
 import { cronCreateTool, cronListTool, cronDeleteTool, cronUpdateTool, registerCronRunner } from './tools/cronTools'
@@ -51,7 +52,6 @@ export * from './tools/docxTools'
 export * from './tools/wordTools'
 export * from './tools/wordCloudTools'
 export * from './tools/agentTool'
-export { createSkillTool } from './tools/skillTool'
 export * from './providers/LLMProvider'
 export * from './commands'
 export * from './skills'
@@ -94,20 +94,16 @@ export function createDefaultAgentEngine(options: AgentEngineOptions): AgentEngi
 
   // CM-1 Codex memories 对齐:有界摘要注入(MemoryManager summary mode)+
   // 按需检索三件套(codex-rs/ext/memories backend.list/read/search 语义)。
-  // J3A: Cats profile 的唯一记忆 owner 是 Cats sidecar memory，不暴露 native
-  // 项目记忆检索工具；native profile 保持原样。
-  if (options.systemPromptProfile?.kind !== 'cats') {
-    registry.registerTool(createMemoriesListTool(() => engine.getMemoryManager()))
-    registry.registerTool(createMemoriesReadTool(() => engine.getMemoryManager()))
-    registry.registerTool(createMemoriesSearchTool(() => engine.getMemoryManager()))
-  }
+  registry.registerTool(createMemoriesListTool(() => engine.getMemoryManager()))
+  registry.registerTool(createMemoriesReadTool(() => engine.getMemoryManager()))
+  registry.registerTool(createMemoriesSearchTool(() => engine.getMemoryManager()))
 
   // R6 tool parity: NotebookEdit / AskUserQuestion / PlanMode / Skill / Task 系列
   registry.registerTool(notebookEditTool)
   registry.registerTool(askUserQuestionTool)
   registry.registerTool(enterPlanModeTool)
   registry.registerTool(exitPlanModeTool)
-  registry.registerTool(createSkillTool({ getAllowedSkills: () => engine.getAllowedSkills() }))
+  registry.registerTool(skillTool)
   registry.registerTool(taskCreateTool)
   registry.registerTool(taskListTool)
   registry.registerTool(taskOutputTool)
@@ -147,15 +143,13 @@ export function createDefaultAgentEngine(options: AgentEngineOptions): AgentEngi
   void mcpConnection.catch((error) => console.warn('[MCP] connection initialization failed:', error instanceof Error ? error.message : String(error)))
 
   // Register Word (.docx) tools.
-  // R8-C: the GenOffice AGENT_TOOLS catalog (29 sync tools, schemas 1:1 with
-  // the renderer, live-canvas-first routing with a jsdom headless fallback).
-  // The legacy docx_* executors stay in tools/docxTools.ts as unregistered
-  // implementation-level test subjects; docx_create awaits its R8-D
-  // create_document alignment.
+  // Synchronous DOCX tools route to the live editor or a scoped headless session.
+  // create_document uses docx_create. Selection-only turns retain their own allowlist.
   for (const tool of wordTools) {
     registry.registerTool(tool)
   }
   registry.registerTool(docxCreateTool)
+  registry.registerTool(wordPdfTool)
 
   // R8-D async/cloud tail of the GenOffice catalog
   registry.registerTool(docxImageSearchTool)
@@ -239,29 +233,8 @@ export function createDefaultAgentEngine(options: AgentEngineOptions): AgentEngi
     })
   )
 
-  // Register Tool Search Tool (dynamic deferred loading).
-  // G3/T5: when allowedMcpTools is configured, searchable tools = effective
-  // toolAllowlist (if any) restricted to built-ins + mapped allowlisted MCP tools.
-  registry.registerTool(
-    createToolSearchTool(registry, engine.getToolSearchManager(), {
-      getAllowedToolNames: () => {
-        const mcpAllowed = engine.getAllowedMcpToolNames()
-        if (mcpAllowed === undefined) return undefined
-        const effectiveAllowlist = engine.getPermissionEngine().getToolAllowlist()
-        const allowed = new Set<string>()
-        for (const tool of registry.getAllTools()) {
-          if (effectiveAllowlist && !effectiveAllowlist.has(tool.name)) continue
-          const isMcp = tool.isMcp === true || tool.name.startsWith('mcp__')
-          if (isMcp) {
-            if (mcpAllowed.has(tool.name)) allowed.add(tool.name)
-          } else {
-            allowed.add(tool.name)
-          }
-        }
-        return allowed
-      },
-    })
-  )
+  // Register Tool Search Tool (dynamic deferred loading)
+  registry.registerTool(createToolSearchTool(registry, engine.getToolSearchManager()))
 
   return engine
 }

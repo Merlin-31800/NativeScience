@@ -44,6 +44,7 @@ import type { FloatSpec } from '../../../renderer/src/components/word/ai/floatin
 import type { AiNotesAccess, NoteKind } from '../../../renderer/src/components/word/ai/note-ops'
 import type { AiCommentsAccess, AiDocExtras } from '../../../renderer/src/components/word/ai/tools'
 import type { AiHeaderFooterAccess } from '../../../renderer/src/components/word/ai/tools'
+import { resolveHfSection } from '../../../renderer/src/components/word/ai/header-footer-section'
 import type {
   AiPageSetupAccess,
   ResolvedPageSetup,
@@ -71,6 +72,7 @@ async function docsModules() {
     comments,
     hfText,
     revisionOps,
+    revisions,
     pageSetup,
     floating,
     noteOps,
@@ -86,6 +88,7 @@ async function docsModules() {
     import('../../../renderer/src/components/word/editor/comments'),
     import('../../../renderer/src/components/word/editor/hf-text'),
     import('../../../renderer/src/components/word/ai/revision-ops'),
+    import('../../../renderer/src/components/word/editor/revisions'),
     import('../../../renderer/src/components/word/ai/page-setup'),
     import('../../../renderer/src/components/word/ai/floating-ops'),
     import('../../../renderer/src/components/word/ai/note-ops'),
@@ -102,6 +105,7 @@ async function docsModules() {
     comments,
     hfText,
     revisionOps,
+    revisions,
     pageSetup,
     floating,
     noteOps,
@@ -119,6 +123,7 @@ type HfSlot = `${'header' | 'footer'}${'' | 'First' | 'Even'}`
 interface SideState {
   hf: Partial<Record<HfSlot, HeaderFooter | null>>
   hfDirty: Set<HfSlot>
+  sectionHf: Map<string, NonNullable<SaveOptions['sectionHf']>[number]>
   titlePg: boolean
   evenOddHf: boolean
   titlePgDirty: boolean
@@ -154,6 +159,7 @@ export interface ToolExecution {
 }
 
 export interface RunToolOptions {
+  onPicturesRemoved?: (count: number) => void
   /** record content edits as tracked changes under this author */
   trackAuthor?: string
   /** author shown on comments the comment tools create */
@@ -172,16 +178,22 @@ function hfFromPart(part: HfPartInfo | null | undefined): HeaderFooter | null {
     text: part.text,
     pageNumber: part.hasPageNumber,
     paras: part.paras.length > 0 ? part.paras : undefined,
+    ...(part.styleRefs?.length ? { styleRefs: part.styleRefs } : {}),
   }
 }
 
 function sideStateOf(parsed: Parsed): SideState {
+  const sections = readSections(parsed)
   const dflt = (kind: 'header' | 'footer'): HeaderFooter | null => {
     const text = kind === 'header' ? parsed.headerText : parsed.footerText
     const pageNumber = kind === 'header' ? parsed.headerHasPageNumber : parsed.footerHasPageNumber
     const paras = kind === 'header' ? parsed.headerParas : parsed.footerParas
+    // readHeaderFooterPart uses the first default reference in document order.
+    const key = kind === 'header' ? 'headerRefs' : 'footerRefs'
+    const rid = sections.find((s) => s[key].default)?.[key].default
+    const styleRefs = rid ? parsed.hfParts?.[rid]?.styleRefs : undefined
     return text || pageNumber || paras?.length
-      ? { text: text ?? '', pageNumber, paras: paras ?? undefined }
+      ? { text: text ?? '', pageNumber, paras: paras ?? undefined, ...(styleRefs?.length ? { styleRefs } : {}) }
       : null
   }
   return {
@@ -194,6 +206,7 @@ function sideStateOf(parsed: Parsed): SideState {
       footerEven: hfFromPart(parsed.footerEven),
     },
     hfDirty: new Set(),
+    sectionHf: new Map(),
     titlePg: parsed.titlePg ?? false,
     evenOddHf: parsed.evenAndOddHeaders ?? false,
     titlePgDirty: false,
@@ -240,6 +253,7 @@ export async function saveDocument(doc: OpenDocument): Promise<Uint8Array> {
   const sectionEdits = applySectionEdits(doc, plan)
   const options: SaveOptions = {
     ...sectionEdits.options,
+    sectionHf: [...side.sectionHf.values()],
     header: hf('header'),
     footer: hf('footer'),
     headerFirst: hf('headerFirst'),
@@ -306,6 +320,7 @@ export function isSideDirty(doc: OpenDocument): boolean {
   const s = doc.side
   return (
     s.hfDirty.size > 0 ||
+    s.sectionHf.size > 0 ||
     s.commentsDirty ||
     s.notesDirty ||
     s.titlePgDirty ||
@@ -337,8 +352,22 @@ export function writeGenerated(
 export function fillFromHtml(doc: OpenDocument, html: string): number {
   const nodes = doc.mods.protocol.parseHtmlFragment(html, doc.numIds)
   if (nodes.length === 0) throw new Error('no content could be parsed from the HTML')
+  // Match GenOffice aiDocContentNodes before the editor inherits block formatting.
+  const clearReview = (node: (typeof nodes)[number]) => {
+    if (node.attrs?.aiChanged) node.attrs = { ...node.attrs, aiChanged: false }
+    node.content?.forEach(clearReview)
+  }
+  nodes.forEach(clearReview)
   const last = doc.editor.state.doc.childCount - 1
   doc.mods.protocol.replaceBlockRange(doc.editor, 0, last, nodes)
+  // GenOffice keeps the exit paragraph after a newly authored final table.
+  // Promote only the editor-generated placeholder on this new document.
+  const { state, view } = doc.editor
+  const tail = state.doc.lastChild
+  if (nodes[nodes.length - 1].type === 'docTable' && tail?.attrs.tableExitPlaceholder) {
+    const pos = state.doc.content.size - tail.nodeSize
+    view.dispatch(state.tr.setNodeAttribute(pos, 'tableExitPlaceholder', false))
+  }
   return nodes.length
 }
 
@@ -583,9 +612,14 @@ function notesAccess(doc: OpenDocument): AiNotesAccess {
   }
   return {
     list: listOf,
+    numbering: () => ({
+      base: doc.parsed.settingsNoteProps,
+      sections: sections(doc).map(s => s.info),
+      liveIndexes: true,
+    }),
     add: (kind, text) => {
       const id = nextNoteId(listOf(kind))
-      setList(kind, [...listOf(kind), { id, text }])
+      setList(kind, [...listOf(kind), { id, text, created: true }])
       return id
     },
     remove: (kind, id) => {
@@ -593,6 +627,15 @@ function notesAccess(doc: OpenDocument): AiNotesAccess {
       setList(
         kind,
         listOf(kind).filter((n) => n.id !== id),
+      )
+      return true
+    },
+    replace: (kind, id, next) => {
+      const current = listOf(kind)
+      if (!current.some((n) => n.id === id)) return false
+      setList(
+        kind,
+        current.map((n) => (n.id === id ? next : n)),
       )
       return true
     },
@@ -730,13 +773,20 @@ export function headerFooterState(doc: OpenDocument): HeaderFooterState {
 const slotOf = (kind: 'header' | 'footer', view: HfView): HfSlot =>
   `${kind}${view === 'default' ? '' : view === 'first' ? 'First' : 'Even'}` as HfSlot
 
-/** The default variant is written to the trailing section's part, as the app does for single-section documents. */
+/** Non-final sections use the boundary paragraph's original docxIndex. */
 function headerFooterAccess(doc: OpenDocument): AiHeaderFooterAccess {
   const { side } = doc
   return {
     read: () => headerFooterState(doc),
-    set: (kind: 'header' | 'footer', view: HfView, text: string) => {
-      if (view === 'first' && !side.titlePg) {
+    set: (kind, view, text, section) => {
+      const all = sections(doc)
+      const target = resolveHfSection(all.map(({ info }) => info), kind, view, section)
+      if ('error' in target) return target.error
+      const { boundary, info } = all[target.index]
+      const lastBlockIndex = boundary.docxIndex
+      if (lastBlockIndex === undefined) return 'Save and reopen the new section break first.'
+      const trailing = boundary.kind === 'trailing'
+      if (view === 'first' && trailing && !info.titlePg) {
         side.titlePg = true
         side.titlePgDirty = true
       }
@@ -745,8 +795,16 @@ function headerFooterAccess(doc: OpenDocument): AiHeaderFooterAccess {
         side.evenOddHfDirty = true
       }
       const slot = slotOf(kind, view)
-      side.hf[slot] = doc.mods.hfText.applyHfText(side.hf[slot] ?? null, text)
-      side.hfDirty.add(slot)
+      const key = [lastBlockIndex, slot].join(':')
+      const rid = info[kind === 'header' ? 'headerRefs' : 'footerRefs'][view]
+      const pending = trailing && side.hfDirty.has(slot) ? side.hf[slot] : side.sectionHf.get(key)?.hf
+      const base = pending ?? hfFromPart(rid ? doc.parsed.hfParts?.[rid] : null)
+      const hf = doc.mods.hfText.applyHfText(base, text)
+      if (trailing) side.hfDirty.add(slot)
+      else side.sectionHf.set(key, { lastBlockIndex, kind, variant: view, hf })
+      if (trailing || (kind === 'header' && target.index === 0 && !side.hfDirty.has(slot))) {
+        side.hf[slot] = hf
+      }
       return null
     },
   }
@@ -1002,6 +1060,24 @@ export async function runTool(
     callInput.afterBlockIndex = doc.editor.state.doc.childCount - 1
   }
   const call: AgentToolCall = { id: 'headless', name, input: callInput }
+  const extras = docExtras(doc)
+  if (name === 'replace_blocks') extras.onPicturesRemoved = opts.onPicturesRemoved
+  if (name === 'read_revisions') {
+    // Reading a story does not grant the ability to edit it. Keep the closed
+    // accept/reject path body-only until it supports atomic side-part edits.
+    extras.storyRevisions = {
+      list: () =>
+        doc.mods.revisions.collectStoryRevisions(
+          doc.editor.state.doc,
+          doc.parsed,
+          doc.side.footnotes,
+          doc.side.endnotes,
+        ),
+      apply: () => {
+        throw new Error('UNSUPPORTED_RANGE')
+      },
+    }
+  }
   return doc.mods.tools.executeTool(
     doc.editor,
     call,
@@ -1013,7 +1089,7 @@ export async function runTool(
     headerFooterAccess(doc),
     undefined,
     pageSetupAccess(doc),
-    docExtras(doc),
+    extras,
     notesAccess(doc),
   )
 }

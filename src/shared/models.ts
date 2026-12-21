@@ -1,4 +1,4 @@
-export type ProviderType = 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'ollama' | 'openai-compatible'
+export type ProviderType = 'codex' | 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'ollama' | 'openai-compatible'
 export type SpeedTier = 'fast' | 'medium' | 'slow'
 export type IntelligenceTier = 'low' | 'medium' | 'high'
 
@@ -110,193 +110,40 @@ export function formatContextWindow(tokens: number): string {
 
 import { ModelProvider, ProviderConfig, ModelItem } from './types'
 
-export const API_FORMAT_OPTIONS = [
-  { value: 'anthropic_messages' as const, label: 'Anthropic Messages (/v1/messages)' },
-  { value: 'chat_completions' as const, label: 'Chat Completions (/chat/completions)' },
-  { value: 'responses' as const, label: 'Responses (/responses)' }
-]
-
-export const COMMON_MODEL_TAGS = ['1M', '思考', 'Fast', 'Coding', '视觉', 'Local', 'High', 'Medium']
-
-export interface ProviderTemplate {
-  key: string
-  name: string
-  baseURL: string
-  apiFormat: 'anthropic_messages' | 'chat_completions' | 'responses'
-  placeholderKey?: string
-  models: Array<{ id: string; name: string; tags: string[]; enabled: boolean; contextWindowTokens?: number }>
+export function isCodexProvider(provider: Pick<ModelProvider, 'id' | 'apiFormat'>): boolean {
+  return provider.id === 'codex' && provider.apiFormat === 'codex_app_server'
 }
 
-export const PRESET_PROVIDER_TEMPLATES: ProviderTemplate[] = [
-  {
-    key: 'z-ai',
-    name: '智谱 AI (Z.ai / BigModel)',
-    baseURL: 'https://open.bigmodel.cn/api/paas/v4',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'api_key_here',
-    models: [
-      { id: 'glm-4-plus', name: 'GLM-4 Plus', tags: ['128K', 'High'], enabled: true },
-      { id: 'glm-4-flash', name: 'GLM-4 Flash', tags: ['128K', 'Fast'], enabled: true },
-      { id: 'glm-4-air', name: 'GLM-4 Air', tags: ['128K'], enabled: true }
-    ]
-  },
-  {
-    key: 'siliconflow',
-    name: '硅基流动 (SiliconFlow)',
-    baseURL: 'https://api.siliconflow.cn/v1',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'sk-...',
-    models: [
-      { id: 'deepseek-ai/DeepSeek-V3', name: 'DeepSeek V3 (SiliconFlow)', tags: ['Fast', 'High'], enabled: true },
-      { id: 'deepseek-ai/DeepSeek-R1', name: 'DeepSeek R1 (SiliconFlow)', tags: ['Thinking', 'High'], enabled: true },
-      { id: 'Qwen/Qwen2.5-72B-Instruct', name: 'Qwen 2.5 72B', tags: ['Coding', 'High'], enabled: true }
-    ]
-  },
-  {
-    key: 'moonshot',
-    name: 'Moonshot (Kimi)',
-    baseURL: 'https://api.moonshot.cn/v1',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'sk-...',
-    models: [
-      { id: 'kimi-latest', name: 'Kimi Latest', tags: ['1M', 'High'], enabled: true },
-      { id: 'moonshot-v1-8k', name: 'Moonshot v1 8k', tags: ['8K', 'Fast'], enabled: true }
-    ]
-  },
-  {
-    key: 'qwen-dashscope',
-    name: '阿里云百炼 (Qwen DashScope)',
-    baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'sk-...',
-    models: [
-      { id: 'qwen-plus', name: 'Qwen Plus', tags: ['128K', 'Fast'], enabled: true },
-      { id: 'qwen-max', name: 'Qwen Max', tags: ['High', 'Coding'], enabled: true },
-      { id: 'qwen-turbo', name: 'Qwen Turbo', tags: ['Fast'], enabled: true }
-    ]
-  },
-  {
-    key: 'deepseek-official',
-    name: 'DeepSeek 官方',
-    baseURL: 'https://api.deepseek.com',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'sk-...',
-    models: [
-      { id: 'deepseek-chat', name: 'DeepSeek V3', tags: ['1M', 'Fast'], enabled: true },
-      { id: 'deepseek-reasoner', name: 'DeepSeek R1', tags: ['Thinking', 'High'], enabled: true }
-    ]
-  },
-  {
-    key: 'openai-official',
-    name: 'OpenAI 官方',
-    baseURL: 'https://api.openai.com/v1',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'sk-...',
-    models: [
-      { id: 'gpt-4o', name: 'GPT-4o', tags: ['High', 'Fast'], enabled: true, contextWindowTokens: 128_000 },
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', tags: ['Medium', 'Fast'], enabled: true, contextWindowTokens: 128_000 },
-      { id: 'gpt-4.1', name: 'GPT-4.1', tags: ['High', 'Fast'], enabled: true, contextWindowTokens: 1_000_000 }
-    ]
-  },
-  {
-    key: 'anthropic',
-    name: 'Anthropic 官方',
-    baseURL: 'https://api.anthropic.com',
-    apiFormat: 'anthropic_messages',
-    placeholderKey: 'sk-ant-...',
-    models: [
-      { id: 'claude-3-7-sonnet-20250219', name: 'Claude Sonnet 3.7', tags: ['Thinking', 'Fast'], enabled: true, contextWindowTokens: 200_000 },
-      { id: 'claude-3-5-sonnet-20241022', name: 'Claude Sonnet 3.5', tags: ['High', 'Fast'], enabled: true, contextWindowTokens: 200_000 },
-      { id: 'claude-3-5-haiku-20241022', name: 'Claude Haiku 3.5', tags: ['Medium', 'Fast'], enabled: true, contextWindowTokens: 200_000 }
-    ]
-  },
-  {
-    key: 'groq',
-    name: 'Groq (Ultra-Fast)',
-    baseURL: 'https://api.groq.com/openai/v1',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'gsk_...',
-    models: [
-      { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B', tags: ['Fast', 'High'], enabled: true, contextWindowTokens: 128_000 },
-      { id: 'deepseek-r1-distill-llama-70b', name: 'DeepSeek R1 Distill 70B', tags: ['Thinking', 'Fast'], enabled: true, contextWindowTokens: 128_000 }
-    ]
-  },
-  {
-    key: 'custom',
-    name: '自定义中转代理 (OneAPI/NewAPI)',
-    baseURL: 'https://api.openai.com/v1',
-    apiFormat: 'chat_completions',
-    placeholderKey: 'sk-...',
-    models: [
-      { id: 'default-model', name: 'Default Model', tags: ['1M'], enabled: true }
-    ]
+/** Migrate only real legacy entries, never seed example model IDs. */
+export function createDefaultProviders(legacy?: Partial<ProviderConfig>): ModelProvider[] {
+  if (!legacy) return []
+  const id = legacy.providerType || (legacy.baseURL?.includes('deepseek') ? 'deepseek' : 'openai')
+  const defaults: Record<string, [string, string, ModelProvider['apiFormat']]> = {
+    deepseek: ['DeepSeek','https://api.deepseek.com','chat_completions'],
+    openai: ['OpenAI','https://api.openai.com/v1','chat_completions'],
+    anthropic: ['Anthropic','https://api.anthropic.com','anthropic_messages'],
+    gemini: ['Google Gemini','https://generativelanguage.googleapis.com/v1beta','google_generative_ai'],
+    ollama: ['Ollama',legacy.ollamaBaseURL || 'http://localhost:11434/v1','chat_completions']
   }
-]
-
-export function createDefaultProviders(legacyConfig?: Partial<ProviderConfig>): ModelProvider[] {
-  const isDeepSeek = legacyConfig?.baseURL?.includes('deepseek') || legacyConfig?.providerType === 'deepseek'
-
-  const deepseekKey = isDeepSeek ? (legacyConfig?.apiKey || '') : ''
-  const openaiKey = !isDeepSeek ? (legacyConfig?.apiKey || '') : ''
-  const anthropicKey = legacyConfig?.anthropicApiKey || ''
-  const ollamaBaseURL = legacyConfig?.ollamaBaseURL || 'http://localhost:11434/v1'
-
-  return [
-    {
-      id: 'deepseek',
-      name: 'DeepSeek',
-      group: 'preset',
-      enabled: true,
-      baseURL: isDeepSeek && legacyConfig?.baseURL ? legacyConfig.baseURL : 'https://api.deepseek.com',
-      apiKey: deepseekKey,
-      apiFormat: 'chat_completions',
-      models: [
-        { id: 'deepseek-chat', name: 'DeepSeek V3', tags: ['1M', 'Fast'], enabled: true },
-        { id: 'deepseek-reasoner', name: 'DeepSeek R1', tags: ['Thinking', 'High'], enabled: true }
-      ]
-    },
-    {
-      id: 'openai',
-      name: 'OpenAI',
-      group: 'preset',
-      enabled: true,
-      baseURL: !isDeepSeek && legacyConfig?.baseURL ? legacyConfig.baseURL : 'https://api.openai.com/v1',
-      apiKey: openaiKey,
-      apiFormat: 'chat_completions',
-      models: [
-        { id: 'gpt-4o', name: 'GPT-4o', tags: ['High', 'Fast'], enabled: true, contextWindowTokens: 128_000 },
-        { id: 'gpt-4o-mini', name: 'GPT-4o Mini', tags: ['Medium', 'Fast'], enabled: true, contextWindowTokens: 128_000 },
-        { id: 'gpt-4.1', name: 'GPT-4.1', tags: ['High', 'Fast'], enabled: true, contextWindowTokens: 1_000_000 }
-      ]
-    },
-    {
-      id: 'anthropic',
-      name: 'Anthropic',
-      group: 'preset',
-      enabled: true,
-      baseURL: 'https://api.anthropic.com',
-      apiKey: anthropicKey,
-      apiFormat: 'anthropic_messages',
-      models: [
-        { id: 'claude-3-7-sonnet-20250219', name: 'Claude Sonnet 3.7', tags: ['Thinking', 'Fast'], enabled: true, contextWindowTokens: 200_000 },
-        { id: 'claude-3-5-sonnet-20241022', name: 'Claude Sonnet 3.5', tags: ['High', 'Fast'], enabled: true, contextWindowTokens: 200_000 },
-        { id: 'claude-3-5-haiku-20241022', name: 'Claude Haiku 3.5', tags: ['Medium', 'Fast'], enabled: true, contextWindowTokens: 200_000 }
-      ]
-    },
-    {
-      id: 'ollama',
-      name: 'Ollama (Local)',
-      group: 'preset',
-      enabled: true,
-      baseURL: ollamaBaseURL,
-      apiKey: 'ollama',
-      apiFormat: 'chat_completions',
-      models: [
-        { id: 'llama3.2', name: 'Llama 3.2', tags: ['Local', 'Fast'], enabled: true, contextWindowTokens: 128_000 },
-        { id: 'qwen2.5-coder', name: 'Qwen 2.5 Coder', tags: ['Local', 'Coding'], enabled: true }
-      ]
+  const migrated: ModelProvider[] = []
+  for (const key of new Set([id, 'anthropic', 'gemini', 'ollama'])) {
+    if (key === 'codex') {
+      const id = legacy.activeModelId || legacy.model
+      if (id) migrated.push({
+        id: 'codex', name: 'Codex（ChatGPT 登录）', group: 'preset', enabled: true,
+        baseURL: '', apiKey: '', apiFormat: 'codex_app_server', models: [{ id, name: id, enabled: true }],
+      })
+      continue
     }
-  ]
+    const [name, url, apiFormat] = defaults[key] ?? defaults.openai
+    const apiKey = (key === id && legacy.apiKey) || (key === 'anthropic' && legacy.anthropicApiKey) ||
+      (key === 'gemini' && legacy.geminiApiKey) || ''
+    const model = key === id && (legacy.activeModelId || legacy.model)
+    if (!apiKey && !(key === 'ollama' && legacy.ollamaBaseURL) && !(model && legacy.baseURL)) continue
+    migrated.push({ id: key, name, group: 'custom', baseURL: (key === id && legacy.baseURL) || url, apiFormat,
+      apiKey, enabled: true, models: model ? [{id:model,name:model,enabled:true}] : [] })
+  }
+  return migrated
 }
 
 export function getEnabledModelsGrouped(providers?: ModelProvider[]): { provider: ModelProvider; models: ModelItem[] }[] {
@@ -317,6 +164,14 @@ export function findActiveModelAndProvider(
 ): { provider: ModelProvider; model: ModelItem } | undefined {
   if (!providers || !Array.isArray(providers)) return undefined
 
+  // A missing account model must never silently route this conversation to HTTP.
+  if (providerId === 'codex') {
+    const candidates = providers.filter(p => p.id === 'codex')
+    const provider = candidates[0]
+    if (candidates.length !== 1 || !provider.enabled || !isCodexProvider(provider)) return undefined
+    const model = provider.models.find(m => m.enabled && (!modelId || m.id === modelId))
+    return model ? { provider, model } : undefined
+  }
   if (providerId) {
     const targetProvider = providers.find(p => p.id === providerId && p.enabled)
     if (targetProvider) {
@@ -331,7 +186,7 @@ export function findActiveModelAndProvider(
 
   if (modelId) {
     for (const p of providers) {
-      if (!p.enabled) continue
+      if (!p.enabled || (providerId && isCodexProvider(p))) continue
       const m = p.models.find(item => item.id === modelId && item.enabled)
       if (m) return { provider: p, model: m }
     }
@@ -339,7 +194,7 @@ export function findActiveModelAndProvider(
 
   // Fallback to first available enabled model
   for (const p of providers) {
-    if (!p.enabled) continue
+    if (!p.enabled || (providerId && isCodexProvider(p))) continue
     const m = p.models.find(item => item.enabled)
     if (m) return { provider: p, model: m }
   }

@@ -229,8 +229,6 @@ export type MessageBlock =
       result?: ToolResultPayload
       /** Bounded, transient progress for this running call only. */
       liveOutput?: string
-      /** Client-measured or backend-provided tool duration for compact "完成 · Xs" rows. */
-      durationMs?: number
       status: 'running' | 'completed' | 'error'
     }
 
@@ -258,21 +256,9 @@ export interface ChatMessage {
   isStreaming?: boolean
   /** 本条消息的 token 消耗（随 token_usage 事件累计）。 */
   usage?: MessageUsage
-  /** Optional sender identity for shared/concurrent chat surfaces (e.g. group chats). */
-  authorId?: string
-  authorName?: string
-  authorAvatar?: string
-  /** Cat avatar hash/preset id so group chat can reuse the same CatAvatarBadge as the sidebar. */
-  authorAvatarHash?: string | null
-  /** Optional run id used to lazy-load this reply's execution trace on demand. */
-  runId?: string
-  /** Optional worked duration for compact group-chat author headers. */
-  workedMs?: number
-  /** Journal-derived terminal error code for sealed interrupted/unverifiable assistant messages. */
-  errorCode?: 'INTERRUPTED' | 'UNVERIFIABLE' | string
 }
 
-export type ApiFormat = 'anthropic_messages' | 'chat_completions' | 'responses'
+export type ApiFormat = 'codex_app_server' | 'anthropic_messages' | 'chat_completions' | 'responses' | 'google_generative_ai' | 'google_interactions'
 
 export interface ModelItem {
   id: string              // e.g. 'GLM-5.3', 'deepseek-chat', 'gpt-4o'
@@ -288,21 +274,28 @@ export interface ModelItem {
   reasoningEffort?: string
   serviceTier?: string
   supportedReasoningEfforts?: string[]
+  reasoningMap?: string
+  maxOutputTokens?: number
+  capabilities?: Record<string, boolean>
+  inputFormats?: string[]
+  useRecommendedConfig?: boolean
   supportedServiceTiers?: string[]
 }
 
 export interface ModelProvider {
+  templateId?: string
   id: string              // unique id, e.g. 'deepseek', 'z-ai-coding-plan', 'openai'
   name: string            // display name, e.g. 'Z.ai Coding Plan 2', 'DeepSeek'
   group?: 'preset' | 'custom' // 'preset' or 'custom'
   enabled: boolean        // toggle switch in provider header
   baseURL: string         // e.g. 'https://api.deepseek.com', 'https://api.z.ai/api/anthropic'
   apiKey: string          // API Key
-  apiFormat: ApiFormat    // 'anthropic_messages' | 'chat_completions' | 'responses'
+  apiFormat: ApiFormat
   models: ModelItem[]     // list of models configured under this provider
 }
 
-export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max'
+/** Ordered level IDs are configurable per model. */
+export type ReasoningEffort = string
 
 export interface ProviderConfig {
   memory?: import('./memory').MemoryPolicy
@@ -317,7 +310,7 @@ export interface ProviderConfig {
   serviceTier?: string
 
   // Legacy fields for backward compatibility
-  providerType?: 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'ollama' | 'openai-compatible'
+  providerType?: 'codex' | 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'ollama' | 'openai-compatible'
   apiKey?: string
   baseURL?: string
   model?: string
@@ -355,13 +348,6 @@ export interface SessionRecord {
   messages: ChatMessage[]
   /** Live Host state, returned by session:get; never written to the authoritative transcript. */
   runtime?: { status: AgentStatus; runId?: string; pendingApprovals?: ApprovalRequest[] }
-  /** Journal header version is newer than this build: reads work, all mutations reject with journal_read_only. */
-  readOnly?: boolean
-  readOnlyReason?: 'journal_read_only'
-  /** Last context-boundary entry anchored on the active leaf chain, if any. */
-  contextBoundaryId?: string
-  /** Lifecycle derived from the most recent journal turn. */
-  lifecycle?: 'running' | 'completed' | 'failed' | 'interrupted' | 'unverifiable'
 }
 
 export interface SessionSummary {
@@ -379,11 +365,6 @@ export interface SessionSummary {
   agentColor?: string
   mode?: 'coordinator' | 'normal'
   lastPrompt?: string
-  /** Journal header version is newer than this build; summary still lists the session. */
-  readOnly?: boolean
-  readOnlyReason?: 'journal_read_only'
-  contextBoundaryId?: string
-  lifecycle?: 'running' | 'completed' | 'failed' | 'interrupted' | 'unverifiable'
 }
 
 export interface ConnectivityResult {
@@ -525,17 +506,24 @@ export type TerminalEvent = TerminalRef & { seq: number } & (
   | { kind: 'exit'; exitCode: number }
 )
 
+export type WordDraftSaved = { sessionId: string; filePath: string; requestId: string; data: Uint8Array }
+export type WordDraftStreaming = { sessionId: string; text: string }
+
 export interface IElectronAPI {
+  onWordDraftSaved?: (callback: (detail: WordDraftSaved) => void) => () => void
+  onWordDraftStreaming?: (callback: (detail: WordDraftStreaming) => void) => () => void
+  paperReader?: import('./paperReader').PaperAPI
   remote?: import('./remoteProtocol').RemoteDesktopAPI
   browser?: import('./browserAgent').BrowserAgentAPI
   // Agent Control
   /** Explicit null keeps an unscoped submission independent of later workspace switches. */
-  sendMessage: (prompt: string, workspacePath?: string, sessionId?: string, displayPrompt?: string, attachments?: ChatAttachment[], workspaceId?: string | null) => Promise<import('./agentHostProtocol').AcceptedTurn | void>
+  sendMessage: (prompt: string, workspacePath?: string, sessionId?: string, displayPrompt?: string, attachments?: ChatAttachment[], workspaceId?: string | null, writing?: import('./docxWriting').WritingTurn) => Promise<import('./agentHostProtocol').AcceptedTurn | void>
   memoryProjects?: (cwd?: string) => Promise<import('./memory').MemoryProject[]>
   memoryFiles?: (projectId: string) => Promise<import('./memory').MemoryFile[]>
   memoryRead?: (projectId: string, path: string) => Promise<import('./memory').MemoryFileContent>
   memoryWrite?: (input: import('./memory').MemoryWriteInput) => Promise<import('./memory').MemoryFileContent>
-  abort: (sessionId?: string) => Promise<void>
+  abortAgent: () => Promise<void>
+  abort?: (sessionId?: string) => Promise<void>
   respondApproval: (
     requestId: string,
     approved: boolean,
@@ -554,6 +542,7 @@ export interface IElectronAPI {
   // Configuration
   getProviderConfig: () => Promise<ProviderConfig>
   saveProviderConfig: (config: ProviderConfig) => Promise<boolean>
+  codexAccount: () => Promise<{ signedIn: boolean; models: string[]; defaultModel: string; error?: string }>
   testProviderConnectivity?: (params: {
     baseURL: string
     apiKey?: string
@@ -694,22 +683,6 @@ export interface IElectronAPI {
   disconnectMcpServer?: (name: string) => Promise<McpServersOverview>
 }
 
-/**
- * MCP server 规范化配置快照：由主进程随状态概览透传给设置面板，
- * 供编辑表单回填全部字段，避免保存时用空表单覆盖未展示字段（env/cwd/headers 等）。
- */
-export interface McpServerConfigSnapshot {
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
-  cwd?: string
-  url?: string
-  headers?: Record<string, string>
-  alwaysLoad?: boolean
-  enabled?: boolean
-  timeoutMs?: number
-}
-
 /** MCP 设置面板数据：配置文件全量 server + 实时连接状态 + 配置诊断。 */
 export interface McpServersOverview {
   statuses: Array<{
@@ -719,8 +692,6 @@ export interface McpServersOverview {
     status: 'connecting' | 'connected' | 'disconnected' | 'failed' | 'disabled'
     toolCount: number
     error?: string
-    /** 规范化配置快照；配置无效或旧版状态源缺失时省略，面板需降级为空默认值。 */
-    config?: McpServerConfigSnapshot
   }>
   diagnostics: Array<{ file: string; error: string }>
 }

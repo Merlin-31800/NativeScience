@@ -59,7 +59,7 @@ export async function createWorkflowWorkspace(
     WorkspaceFileService,
     phoneUploads,
   },
-  { legacy, live, previous, readOnly } = {},
+  { legacy, live, previous, readOnly, nested } = {},
 ) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, "native-science-workflow-"));
@@ -130,7 +130,9 @@ export async function createWorkflowWorkspace(
   try {
     await mkdir(workspace);
     if (live) await mkdir(phone);
-    git("init", "-b", "experiment");
+    const showcase=nested && process.env.NEXUS_PASEO_DEMO==="1"
+      ?(await import("./mobile-parity/store-workspace.mjs")).storeWorkspace:null;
+    git("init", "-b", showcase?"fix/reconnect-jitter":"experiment");
     for (const [key, value] of [
       ["user.name", "Mobile QA"],
       ["user.email", "mobile-qa@example.invalid"],
@@ -142,7 +144,17 @@ export async function createWorkflowWorkspace(
     await write("results.ts", baseline);
     await write("report.md", "# 样本分析\n\n结果待复核。\n");
     git("add", "--", "analysis.ts", "results.ts", "report.md");
+    if(nested){
+      await mkdir(join(workspace,"packages/client/src/connection"),{recursive:true});
+      if(showcase)await showcase(write,false);
+      else {
+      await write("packages/client/src/daemon-client.ts",baseline);
+      await write("CHANGELOG.md","# Changelog\n");
+      }
+      git("add","--","CHANGELOG.md","packages");
+    }
     git("commit", "-m", "Initial fixture data");
+    if(!showcase){
     const observations = Array.from(
       { length: 24 },
       (_, n) => "  { visit: " + (n + 1) + ", count: " + (44 + n) + " },",
@@ -157,6 +169,17 @@ export async function createWorkflowWorkspace(
     git("add", "--", "results.ts");
     await write("analysis.ts", staging);
     await write("notes.md", "# 后续工作\n\n复核随访窗口及样本量。\n");
+    }
+    if(nested){
+      if(showcase)await showcase(write,true);
+      else {
+      await write("packages/client/src/connection/reconnect-delay.test.ts","export const retryCases = [0,1,2];\n");
+      await write("packages/client/src/connection/reconnect-delay.ts","export const delay = 400;\n");
+      await write("packages/client/src/daemon-client.ts",staging);
+      await write("CHANGELOG.md","# Changelog\n\n- Retry delay\n");
+      }
+      git("add","--","packages","CHANGELOG.md");
+    }
     if (live) {
       await write("随访 记录.md", "# 随访记录\n\n仅供核对。\n");
       await write("raw.bin", Buffer.from([255, 254, 0, 1]));

@@ -34,6 +34,7 @@ test('desktop workspace files open, preview, Ctrl+S, external conflict and exclu
     const editor = panel.getByTestId('source-file-editor')
     await expect(editor).toBeVisible()
     await expect(editor).not.toBeEditable()
+    if (!await panel.getByRole('searchbox').isVisible()) await panel.getByTestId('toggle-file-tree').click()
     await panel.getByRole('searchbox').fill('readme')
     await panel.getByText('readme.md',{exact:true}).click()
     await expect(editor).toBeEditable()

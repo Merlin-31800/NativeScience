@@ -1,23 +1,35 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0 (0688a850). Modified by Native Science for DW-001 validation and package preservation.
+import { runPictureAltOf } from './picture-alt'
+import { readDocumentProperties } from './doc-properties'
+import { isMathTypeProgId, oleBytesToOmml } from './mtef'
+import { equationNumberFields, mayHaveMathTypeNumbering } from './equation-number-fields'
 import JSZip from 'jszip'
 import type { JSZipObject } from 'jszip'
 import { LAZY_MEDIA_PLACEHOLDER_BYTES, lazyMediaHashOf, lazyMediaUrl } from './lazy-media'
+import { drawingRelSizeOf } from './relative-size'
 import { parseCustGeom } from './custgeom'
 import { parseChartPartXml } from './chart'
 import { findInkRuns, stripInkRuns } from './ink'
-import { isMetafileMime, metafileToDataUrl } from './metafile'
-import { isTiffMime, tiffToDataUrl } from './tiff'
+import { isMetafileMime, MAX_METAFILE_RASTER_PX, metafileToDataUrl } from './metafile'
+import { isTiffMime, tiffToDataUrlAsync } from './tiff'
+import { paragraphMathBreaks, readMathBreaks, type MathBreaks } from './math-breaks'
 import { ommlFragmentsOf, ommlToLatex, ommlToMathML } from './math'
 import { splitXmlChildren } from './generate'
-import { NOTE_PART_PATH, parseNotesXml } from './notes'
+import { NOTE_PART_PATH, parseNotesXml, parseNoteSeparator } from './notes'
 import { scanBody, type BodyElement } from './scan'
 import { notePropsFromXml, sectionSettingsFromXml, xmlFlagOn } from './section'
 import { findSourcesPart, parseSourcesXml } from './sources'
-import { decodeSymbolText, symbolGlyph } from './symbol-fonts'
+import {
+  decodeSymbolFallbackText,
+  decodeSymbolText,
+  symbolCharsetFonts,
+  symbolGlyph,
+} from './symbol-fonts'
 import { readZoteroDocumentData } from './zotero-doc-props'
 import { computeListMarkerInfos, type ListItemRef } from './list-markers'
 import { FONT_TABLE_PART_PATH, parseFontTable, readEmbeddedFonts } from './font-table'
 import { DEFAULT_THEME_COLORS, THEME_PART_PATH, readThemeColors, readThemeFonts } from './theme'
-import { DATE_MARK, PAGE_MARK, STYLEREF_MARK, TIME_MARK, TOTAL_PAGES_MARK } from './types'
+import { DATE_MARK, PAGE_MARK, STYLEREF_MARK, TEXTBOX_VERTS, TIME_MARK, TOTAL_PAGES_MARK } from './types'
 import { assertZipWithinLimits, loadDocxZip } from './zip-load'
 import { altChunkToDocx } from './alt-chunk'
 import type {
@@ -53,6 +65,7 @@ import type {
   SourceInfo,
   StrayIndent,
   StyleInfo,
+  CharIndents,
   TableBorders,
   TableCell,
   TableModel,
@@ -89,7 +102,7 @@ import {
   floatTableColumnSpan,
   normalizeImageZOrders,
 } from './parse-block-passes'
-import { eqFieldToOmml } from './eq-field'
+import { eqFieldToOmml, eqLayoutOf, encloseStyleOf } from './eq-field'
 import {
   applyTocEntryNumbers,
   fieldDisplayOf,
@@ -123,6 +136,8 @@ import {
   composeGroupCtm,
   drawingAnchorMeta,
   gradFillApproxHex,
+  applyXfrmFlips,
+  solidFillAlpha,
   lineBoxOf,
   resolveAnchorPagePos,
   topLevelDrawings,
@@ -138,6 +153,7 @@ import {
   IMAGE_RUN_CHILDREN,
   JC_ALIGN,
   SIMPLE_INLINE_FIELD_RE,
+  MERGEFIELD_INSTR_RE,
   ZOTERO_INLINE_FIELD_RE,
   activeCharIndents,
   autoSpaceOf,
@@ -176,6 +192,7 @@ import {
   rowBandSizeOf,
   ruleDisplayOf,
   shdDisplayFill,
+  shdPatternOf,
   splitImageRun,
   splitSymRun,
   staysVanished,
@@ -207,6 +224,7 @@ import {
   vmlGroupScale,
   vmlPathToNormD,
   vmlRotationDeg,
+  vmlFloatingRule,
   vmlShapeDimPx,
   vmlShapeSvg,
   vmlShapeTypeTable,
@@ -285,6 +303,23 @@ async function imagePartMime(zip: JSZip, path: string): Promise<string | undefin
   return fromPart?.startsWith('image/') ? fromPart : undefined
 }
 
+// IPC clones the models, so object identity cannot guard a stale UI decision.
+const reviewSessions = new WeakMap<JSZip,string>()
+function reviewSource(zip: JSZip, part: string): string {
+  let session = reviewSessions.get(zip)
+  if (!session) {
+    session = globalThis.crypto.randomUUID()
+    reviewSessions.set(zip,session)
+  }
+  return session + ':' + part
+}
+
+function bindHfReview(zip: JSZip, path: string, xml: string, paras: HfParagraph[]) {
+  if (/<w:(?:ins|del|moveFrom|moveTo|rPrChange|pPrChange)\b/.test(xml)) {
+    for (const para of paras) para.reviewSource = reviewSource(zip,path)
+  }
+}
+
 export interface ParseExtras {
   /** ranges of top-level body elements, aligned with docxIndex */
   elements: BodyElement[]
@@ -334,8 +369,8 @@ export async function parseDocx(
   const protection = await parseProtection(zip)
   const writeProtection = await parseWriteProtection(zip)
   const removePersonalInfo = await parseRemovePersonalInfo(zip)
-  const footnotes = await parseNotesPart(zip, 'footnote')
-  const endnotes = await parseNotesPart(zip, 'endnote')
+  const { notes: footnotes, separator: footnoteSeparator } = await parseNotesPart(zip, 'footnote')
+  const { notes: endnotes, separator: endnoteSeparator } = await parseNotesPart(zip, 'endnote')
   const sources = await parseSources(zip)
   // a damaged docProps/custom.xml must not keep the document from opening
   const zoteroDocumentData = await readZoteroDocumentData(zip).catch(() => '')
@@ -343,8 +378,10 @@ export async function parseDocx(
   const fontTable = fontTableFile ? parseFontTable(await fontTableFile.async('string')) : []
   const embeddedFonts = await readEmbeddedFonts(zip, fontTable)
 
-  const { footnoteProps, endnoteProps } = await parseNoteProps(zip, documentXml)
-  const noteNumbers = noteNumbersOf(documentXml, footnotes, endnotes, footnoteProps, endnoteProps)
+  const { footnoteProps, endnoteProps, settingsNoteProps } = await parseNoteProps(zip, documentXml)
+  const { numbers: noteNumbers, formats: noteNumFmts } = noteNumbersOf(
+    documentXml, footnotes, endnotes, settingsNoteProps,
+  )
 
   const rangedCommentIds = new Set(
     [...documentXml.matchAll(/<w:commentRangeStart [^>]*w:id="([^"]+)"/g)].map((m) => m[1]),
@@ -377,6 +414,9 @@ export async function parseDocx(
   const chartParts: Record<string, string> = {}
   const compatibilityMode = await parseCompatibilityMode(zip)
   const buildCtx: BuildContext = {
+    mathBreaks: documentXml.includes('<m:oMathPara')
+      ? readMathBreaks((await zip.file('word/settings.xml')?.async('string')) ?? '')
+      : undefined,
     zip,
     styles,
     rels,
@@ -384,6 +424,7 @@ export async function parseDocx(
     numbering,
     chartParts,
     noteNumbers,
+    noteNumFmts,
     compatibilityMode,
     themeColors: theme.colors,
     themeFonts: theme.fonts,
@@ -392,6 +433,7 @@ export async function parseDocx(
     referenceOnlyComments,
     sectionAt,
     docDefaults,
+    symbolFallbackFonts: symbolCharsetFonts(fontTable),
     defaultParaStyle: [...styles.values()].find((s) => s.type === 'paragraph' && s.isDefault),
     xmlSpacePreserve: partXmlSpacePreserve(documentXml, 'w:document'),
     ...(documentXml.includes('<v:shapetype')
@@ -411,6 +453,7 @@ export async function parseDocx(
       return cands.length > 0 ? Math.min(...cands) : undefined
     })(),
   }
+  await resolveOleMath(documentXml, buildCtx)
   let sdtGroupSeq = 0
   for (const el of scan.elements) {
     const xml = documentXml.slice(el.start, el.end)
@@ -443,7 +486,7 @@ export async function parseDocx(
       continue
     }
     if (el.name === 'w:altChunk' && options.expandAltChunks !== false) {
-      const expanded = await expandAltChunk(xml, zip, rels, styles, numbering)
+      const expanded = await expandAltChunk(xml, zip, rels, styles, numbering, docPath)
       if (expanded.length > 0) {
         // the chunk element keeps its bytes under the first block; the rest
         // anchor to empty ranges so an untouched save re-emits nothing for them
@@ -461,6 +504,13 @@ export async function parseDocx(
     blocks.push(block)
     buildCtx.floatTableAhead = floatTableColumnSpan(block, sectionAt(el.start))
   }
+  for (const block of blocks) {
+    if (!block.textboxes || !/<w:(?:ins|del|moveFrom|moveTo|rPrChange|pPrChange)\b/.test(block.originalXml ?? '')) continue
+    block.textboxes.forEach((box, i) => {
+      box.reviewSource = reviewSource(zip,'box:'+block.docxIndex+':'+i)
+    })
+  }
+  bindImageDrawingIds(blocks, documentXml)
   foldFieldCodeParagraphs(blocks, buildCtx)
   applyTocEntryNumbers(blocks, numbering)
   bandWrappedBoxesBeforeTables(blocks)
@@ -535,6 +585,7 @@ export async function parseDocx(
 
   return {
     blocks,
+    properties: await readDocumentProperties(zip),
     zoteroDocumentData,
     comments,
     protection,
@@ -542,8 +593,11 @@ export async function parseDocx(
     removePersonalInfo,
     footnotes,
     endnotes,
+    ...(footnoteSeparator ? { footnoteSeparator } : {}),
+    ...(endnoteSeparator ? { endnoteSeparator } : {}),
     ...(footnoteProps ? { footnoteProps } : {}),
     ...(endnoteProps ? { endnoteProps } : {}),
+    settingsNoteProps,
     noteNumbers: Object.fromEntries(noteNumbers),
     sources,
     inks,
@@ -587,6 +641,8 @@ export async function parseDocx(
 }
 
 interface BuildContext {
+  oleMathByRid?: Map<string, string>
+  openMoves?: Array<{id:string;name:string;side:'from'|'to'}>
   zip: JSZip
   styles: Map<string, StyleInfo>
   rels: Map<string, RelInfo>
@@ -597,6 +653,7 @@ interface BuildContext {
   chartParts: Record<string, string>
   /** "footnote:<id>" / "endnote:<id>" -> display number */
   noteNumbers: Map<string, number>
+  noteNumFmts?: Map<string, string>
   /** live palette for w:themeColor resolution (built-in Office palette when the doc has no theme part) */
   themeColors?: ThemeColors | null
   /** theme font scheme for w:asciiTheme/... resolution */
@@ -613,12 +670,14 @@ interface BuildContext {
   docDefaults?: DocDefaults
   /** the w:default paragraph style (Normal): its size is the unit of leftChars/rightChars */
   defaultParaStyle?: StyleInfo
+  symbolFallbackFonts?: ReadonlySet<string>
   /** byte offset of the first explicit page/section break; content before it
    *  is on the first page (page-pinned cover art placement) */
   firstPageBreakAt?: number
   /** column span (twips) of a w:tblpPr table built just before the current block:
    *  it anchors to that block and shares its horizontal space */
   floatTableAhead?: { leftTwips: number; rightTwips: number }
+  mathBreaks?: MathBreaks
   /** settings.xml compatibilityMode (0 = legacy layout) */
   compatibilityMode?: number
   /** part root declares xml:space="preserve" (inherited XML scope; PDF converters
@@ -678,7 +737,7 @@ const INVISIBLE_BODY_MARKERS = new Set([
 
 /**
  * Display blocks for a w:altChunk: the chunk becomes a docx (directly, or via
- * the host's HTML converter) and is parsed like a document of its own. Styles
+ * the host or static HTML converter) and is parsed like a document of its own. Styles
  * and numbering it defines are adopted under ids the host does not use.
  */
 async function expandAltChunk(
@@ -687,14 +746,21 @@ async function expandAltChunk(
   rels: Map<string, RelInfo>,
   styles: Map<string, StyleInfo>,
   numbering: Map<string, NumberingDef>,
+  docPath: string,
 ): Promise<Block[]> {
   const rId = /\br:id="([^"]+)"/.exec(xml)?.[1]
   if (!rId) return []
   try {
-    const bytes = await altChunkToDocx(zip, rels, rId, async (path) => {
-      const { defaults, overrides } = await contentTypesOf(zip)
-      return overrides.get(`/${path}`) ?? defaults.get(path.split('.').pop()?.toLowerCase() ?? '')
-    })
+    const bytes = await altChunkToDocx(
+      zip,
+      rels,
+      rId,
+      async (path) => {
+        const { defaults, overrides } = await contentTypesOf(zip)
+        return overrides.get(`/${path}`) ?? defaults.get(path.split('.').pop()?.toLowerCase() ?? '')
+      },
+      docPath,
+    )
     if (!bytes) return []
     const sub = await parseDocx(bytes, { expandAltChunks: false })
     for (const [id, info] of sub.styles) if (!styles.has(id)) styles.set(id, info)
@@ -932,6 +998,23 @@ async function buildBlock(
   // branch below, which keeps the caption as the block's field display
   const hasChart = detect.includes('<c:chart') || detect.includes('<cx:chart')
   if (hasFields && !hasChart && !zoteroField) {
+    if (mayHaveMathTypeNumbering(fieldDetect)) {
+      let node: XNode | undefined
+      try {
+        node = (xmlParser.parse(xml) as XNode[]).find((n) => nameOf(n) === 'w:p')
+      } catch {
+        return fieldPassthrough()
+      }
+      const fields = node && equationNumberFields(node)
+      if (node && fields) {
+        if (detect.includes('<w:object')) {
+          await resolveBlipMedia(detect, ctx)
+          const objects = detect.match(/<w:object\b[\s\S]*?<\/w:object>/g) ?? []
+          if (!objects.every((object) => displayableOleObject(object, ctx))) return fieldPassthrough()
+        }
+        return buildTextParagraph(base, xml, ctx, true, el.start, undefined, { node, fields })
+      }
+    }
     // Legacy field-form OLE ({ EMBED ... } / { LINK ... } around a w:object):
     // take the OLE display path so the packaged preview picture and its
     // declared size survive instead of a bare "Field (EMBED)" chip.
@@ -954,12 +1037,9 @@ async function buildBlock(
   // Word writes styleIds "TOC1".."TOC9"; Pages exports "TOC 1"/"TOC 2" (with
   // space); html2docx-style exports use opaque ids with the name "toc 1".
   const tocStyleId = /<w:pStyle w:val="([^"]+)"/.exec(xml)?.[1]
-  const isTocCandidate =
-    (tocStyleId && tocLevelOf(tocStyleId, ctx.styles) !== null) ||
-    /<w:hyperlink\b[^>]*w:anchor="(?:\w*:)?_[Tt]oc/i.test(xml) ||
-    (/<w:tabs>[\s\S]*?<w:tab[^>]*w:val="right"/i.test(xml) && /<w:tab\s*\/?>/.test(xml) && /(?:\d+|[IVXLCDMivxlcdm]+)<\/w:t>/.test(xml))
-
-  if (isTocCandidate) {
+  // A body hyperlink may point at the same _Toc bookmark. The target
+  // name alone must not turn the paragraph into a protected TOC result.
+  if (tocStyleId && tocLevelOf(tocStyleId, ctx.styles) !== null) {
     return {
       ...base,
       type: 'passthrough',
@@ -998,13 +1078,34 @@ async function buildBlock(
     // plain runs keeps the flat token strip so the surrounding text stays visible
     const mathml = plainText(detect).trim() === '' ? ommlToMathML(omml) : ''
     const latex = omml ? ommlToLatex(omml) : null
+    // GenOffice Docs 0688a850: a math run overrides the paragraph mark's size.
+    const explicit = Number(/<w:sz\b[^>]*\bw:val="(\d+)"/.exec(omml)?.[1])
+    let sizeHalfPoints = normalSizeHalfPoints(ctx)
+    if (Number.isFinite(explicit)) {
+      sizeHalfPoints = Math.max(1, explicit)
+    } else if (xml.includes('<w:pPr')) {
+      try {
+        const pNode = (xmlParser.parse(xml) as XNode[]).find((n) => nameOf(n) === 'w:p')
+        if (pNode) {
+          const pPr = findChild(pNode, 'w:pPr')
+          const styleId = pPr ? attrsOf(findChild(pPr, 'w:pStyle') ?? {})['w:val'] : undefined
+          sizeHalfPoints = paraTextSizeHalfPoints(ctx, [], pNode, pPr, styleId)
+        }
+      } catch {
+        // Leave a partially readable display equation at the document size.
+      }
+    }
     return {
       ...base,
       type: 'passthrough',
       label: 'Equation',
       previewText: tokens.join(''),
       formulaDisplay: {
+        ...(mathml && detect.includes('<m:oMathPara')
+          ? { mathBreaks: paragraphMathBreaks(detect, ctx.mathBreaks) }
+          : {}),
         tokens,
+        sizeHalfPoints,
         ...(mathml ? { mathml } : {}),
         ...(omml ? { omml } : {}),
         ...(latex ? { latex } : {}),
@@ -1169,12 +1270,23 @@ async function buildBlock(
     ) {
       await resolveBlipMedia(detect, ctx)
       const objects = detect.match(/<w:object[\s\S]*?<\/w:object>/g) ?? []
-      const displayable = objects.every((o) => {
-        const rId = /<v:imagedata[^>]*r:id="([^"]+)"/.exec(o)?.[1]
-        return rId !== undefined && ctx.mediaByRid?.has(rId)
-      })
+      const displayable = objects.every((object) => displayableOleObject(object, ctx))
       if (displayable && objects.length > 0)
         return buildTextParagraph(base, xml, ctx, true, el.start)
+    }
+    const vmlRule =
+      el.name === 'w:p' && !detect.includes('<w:object') && plainText(detect).trim() === ''
+        ? vmlFloatingRule(detect)
+        : null
+    if (vmlRule) {
+      return {
+        ...base,
+        type: 'passthrough',
+        label: 'Drawing object',
+        decorative: true,
+        ...vmlRule,
+        anchorLine: anchorLineOf(xml) ?? {},
+      }
     }
     return {
       ...base,
@@ -1340,13 +1452,19 @@ async function buildBlock(
             meta.imageBand = true
           }
           const sideWrapped = /^(?:square|tight|through)-(?:left|right)$/.test(meta.imageWrap ?? '')
+          // Keep the source paragraph's line metrics available for an in-session
+          // inline -> floating transition. Rendering still depends on wrap mode.
+          const overlay = meta.imageWrap === 'front' || meta.imageWrap === 'behind'
+          const standaloneInline = !hasText && drawings.length === 1 && detect.includes('<wp:inline')
           return {
             ...base,
             type: 'image',
             label: 'Image',
             imageDataUrl: image,
             ...meta,
-            ...(sideWrapped && !meta.imageBand ? { anchorLine: anchorLineOf(xml) } : {}),
+            ...((standaloneInline || sideWrapped || overlay) && !meta.imageBand
+              ? { anchorLine: anchorLineOf(xml) }
+              : {}),
           }
         }
       }
@@ -1408,6 +1526,17 @@ async function buildBlock(
         )
       const stray =
         strayText !== '' || inlineRunPics ? strayParaRuns(detect, ctx, inlineRunPics) : null
+      const meta = imageMeta(detect)
+      // GenOffice 0688a850. A side-wrapped shape gets its line from the float.
+      // Other empty anchors keep their paragraph mark's spacing when reopened.
+      const sideFloat =
+        /-(?:left|right)$/.test(meta.imageWrap ?? '') &&
+        textboxes.length === 1 &&
+        textboxes[0].wrapSide !== undefined
+      const anchorLine =
+        stray?.runs.length || (el.name === 'w:p' && !sideFloat)
+          ? strayAnchorLine(xml, ctx)
+          : undefined
       return {
         ...base,
         type: 'passthrough',
@@ -1420,20 +1549,17 @@ async function buildBlock(
           ? { anchorSnapToGrid: false as const }
           : {}),
         ...(hostPageBreak(detect) ? { fieldDisplay: { kind: 'pageBreak' as const } } : {}),
+        ...(anchorLine ? { anchorLine } : {}),
         ...(stray && stray.runs.length > 0
           ? {
               strayRuns: stray.runs,
-              // the stray line lays out with the anchor paragraph's spacing and
-              // line rule; wp:positionV paragraph offsets count from the top of
-              // its space-before (Word probe 2026-09-17)
-              anchorLine: strayAnchorLine(xml, ctx),
               ...(stray.styleId ? { strayStyleId: stray.styleId } : {}),
               ...(stray.indent ? { strayIndent: stray.indent } : {}),
               ...(stray.align ? { strayAlign: stray.align } : {}),
               ...(stray.list ? { strayList: stray.list } : {}),
             }
           : {}),
-        ...imageMeta(detect),
+        ...meta,
       }
     }
     // wps paragraph whose shapes all turned out invisible: fall back to the
@@ -1682,6 +1808,29 @@ function withCharIndents(
   }
 }
 
+// Keep the declaring style, even when both a child and its parent specify
+// the same value. Never infer provenance by equality of resolved twips.
+function paragraphIndentInfo(
+  ctx: BuildContext, styleId: string | undefined, pPr: XNode | undefined, list: boolean,
+): Block['charIndentInfo'] {
+  const direct = pPr && charIndentsOf(findChild(pPr, 'w:ind'))
+  let style = list ? undefined : styleId ? ctx.styles.get(styleId) : ctx.defaultParaStyle
+  const effective = mergeCharIndents(style?.display?.indentChars, direct)
+  if (!effective) return undefined
+  const styleIds: Partial<Record<keyof CharIndents, string>> = {}
+  const seen = new Set<string>()
+  while (style && !seen.has(style.styleId)) {
+    seen.add(style.styleId)
+    for (const k of ['firstLine', 'hanging', 'left', 'right'] as const) {
+      if (effective[k] !== undefined && direct?.[k] === undefined &&
+          style.ownIndentChars?.[k] !== undefined && styleIds[k] === undefined)
+        styleIds[k] = style.styleId
+    }
+    style = style.basedOn ? ctx.styles.get(style.basedOn) : undefined
+  }
+  return { effective, direct, styleIds }
+}
+
 /**
  * Side-wrapped picture sharing its anchor paragraph's column with a floating
  * table: when the widest remaining gap is a sliver no text fits beside them,
@@ -1737,10 +1886,11 @@ function buildTextParagraph(
   withImages = false,
   docOffset?: number,
   zoteroField?: ZoteroFieldParagraph,
+  numbering?: { node: XNode; fields: ReadonlyMap<XNode, Run | null> },
 ): Block {
   let parsed: XNode[]
   try {
-    parsed = xmlParser.parse(xml) as XNode[]
+    parsed = numbering ? [numbering.node] : (xmlParser.parse(xml) as XNode[])
   } catch {
     // unparseable paragraph (e.g. pathological nesting): keep the original bytes
     return { ...base, type: 'passthrough', label: 'Paragraph', previewText: plainText(xml) }
@@ -1796,6 +1946,7 @@ function buildTextParagraph(
     rubyFragmentsOf(mathXml),
     withImages,
     zoteroField,
+    numbering?.fields,
   )
   const spaceOnly = runs.length > 0 && spaceOnlyRuns(runs) && !hasLayoutRunContent(pNode)
   if (runs.length === 0 || spaceOnly) {
@@ -1844,8 +1995,16 @@ function buildTextParagraph(
       }
     }
   }
-  const { bookmarks, hiddenBookmarks } = bookmarkNamesOf(stripTextboxes(xml))
-  const { commentStarts, commentEnds } = crossParaCommentMarkers(stripTextboxes(xml))
+  // MathType number bookmarks already live inside the retained field fragments.
+  const { bookmarks, hiddenBookmarks } = numbering
+    ? { bookmarks: undefined, hiddenBookmarks: undefined }
+    : bookmarkNamesOf(stripTextboxes(xml))
+  const { commentStarts, commentEnds } = crossParaCommentMarkers(
+    stripTextboxes(xml),
+    xml.includes('<w:commentRangeStart')
+      ? new Set(runs.flatMap((run) => run.commentIds ?? []))
+      : undefined,
+  )
 
   // --- move revision detection ---
   // A paragraph with moveFrom/moveTo at run level gets a block-level marker
@@ -1912,8 +2071,10 @@ function buildTextParagraph(
   // list item?
   const listRef = listRefOf(ctx, pPr, styleId)
   format = withCharIndents(format, ctx, pNode, pPr, styleId, runs, { list: !!listRef, docOffset })
-  /** extra revision fields shared across all return paths */
+  const charIndentInfo = paragraphIndentInfo(ctx, styleId, pPr, !!listRef)
+  /** Extra parse evidence shared by list, heading and ordinary paragraphs. */
   const revExtras = {
+    ...(charIndentInfo ? { charIndentInfo } : {}),
     ...(moveRevision ? { moveRevision } : {}),
     ...(pPrChangeInfo ? { pPrChangeInfo } : {}),
     ...(paraMarkDel ? { paraMarkDel } : {}),
@@ -2082,6 +2243,17 @@ interface TxbxListItem {
   textSizeHalf: number
 }
 
+function storyParagraphChange(pPr: XNode | undefined, theme?: ThemeColors | null) {
+  const change = pPr && findChild(pPr, 'w:pPrChange')
+  if (!change) return {}
+  const a = attrsOf(change)
+  const old = findChild(change, 'w:pPr')
+  return {
+    pPrChangeInfo: { author: a['w:author'] ?? '', id: a['w:id'], date: a['w:date'] },
+    pPrChangeOld: old ? extractParaFormat(old, theme) ?? {} : {},
+  }
+}
+
 function collectTxbxParas(
   content: XNode,
   ctx: BuildContext,
@@ -2096,6 +2268,7 @@ function collectTxbxParas(
       // must become run images or they are dropped — and lost on first edit
       const para: TextboxParaDisplay = { runs: extractRuns(child, ctx, [], [], true) }
       const pPr = findChild(child, 'w:pPr')
+      Object.assign(para, storyParagraphChange(pPr,ctx.themeColors))
       const styleId = pPr ? attrsOf(findChild(pPr, 'w:pStyle') ?? {})['w:val'] : undefined
       const listRef = listRefOf(ctx, pPr, styleId)
       // pPr-less paragraphs too: the Normal style's character indents apply to them
@@ -2385,6 +2558,8 @@ function extractTextboxes(
           // a:grpFill inherits the enclosing wpg group's fill
           (findChild(spPr, 'a:grpFill') ? groupFill : undefined)
         if (fill) box.fill = fill
+        const alpha = solidFillAlpha(findChild(spPr, 'a:solidFill'))
+        if (fill && alpha !== undefined) box.fillAlpha = alpha
         const blipFill = findChild(spPr, 'a:blipFill')
         if (blipFill) {
           const rId = attrsOf(findChild(blipFill, 'a:blip') ?? {})['r:embed']
@@ -2444,6 +2619,7 @@ function extractTextboxes(
       }
       const rot = parseInt(attrsOf(xfrm ?? {})['rot'] ?? '', 10)
       if (Number.isFinite(rot) && rot !== 0) box.rotDeg = Math.round(rot / 60000)
+      applyXfrmFlips(box, attrsOf(xfrm ?? {}))
       const ext = findChild(xfrm ?? {}, 'a:ext')
       const cx = ext ? parseInt(attrsOf(ext)['cx'] ?? '', 10) : NaN
       if (Number.isFinite(cx) && cx > 0) box.widthPx = Math.round(cx / EMU_PER_PX)
@@ -2472,6 +2648,8 @@ function extractTextboxes(
       box.insetBottomPx = inset('bIns')
       if (attrs['anchor'] === 'b') box.vAlign = 'bottom'
       else if (attrs['anchor'] === 'ctr') box.vAlign = 'center'
+      const vert = TEXTBOX_VERTS.find((v) => v === attrs['vert'])
+      if (vert) box.vert = vert
     }
     for (const content of contents)
       box.paras.push(...txbxContentParas(content, ctx, opts?.docOffset))
@@ -2725,6 +2903,7 @@ function extractTextboxes(
     let wspCount = 0
     const extentCy = parseInt(/<wp:extent[^>]*cy="(\d+)"/.exec(frag)?.[1] ?? '', 10)
     const inlineExtentPx = !meta.anchored && extentCy > 0 ? Math.round(extentCy / EMU_PER_PX) : 0
+    const fragRelSize = meta.anchored ? drawingRelSizeOf(frag) : undefined
     const pushShape = (
       shape: XNode,
       ctm: GroupCtm | null,
@@ -2749,6 +2928,8 @@ function extractTextboxes(
         // grouped shapes place absolutely at their mapped offset like Word
         box.floating = true
         if (inlineExtentPx > 0) box.inlineExtentPx = inlineExtentPx
+      } else if (!nested && fragRelSize) {
+        box.sizeRel = fragRelSize
       }
       applyAnchor(box, meta, pagePos, ctm !== null)
       out.push(box)
@@ -2779,6 +2960,7 @@ function extractTextboxes(
         insetLeftPx: 0,
       }
       if (Number.isFinite(rot) && rot !== 0) box.rotDeg = Math.round(rot / 60000)
+      applyXfrmFlips(box, attrsOf(xfrm ?? {}))
       if (ctm) {
         const off = attrsOf(findChild(xfrm ?? {}, 'a:off') ?? {})
         const x = parseInt(off['x'] ?? '', 10)
@@ -3330,6 +3512,7 @@ function extractParaFormat(
   const format: ParaFormat = {}
   const bidiOwn = onOffOf(pPr, 'w:bidi')
   if (bidiOwn) format.bidi = true
+  else if (bidiOwn === undefined && styleBidi) format.bidiInherited = true
   const jc = attrsOf(findChild(pPr, 'w:jc') ?? {})['w:val']
   if (jc && JC_ALIGN[jc]) format.align = JC_ALIGN[jc]
   // Word quirk: in bidi paragraphs w:jc left/right are logical values (start/end); convert to visual direction
@@ -3422,6 +3605,8 @@ function extractParaFormat(
     const display = shdDisplayFill(shd, theme)
     if (display && display !== format.shadingFill) format.shadingDisplay = display
     if (!display) format.shadingClear = true
+    const pattern = shdPatternOf(shd)
+    if (pattern) format.shadingPattern = pattern
   }
   const sides = paraBorderSidesOf(pPr)
   if (sides) Object.assign(format, paraBordersOf(sides))
@@ -3557,6 +3742,12 @@ function foldFieldCodeParagraphs(blocks: Block[], ctx: BuildContext): void {
 }
 
 /** Run keys that are content or field machinery, not formatting a field result inherits */
+// GenOffice 0688a850 entry markers share the non-text slot of XE.
+function entryField(instruction: string): Run | null {
+  const m = /^\s*(TC|TA)\s+(\S[\s\S]*?)\s*$/.exec(instruction)
+  if (!m) return null
+  return { text: '', xeTerm: '', ...(m[1] === 'TC' ? { tcField: m[2] } : { taField: m[2] }) }
+}
 const XE_INSTR_RE = /^\s*XE\s+(?:"([^"]*)"|(\S+))/
 const REF_INSTR_RE = /^\s*REF\s+(?:"([^"]+)"|([^\s\\]+))/
 
@@ -3568,6 +3759,8 @@ const RESULT_FORMAT_SKIP = new Set([
   'ruby',
   'noteRef',
   'xeTerm',
+  'tcField',
+  'taField',
   'refField',
   'refInstr',
   'instrField',
@@ -3631,6 +3824,7 @@ function extractRuns(
   rubyFragments: string[] = [],
   withImages = false,
   zoteroField?: ZoteroFieldParagraph,
+  numberFields?: ReadonlyMap<XNode, Run | null>,
 ): Run[] {
   const runs: Run[] = []
   let mathIndex = 0
@@ -3671,6 +3865,7 @@ function extractRuns(
   let fieldCached = ''
   let fieldCachedRuns: Run[] = []
   let fieldBeginRun: XNode | null = null
+  let fieldRunNodes: XNode[] = []
   let fieldDirty = false
   const eqField = (instr: string) => (/^\s*EQ\b/i.test(instr) ? eqFieldToOmml(instr) : null)
   // formatting of the field result: the first cached run, else the field code's rPr
@@ -3733,6 +3928,8 @@ function extractRuns(
   }
   const handleRun = (node: XNode, link: Run['link'] | undefined, rev?: RevCtx) => {
     const fldChar = findChild(node, 'w:fldChar')
+    if (fieldDepth === 0 && fldChar) fieldRunNodes = []
+    if (fldChar || fieldDepth > 0) fieldRunNodes.push(node)
     if (fldChar) {
       const type = attrsOf(fldChar)['w:fldCharType']
       if (type === 'begin') {
@@ -3750,10 +3947,13 @@ function extractRuns(
       } else if (type === 'end') {
         fieldDepth = Math.max(0, fieldDepth - 1)
         if (fieldDepth === 0) {
+          const entry = entryField(fieldInstr)
           const xe = XE_INSTR_RE.exec(fieldInstr)
           const ref = REF_INSTR_RE.exec(fieldInstr)
           const hyper = convertibleHyperlink(fieldInstr)
-          if (xe) pushRun({ text: '', xeTerm: xe[1] ?? xe[2] }, rev)
+          const layout = eqLayoutOf(fieldInstr)
+          if (entry) pushRun(entry, rev)
+          else if (xe) pushRun({ text: '', xeTerm: xe[1] ?? xe[2] }, rev)
           else if (ref) {
             const name = ref[1] ?? ref[2]
             pushRun(
@@ -3808,23 +4008,32 @@ function extractRuns(
           } else if (ZOTERO_INLINE_FIELD_RE.test(fieldInstr)) {
             if (zoteroField) pushZoteroCachedRuns(zoteroField.part, rev)
             else pushZoteroCachedRuns('single', rev)
-          } else if (SIMPLE_INLINE_FIELD_RE.test(fieldInstr)) {
+          } else if (SIMPLE_INLINE_FIELD_RE.test(fieldInstr) || MERGEFIELD_INSTR_RE.test(fieldInstr)) {
             // an unformatted result run would drop to the paragraph default size
             pushRun(
               {
                 ...resultFormat(),
-                text: fieldCached || ' ',
+                text: fieldCached || mergePlaceholder(fieldInstr),
                 instrField: fieldInstr.trim(),
                 ...(fieldDirty ? { fldDirty: true } : {}),
               },
               rev,
             )
+          } else if (layout) {
+            const xml = fieldRunNodes.map(serializeXNode).join('')
+            const style = layout.kind === 'enclose'
+              ? encloseStyleOf(xml, layout.a, layout.b)
+              : undefined
+            pushRun({
+              ...resultFormat(),
+              text: layout.kind === 'enclose' ? layout.b : layout.a + layout.b,
+              eqLayout: { ...layout, ...(style ? { style } : {}), xml },
+            }, rev)
           } else if (eqField(fieldInstr)) {
             const eq = eqField(fieldInstr)!
             pushRun({ ...resultFormat(), text: eq.text, math: { omml: eq.omml } }, rev)
           } else if (fieldCachedRuns.length > 0) {
-            // any other field (HYPERLINK with switches, MERGEFIELD mail-merge
-            // labels...): the cached result is still the visible text — keep it
+            // Other fields (HYPERLINK with switches, etc.): the cached result is still the visible text — keep it
             // as plain runs. Body paragraphs with these fields stay on the
             // passthrough path (onlyXeFields rejects them), so this only feeds
             // display-only contexts such as table cells and textbox content.
@@ -3881,7 +4090,21 @@ function extractRuns(
       const id = attrsOf(noteRefNode)['w:id']
       if (id) {
         const num = ctx.noteNumbers.get(`${kind}:${id}`)
-        pushRun({ text: String(num ?? '*'), noteRef: { kind, id } }, rev)
+        const numFmt = ctx.noteNumFmts?.get(kind + ':' + id)
+        const markerRPr = findChild(node, 'w:rPr')
+        const custom = /^(?:1|true|on)$/.test(attrsOf(noteRefNode)['w:customMarkFollows'] ?? '')
+        const customMark = custom
+          ? childrenOf(node).filter(c => nameOf(c) === 'w:t').map(c => textOf(c)).join('')
+          : undefined
+        pushRun({
+          text: customMark ?? String(num ?? '*'),
+          noteRef: {
+            kind, id,
+            ...(customMark !== undefined ? { customMark } : {}),
+            ...(numFmt && !custom ? { numFmt } : {}),
+          },
+          ...(markerRPr ? { rawRPr: serializeXNode(markerRPr) } : {}),
+        }, rev)
         return
       }
     }
@@ -3904,6 +4127,19 @@ function extractRuns(
         : [node]
     ).flatMap(splitSymRun)
     for (const part of nodes) {
+      if (withImages && ctx.oleMathByRid?.size && findChild(part, 'w:object')) {
+        const oleRunXml = serializeXNode(part)
+        const target = oleMathTargetOf(oleRunXml)
+        const omml = target && ctx.oleMathByRid.get(target.rId)
+        if (omml && !plainText(oleRunXml)) {
+          const size = Number(/<w:sz\b[^>]*\bw:val="(\d+)"/.exec(oleRunXml)?.[1])
+          pushRun({
+            text: mathTokens(omml).join(''),
+            math: { omml, oleRunXml, ...(size > 0 ? { oleSizeHalfPoints: size } : {}) },
+          }, rev)
+          continue
+        }
+      }
       const run = buildRun(
         part,
         link,
@@ -3928,9 +4164,10 @@ function extractRuns(
   // their cached result as plain runs
   const foldSimpleField = (node: XNode, link: Run['link'] | undefined, rev?: RevCtx) => {
     const instr = decodeNumericCharRefs(String(attrsOf(node)['w:instr'] ?? ''))
+    const entry = entryField(instr)
     const xe = XE_INSTR_RE.exec(instr)
     const ref = REF_INSTR_RE.exec(instr)
-    if (!xe && !ref && !SIMPLE_INLINE_FIELD_RE.test(instr)) {
+    if (!entry && !xe && !ref && !SIMPLE_INLINE_FIELD_RE.test(instr) && !MERGEFIELD_INSTR_RE.test(instr)) {
       walk(childrenOf(node), link, rev)
       return
     }
@@ -3942,7 +4179,8 @@ function extractRuns(
       ? Object.fromEntries(Object.entries(cached[0]).filter(([k]) => !RESULT_FORMAT_SKIP.has(k)))
       : {}
     const dirty = /^(?:true|1)$/.test(String(attrsOf(node)['w:dirty'] ?? ''))
-    if (xe) pushRun({ text: '', xeTerm: xe[1] ?? xe[2] }, rev)
+    if (entry) pushRun(entry, rev)
+    else if (xe) pushRun({ text: '', xeTerm: xe[1] ?? xe[2] }, rev)
     else if (ref) {
       const name = ref[1] ?? ref[2]
       pushRun(
@@ -3959,7 +4197,7 @@ function extractRuns(
       pushRun(
         {
           ...format,
-          text: text || ' ',
+          text: text || mergePlaceholder(instr),
           instrField: instr.trim(),
           ...(dirty ? { fldDirty: true } : {}),
         },
@@ -3969,6 +4207,11 @@ function extractRuns(
   }
   const walk = (nodes: XNode[], link?: Run['link'], rev?: RevCtx) => {
     for (const node of nodes) {
+      if (numberFields?.has(node)) {
+        const field = numberFields.get(node)
+        if (field) pushRun(field, rev)
+        continue
+      }
       const name = nameOf(node)
       if (name === 'w:commentRangeStart' || name === 'w:commentRangeEnd') {
         const id = attrsOf(node)['w:id']
@@ -3983,14 +4226,31 @@ function extractRuns(
         if (attrs['w:id']) info.id = attrs['w:id']
         const next: RevCtx = name === 'w:ins' ? { ...rev, ins: info } : { ...rev, del: info }
         walk(childrenOf(node), link, next)
+      } else if (name === 'w:moveFromRangeStart' || name === 'w:moveToRangeStart') {
+        const attrs = attrsOf(node)
+        const open = (ctx.openMoves ??= [])
+        open.push({
+          id: attrs['w:id'] ?? '',
+          name: attrs['w:name'] ?? `move${attrs['w:id'] ?? ''}`,
+          side: name === 'w:moveFromRangeStart' ? 'from' : 'to',
+        })
+      } else if (name === 'w:moveFromRangeEnd' || name === 'w:moveToRangeEnd') {
+        const id = attrsOf(node)['w:id'] ?? ''
+        const open = ctx.openMoves ?? []
+        const at = open.map((m) => m.id).lastIndexOf(id)
+        if (at >= 0) open.splice(at, 1)
       } else if (name === 'w:moveFrom' || name === 'w:moveTo') {
-        // Treat moveFrom like del (content was moved away) and moveTo like ins (content arrived here).
-        // This allows the existing accept/reject mechanism to handle moves via del/ins marks.
+        // moveFrom is a deletion at the source, moveTo an insertion at the
+        // destination; the shared range name pairs them for accept / reject
         const attrs = attrsOf(node)
         const info: RevisionInfo = { author: attrs['w:author'] ?? '' }
         if (attrs['w:date']) info.date = attrs['w:date']
+        if (attrs['w16du:dateUtc']) info.dateUtc = attrs['w16du:dateUtc']
         if (attrs['w:id']) info.id = attrs['w:id']
-        const next: RevCtx = name === 'w:moveFrom' ? { ...rev, del: info } : { ...rev, ins: info }
+        const side = name === 'w:moveFrom' ? 'from' : 'to'
+        const range = [...(ctx.openMoves ?? [])].reverse().find((m) => m.side === side)
+        info.move = range?.name ?? attrs['w:name'] ?? `move${attrs['w:id'] ?? ''}`
+        const next: RevCtx = side === 'from' ? { ...rev, del: info } : { ...rev, ins: info }
         walk(childrenOf(node), link, next)
       } else if (name === 'w:r') {
         handleRun(node, link, rev)
@@ -4003,8 +4263,35 @@ function extractRuns(
         const rId = attrs['r:id']
         const anchor = attrs['w:anchor']
         const tooltip = attrs['w:tooltip']
-        const href = rId ? (ctx.rels.get(rId)?.target ?? '') : anchor ? `#${anchor}` : ''
-        walk(childrenOf(node), { href, rId, ...(tooltip ? { tooltip } : {}) }, rev)
+        const href = rId
+          ? `${ctx.rels.get(rId)?.target ?? ''}${anchor ? `#${anchor}` : ''}`
+          : anchor
+            ? `#${anchor}`
+            : ''
+        const first = runs.length
+        const history = attrs['w:history']
+        const targetFrame = attrs['w:tgtFrame']
+        const docLocation = attrs['w:docLocation']
+        walk(
+          childrenOf(node),
+          {
+            href,
+            rId,
+            ...(rId && anchor !== undefined ? { anchor } : {}),
+            ...(rId && history !== undefined ? { history } : {}),
+            ...(targetFrame !== undefined ? { targetFrame } : {}),
+            ...(docLocation !== undefined ? { docLocation } : {}),
+            ...(tooltip ? { tooltip } : {}),
+          },
+          rev,
+        )
+        // Word paints a bookmark link only through its character style: an
+        // unstyled run (TOC entries under \h) keeps the paragraph's ink
+        if (!rId && anchor) {
+          for (const run of runs.slice(first)) {
+            if (run.link && !run.styleId) run.link = { ...run.link, plain: true }
+          }
+        }
       } else if (name === 'w:sdt' && sdtCheckboxControl(node)) {
         // one glyph run per control, whatever the content held; the state, not
         // the file's text, picks the glyph, as Word does when it draws the box
@@ -4018,8 +4305,7 @@ function extractRuns(
         walk(childrenOf(node), link, rev)
       } else if (name === 'w:fldSimple') {
         // single-element field form: the children are the cached result runs
-        // (Word shows them until the field refreshes) — MERGEFIELD address
-        // labels, DATE stamps... Dropping them blanks mail-merge documents.
+        // (Word shows them until the field refreshes), including DATE stamps.
         // Skip only inside an enclosing complex field's instruction phase.
         if (fieldDepth === 0) foldSimpleField(node, link, rev)
         else if (fieldSeparated) walk(childrenOf(node), link, rev)
@@ -4037,6 +4323,28 @@ function extractRuns(
     // fldChar end here; Word still shows the cached result of this paragraph
     for (const cached of fieldCachedRuns) pushRun(cached)
   }
+  if (ctx.symbolFallbackFonts?.size) {
+    const para = (pStyleId ? ctx.styles.get(pStyleId) : ctx.defaultParaStyle)?.display
+    for (const run of runs) {
+      if (run.sym || run.symbolSource || run.image || run.math || run.ruby || !run.text) continue
+      const style = run.styleId ? ctx.styles.get(run.styleId)?.display : undefined
+      const font =
+        run.fontAscii ??
+        run.font ??
+        style?.fontAscii ??
+        style?.font ??
+        para?.fontAscii ??
+        para?.font ??
+        ctx.docDefaults?.asciiFont
+      if (
+        font &&
+        ctx.symbolFallbackFonts.has(font.trim().toLowerCase()) &&
+        decodeSymbolFallbackText(run.text) !== null
+      ) {
+        run.symbolFallbackFont = font
+      }
+    }
+  }
   return mergeRuns(runs)
 }
 
@@ -4046,6 +4354,12 @@ function extractRuns(
 function wtText(raw: string, preserve: boolean): string {
   const text = raw.replace(/\r\n?|\n/g, ' ')
   return preserve ? text : text.replace(/^[ \t]+|[ \t]+$/g, '').replace(/\t/g, ' ')
+}
+
+// A template without cached results displays a column name until a record is chosen.
+function mergePlaceholder(instr: string): string {
+  const match = MERGEFIELD_INSTR_RE.exec(instr)
+  return match ? '«' + (match[1] ?? match[2]) + '»' : ' '
 }
 
 const NO_MEDIA: ReadonlyMap<string, string> = new Map()
@@ -4388,11 +4702,19 @@ function buildRun(
   if (symFont && !run.sym) {
     const decoded = decodeSymbolText(symFont, run.text, { textGlyphsOnly: true })
     if (decoded !== null) {
+      if (run.text && !run.image && !run.math && !run.ruby) {
+        run.symbolSource = {
+          text: run.text,
+          font: run.font ?? symFont,
+          fontAscii: run.fontAscii,
+          fontCs: run.fontCs,
+        }
+      }
       run.text = decoded
       delete run.font
       delete run.fontAscii
       delete run.fontCs
-      if (run.rawRPr) run.rawRPr = run.rawRPr.replace(/<w:rFonts[^>]*\/>/, '')
+      if (!run.symbolSource && run.rawRPr) run.rawRPr = run.rawRPr.replace(/<w:rFonts[^>]*\/>/, '')
     }
   }
   return run
@@ -4724,7 +5046,7 @@ function extractTableModel(
       colWidthsTwips = colWidthsTwips.map((w) => Math.round(w * scale))
     }
   }
-  const tblBorders = mergedBorderLinesOf(tblPrNode, 'w:tblBorders', true)
+  const tblBorders = mergedBorderLinesOf(tblPrNode, 'w:tblBorders', true, ctx.themeColors)
   const tblJc = attrsOf(findChild(tblPrNode ?? {}, 'w:jc') ?? {})['w:val']
   const tblAlign =
     tblJc === 'center' ? 'center' : tblJc === 'right' || tblJc === 'end' ? 'right' : undefined
@@ -4798,15 +5120,28 @@ function extractTableModel(
   // per-cell w:tcW (dxa twips), aligned with rows: grid-repair input
   const rowTcws: Array<Array<number | undefined>> = []
   const rowEdges: Array<ReturnType<typeof rowGridEdges>> = []
+  const gridIssues: Array<{ row: number; col: number; reason: string }> = []
   const rowHeightsTwips: Array<number | null> = []
   const rowHeightRules: NonNullable<TableModel['rowHeightRules']> = []
   const repeatHeaderRows: boolean[] = []
+  const rowCantSplit: boolean[] = []
   const rowRevisions: NonNullable<TableModel['rowRevisions']> = []
   for (const tr of childrenThroughSdt(tbl, 'w:tr')) {
     const cells: TableCell[] = []
     const tcws: Array<number | undefined> = []
     for (const tc of childrenThroughSdt(tr, 'w:tc')) {
       const cell = extractCell(tc, ctx, depth, docOffset)
+      const properties = findChild(tc, 'w:tcPr')
+      const rawSpan = properties && findChild(properties, 'w:gridSpan')
+      if (rawSpan || cell.hMerge) {
+        const width = rawSpan ? Number(attrsOf(rawSpan)['w:val']) : 1
+        if (!Number.isSafeInteger(width) || width < 1 || width > 16384 || cell.hMerge)
+          gridIssues.push({
+            row: rows.length,
+            col: cells.reduce((n, entry) => n + (entry.colSpan ?? 1), 0),
+            reason: cell.hMerge ? 'legacy hMerge' : 'invalid gridSpan',
+          })
+      }
       const a = attrsOf(findChildren(findChild(tc, 'w:tcPr') ?? {}, 'w:tcW').at(-1) ?? {})
       const rawW = !a['w:type'] || a['w:type'] === 'dxa' ? Number(a['w:w']) : NaN
       const tcw = rawW > 0 ? rawW : undefined
@@ -4822,6 +5157,7 @@ function extractTableModel(
       cells.push(cell)
       tcws.push(tcw)
     }
+    if (!cells.length) gridIssues.push({ row: rows.length, col: 0, reason: 'empty XML row' })
     if (cells.length > 0) {
       rows.push(cells)
       rowTcws.push(tcws)
@@ -4835,6 +5171,7 @@ function extractTableModel(
       rowHeightsTwips.push(hasH ? Math.min(h, 31680) : null)
       rowHeightRules.push(hasH ? (trH['w:hRule'] === 'exact' ? 'exact' : 'atLeast') : null)
       repeatHeaderRows.push(trPr ? boolProp(trPr, 'w:tblHeader') : false)
+      rowCantSplit.push(trPr ? boolProp(trPr, 'w:cantSplit') : false)
       rowRevisions.push(trPr ? rowRevisionOf(trPr) : null)
     }
   }
@@ -4861,8 +5198,19 @@ function extractTableModel(
     const total = reconciled.reduce((a, b) => a + b, 0)
     colWidthsPct = reconciled.map((w) => (w / total) * 100)
   }
-  const effBorders = tblBorders ?? styleTable?.borders
-  const model: TableModel = { rows, colWidthsPct }
+  const effBorders = tblBorders && styleTable?.borders
+    ? { ...styleTable.borders, ...tblBorders } : tblBorders ?? styleTable?.borders
+  const model: TableModel = {
+    rows, colWidthsPct,
+    borderContext: {
+      columns: grid ? findChildren(grid, 'w:gridCol').length || undefined : undefined,
+      direct: tblBorders,
+      rules: styleTable?.borderRules,
+      styleKnown: !!styleIdEarly && ctx.styles.get(styleIdEarly)?.type === 'table',
+      rowBandSize: rowBandSizeOf(tblPrNode) ?? styleTable?.rowBandSize,
+      issues: gridIssues,
+    },
+  }
   if (colWidthsTwips) model.colWidthsTwips = colWidthsTwips
   if (widthPct) model.widthPct = widthPct
   const tblWType = tblW['w:type']
@@ -4902,6 +5250,7 @@ function extractTableModel(
     model.rowHeightRules = rowHeightRules
   }
   model.repeatHeaderRows = repeatHeaderRows
+  model.rowCantSplit = rowCantSplit
   if (rowRevisions.some((r) => r !== null)) model.rowRevisions = rowRevisions
   return model
 }
@@ -5066,12 +5415,13 @@ function extractCell(tc: XNode, ctx: BuildContext, depth: number, docOffset?: nu
     if (vAlign === 'center' || vAlign === 'bottom' || vAlign === 'top') cell.vAlign = vAlign
     const tcMar = cellMarginsOf(findChild(tcPr, 'w:tcMar'))
     if (tcMar) cell.cellMarTwips = tcMar
+    if (boolProp(tcPr, 'w:tcFitText')) cell.fitText = true
     const dir = attrsOf(findChild(tcPr, 'w:textDirection') ?? {})['w:val']
     if (dir === 'tbRl' || dir === 'tbRlV') cell.textDirection = 'tbRl'
     else if (dir === 'btLr' || dir === 'btLrV') cell.textDirection = 'btLr'
     const hMerge = findChild(tcPr, 'w:hMerge')
     if (hMerge) cell.hMerge = attrsOf(hMerge)['w:val'] === 'restart' ? 'restart' : 'continue'
-    const borders = mergedBorderLinesOf(tcPr, 'w:tcBorders', false)
+    const borders = mergedBorderLinesOf(tcPr, 'w:tcBorders', false, ctx.themeColors)
     if (borders) cell.borders = borders
     for (const kind of ['ins', 'del'] as const) {
       const node = findChild(tcPr, kind === 'ins' ? 'w:cellIns' : 'w:cellDel')
@@ -5721,6 +6071,7 @@ async function parseCompatibilityMode(zip: JSZip): Promise<number> {
 async function parseLayoutSettings(zip: JSZip): Promise<{
   autoHyphenation?: boolean
   defaultTabStopTwips?: number
+  indentNotNumberingTabStop?: boolean
   balanceDbcsSpacing?: boolean
   compressPunctuation?: boolean
   adjustLineHeightInTable?: boolean
@@ -5733,6 +6084,9 @@ async function parseLayoutSettings(zip: JSZip): Promise<{
   return {
     ...(xmlFlagOn(xml, 'w:autoHyphenation') ? { autoHyphenation: true } : {}),
     ...(tab ? { defaultTabStopTwips: parseInt(tab[1], 10) } : {}),
+    ...(xmlFlagOn(xml, 'w:doNotUseIndentAsNumberingTabStop')
+      ? { indentNotNumberingTabStop: true }
+      : {}),
     ...(xmlFlagOn(xml, 'w:balanceSingleByteDoubleByteWidth') ? { balanceDbcsSpacing: true } : {}),
     ...(csc && csc[1].startsWith('compressPunctuation') ? { compressPunctuation: true } : {}),
     ...(xmlFlagOn(xml, 'w:adjustLineHeightInTable') ? { adjustLineHeightInTable: true } : {}),
@@ -5743,7 +6097,11 @@ async function parseLayoutSettings(zip: JSZip): Promise<{
 async function parseNoteProps(
   zip: JSZip,
   documentXml: string,
-): Promise<{ footnoteProps?: NoteProps; endnoteProps?: NoteProps }> {
+): Promise<{
+  footnoteProps?: NoteProps
+  endnoteProps?: NoteProps
+  settingsNoteProps: { footnote?: NoteProps; endnote?: NoteProps }
+}> {
   const settingsXml = (await zip.file('word/settings.xml')?.async('string')) ?? ''
   // a tracked w:sectPrChange embeds the previous sectPr after the live one
   const bodyXml = documentXml.replace(/<w:sectPrChange\b[\s\S]*?<\/w:sectPrChange>/g, '')
@@ -5756,42 +6114,67 @@ async function parseNoteProps(
   }
   const footnoteProps = merged('w:footnotePr')
   const endnoteProps = merged('w:endnotePr')
+  const footnote = notePropsFromXml(settingsXml, 'w:footnotePr')
+  const endnote = notePropsFromXml(settingsXml, 'w:endnotePr')
+  const settingsNoteProps = { ...(footnote ? { footnote } : {}), ...(endnote ? { endnote } : {}) }
   return {
     ...(footnoteProps ? { footnoteProps } : {}),
     ...(endnoteProps ? { endnoteProps } : {}),
+    settingsNoteProps,
   }
 }
 
 /**
- * Display numbers for note reference markers: Word counts references in body
- * order from numStart, restarting per section when numRestart=eachSect (a
- * section-break paragraph's own references still belong to the section it
- * closes; nested paragraphs in textboxes do not end it). A note is numbered
- * at its first reference; later references reuse it. Notes never referenced
- * in the body keep their part-order number; references to a missing note are
- * not counted. eachPage cannot be resolved before pagination and counts as
- * continuous.
+ * Display numbers and number formats for note reference markers. Word counts
+ * references in body order; each section numbers its own by the settings.xml
+ * properties overlaid by its sectPr's: the number is its numStart plus the
+ * running count, and the count starts over where a section says
+ * numRestart=eachSect (a section-break paragraph's own references still belong
+ * to the section it closes; nested paragraphs in textboxes do not end it). A
+ * note is numbered at its first reference; later references reuse it. Notes
+ * never referenced in the body keep their part-order number; references to a
+ * missing note are not counted. eachPage cannot be resolved before pagination
+ * and counts as continuous.
  */
 function noteNumbersOf(
   documentXml: string,
   footnotes: NoteInfo[],
   endnotes: NoteInfo[],
-  footnoteProps?: NoteProps,
-  endnoteProps?: NoteProps,
-): Map<string, number> {
-  const out = new Map<string, number>()
-  footnotes.forEach((n, i) => out.set(`footnote:${n.id}`, i + 1))
-  endnotes.forEach((n, i) => out.set(`endnote:${n.id}`, i + 1))
-  const props = { footnote: footnoteProps, endnote: endnoteProps }
+  base: { footnote?: NoteProps; endnote?: NoteProps },
+): { numbers: Map<string, number>; formats: Map<string, string> } {
+  const numbers = new Map<string, number>()
+  const formats = new Map<string, string>()
+  footnotes.forEach((n, i) => numbers.set(`footnote:${n.id}`, i + 1))
+  endnotes.forEach((n, i) => numbers.set(`endnote:${n.id}`, i + 1))
   const count = { footnote: 0, endnote: 0 }
   const numbered = new Set<string>()
+  // a section's properties sit in the sectPr that closes it, after its references
+  let pending: Array<{ kind: 'footnote' | 'endnote'; key: string }> = []
+  const closeSection = (sectPr: string) => {
+    for (const kind of ['footnote', 'endnote'] as const) {
+      const props = { ...base[kind], ...notePropsFromXml(sectPr, `w:${kind}Pr`) }
+      if (props.numRestart === 'eachSect') count[kind] = 0
+      for (const ref of pending) {
+        if (ref.kind !== kind) continue
+        numbers.set(ref.key, (props.numStart ?? 1) + count[kind]++)
+        formats.set(ref.key, props.numFmt ?? (kind === 'footnote' ? 'decimal' : 'lowerRoman'))
+      }
+    }
+    pending = []
+  }
   let depth = 0
   let sectDepth = -1
+  let sectPr = ''
+  let sectPrEnd = 0
   const re =
-    /<w:(footnote|endnote)Reference\b([^>]*?)\/?>|<w:sectPr[\s>]|<w:p(?:\s[^>]*)?\/?>|<\/w:p>/g
+    /<w:(footnote|endnote)Reference\b([^>]*?)\/?>|<w:sectPr[\s/>]|<w:p(?:\s[^>]*)?\/?>|<\/w:p>/g
   for (const m of documentXml.matchAll(re)) {
     if (m[0].startsWith('<w:sectPr')) {
-      sectDepth = depth
+      // the previous sectPr inside a tracked w:sectPrChange is not a section of its own
+      if (m.index < sectPrEnd) continue
+      ;[sectPr, sectPrEnd] = liveSectPrAt(documentXml, m.index)
+      if (depth === 0) closeSection(sectPr)
+      else sectDepth = depth
       continue
     }
     if (m[0].startsWith('<w:p')) {
@@ -5802,21 +6185,34 @@ function noteNumbersOf(
       depth--
       if (sectDepth > depth) {
         sectDepth = -1
-        for (const kind of ['footnote', 'endnote'] as const) {
-          if (props[kind]?.numRestart === 'eachSect') count[kind] = 0
-        }
+        closeSection(sectPr)
       }
       continue
     }
     const kind = m[1] as 'footnote' | 'endnote'
-    if (/w:customMarkFollows="(?:1|true)"/.test(m[2])) continue
+    if (/w:customMarkFollows="(?:1|true|on)"/.test(m[2])) continue
     const id = /w:id="([^"]+)"/.exec(m[2])?.[1]
     const key = `${kind}:${id}`
-    if (!id || !out.has(key) || numbered.has(key)) continue
+    if (!id || !numbers.has(key) || numbered.has(key)) continue
     numbered.add(key)
-    out.set(key, (props[kind]?.numStart ?? 1) + count[kind]++)
+    pending.push({ kind, key })
   }
-  return out
+  closeSection('')
+  return { numbers, formats }
+}
+
+/**
+ * The sectPr that opens at `at` without the tracked previous one it may carry,
+ * and where the scan is past it.
+ */
+function liveSectPrAt(xml: string, at: number): [string, number] {
+  const openEnd = xml.indexOf('>', at)
+  const close = xml.indexOf('</w:sectPr>', at)
+  if (openEnd < 0 || close < 0 || xml[openEnd - 1] === '/') return ['', at]
+  const change = xml.indexOf('<w:sectPrChange', at)
+  if (change < 0 || change > close) return [xml.slice(at, close), close]
+  const changeEnd = xml.indexOf('</w:sectPrChange>', change)
+  return [xml.slice(at, change), changeEnd < 0 ? close : changeEnd]
 }
 
 /** settings.xml on/off flag such as <w:evenAndOddHeaders/> (w:val="0|false" counts as off) */
@@ -6022,6 +6418,7 @@ async function readHeaderFooterPart(
     themeFonts,
     docDefaults,
   )
+  bindHfReview(zip, path, xml, content.paras)
   const images = await hfImages(zip, path, xml)
   return images.length > 0 ? { ...content, images } : content
 }
@@ -6058,6 +6455,7 @@ async function parseAllHfParts(
       themeFonts,
       docDefaults,
     )
+    bindHfReview(zip, path, xml, content.paras)
     const images = await hfImages(zip, path, xml)
     out[rId] = {
       text: content.text,
@@ -6296,6 +6694,7 @@ function hfParagraphs(
         : undefined
     out.push({
       ...hfStyledParaFormat(pNode, styles, docDefaults),
+      ...storyParagraphChange(pPr, theme),
       ...(mergedStops ? { tabStops: mergedStops } : {}),
       ...(sawPtab ? { ptabAligns } : {}),
       ...(frameXAlign ? { frameXAlign, align: frameXAlign } : {}),
@@ -6311,6 +6710,7 @@ function hfParagraphs(
   while (
     out.length > 1 &&
     out[out.length - 1].runs.length === 0 &&
+    !out[out.length - 1].pPrChangeInfo &&
     !out[out.length - 1].borders &&
     !out[out.length - 1].cells &&
     out.slice(0, -1).some((p) => p.frameXAlign || p.runs.some((r) => r.text.trim()))
@@ -6695,10 +7095,19 @@ function readVmlInset(textbox: XNode, box: HfTextBox): void {
   ]
 }
 
-async function parseNotesPart(zip: JSZip, kind: 'footnote' | 'endnote'): Promise<NoteInfo[]> {
+async function parseNotesPart(zip: JSZip, kind: 'footnote' | 'endnote'): Promise<{
+  notes: NoteInfo[]
+  separator?: Pick<NoteInfo, 'styleId' | 'spacing'>
+}> {
   const file = zip.file(NOTE_PART_PATH[kind])
-  if (!file) return []
-  return parseNotesXml(await file.async('string'), kind)
+  if (!file) return { notes: [] }
+  const xml = await file.async('string')
+  const notes = parseNotesXml(xml, kind)
+  for (const note of notes) {
+    if (note.richParas?.some(p => p.some(r => r.ins || r.del || r.rPrChange)))
+      note.reviewSource = reviewSource(zip,kind+':'+note.id)
+  }
+  return { notes, separator: parseNoteSeparator(xml, kind) }
 }
 
 async function parseSources(zip: JSZip): Promise<SourceInfo[]> {
@@ -6742,6 +7151,7 @@ type ImageMeta = Pick<
   Block,
   | 'imageWidthPx'
   | 'imageHeightPx'
+  | 'imageAlt'
   | 'imageBand'
   | 'imageLeadingText'
   | 'imageLeadingFont'
@@ -6759,6 +7169,7 @@ type ImageMeta = Pick<
   | 'imageZOrder'
   | 'imageOffsetXEmu'
   | 'imageOffsetYEmu'
+  | 'imageRelH'
   | 'imageRelV'
   | 'imageAnchorLocked'
   | 'imagePosH'
@@ -6832,8 +7243,52 @@ function picTransformOf(xml: string): { rotDeg?: number; flipH?: boolean; flipV?
   return out
 }
 
+// Only a single embedded picture in a standalone body paragraph can be
+// selected by the writing tools. Media ids identify bytes, not a drawing.
+// Reserve ids even in tables and unsupported mixed paragraphs, so a duplicate
+// can never redirect a request to a picture that merely shares the same id.
+function bindImageDrawingIds(blocks: Block[], documentXml: string): void {
+  if (!blocks.some(b => b.type === 'image')) return
+  const ids = new Set<string>()
+  const duplicates = new Set<string>()
+  const canonical = (id: string) => id.replace(/^0+(?=\d)/, '')
+  for (const match of documentXml.matchAll(/<wp:docPr\b[^>]*?\sid\s*=\s*["'](\d+)["']/g)) {
+    const key = canonical(match[1])
+    if (ids.has(key)) duplicates.add(key)
+    ids.add(key)
+  }
+  for (const b of blocks) {
+    if (b.type !== 'image' || !b.originalXml || b.sdtShell || b.hidden) continue
+    // Never inherit identity from a nested, expanded or synthetic block.
+    delete b.imageDrawingId
+    const xml = b.originalXml
+    if (xml.match(/<wp:docPr\b/g)?.length !== 1 || xml.match(/<w:drawing\b/g)?.length !== 1 ||
+        xml.match(/<a:blip\b/g)?.length !== 1 || !/<a:blip\b[^>]*\sr:embed=["'][^"']+["']/.test(xml)) continue
+    try {
+      const root = xmlParser.parse(xml) as XNode[]
+      if (root.length !== 1 || nameOf(root[0]) !== 'w:p') continue
+      const content = (n: XNode, props?: string) =>
+        childrenOf(n).filter(c => nameOf(c) ? nameOf(c) !== props : String(c['#text'] ?? '').trim())
+      const runs = content(root[0], 'w:pPr')
+      if (runs.length !== 1 || nameOf(runs[0]) !== 'w:r') continue
+      const drawing = content(runs[0], 'w:rPr')
+      if (drawing.length !== 1 || nameOf(drawing[0]) !== 'w:drawing') continue
+      const shape = content(drawing[0])
+      if (shape.length !== 1 || !['wp:inline', 'wp:anchor'].includes(nameOf(shape[0]) ?? '')) continue
+      const docPr = findChild(shape[0], 'wp:docPr')
+      const id = docPr && attrsOf(docPr).id
+      if (id && /^\d+$/.test(id) && Number(id) <= 4294967295 &&
+          ids.has(canonical(id)) && !duplicates.has(canonical(id))) b.imageDrawingId = id
+    } catch {
+      // A malformed picture must not prevent reading the document.
+    }
+  }
+}
+
 function imageMeta(xml: string): ImageMeta {
   const meta: ImageMeta = {}
+  const alt = runPictureAltOf(xml)
+  if (alt) meta.imageAlt = alt
   const drawingAt = xml.search(/<w:(?:drawing|pict)[\s>]/)
   if (drawingAt >= 0 && /^<w:p[\s>]/.test(xml)) {
     const leadingXml = xml.slice(0, drawingAt)
@@ -6880,8 +7335,8 @@ function imageMeta(xml: string): ImageMeta {
   if (extent) {
     const cx = parseInt(/cx="(\d+)"/.exec(extent)?.[1] ?? '', 10)
     const cy = parseInt(/cy="(\d+)"/.exec(extent)?.[1] ?? '', 10)
-    if (Number.isFinite(cx) && cx > 0) meta.imageWidthPx = Math.round(cx / EMU_PER_PX)
-    if (Number.isFinite(cy) && cy > 0) meta.imageHeightPx = Math.round(cy / EMU_PER_PX)
+    if (Number.isFinite(cx) && cx > 0) meta.imageWidthPx = cx / EMU_PER_PX
+    if (Number.isFinite(cy) && cy > 0) meta.imageHeightPx = cy / EMU_PER_PX
   }
   const jc = /<w:jc w:val="([^"]+)"/.exec(xml)?.[1]
   if (jc === 'center') meta.imageAlign = 'center'
@@ -6986,6 +7441,8 @@ function imageMeta(xml: string): ImageMeta {
     const posVFrom = /<wp:positionV[^>]*relativeFrom="([^"]+)"/.exec(xml)?.[1]
     const alignH = /<wp:align>(left|center|right)<\/wp:align>/.exec(posHBody)?.[1]
     const alignV = /<wp:align>(top|center|bottom)<\/wp:align>/.exec(posVBody)?.[1]
+    if ((posHFrom === 'page' || posHFrom === 'margin') && offsetX !== undefined && !alignH)
+      meta.imageRelH = posHFrom
     if ((posVFrom === 'page' || posVFrom === 'margin') && offsetY !== undefined && !alignV)
       meta.imageRelV = posVFrom
     if (posHFrom === 'margin' && posVFrom === 'margin' && alignH && alignV) {
@@ -7072,8 +7529,12 @@ async function readMediaPartDataUrl(zip: JSZip, partPath: string): Promise<strin
   if (!file) return null
   const mime = await imagePartMime(zip, partPath)
   if (!mime) return null
-  if (isMetafileMime(mime)) return metafileToDataUrl(await file.async('arraybuffer'), mime)
-  if (isTiffMime(mime)) return tiffToDataUrl(await file.async('arraybuffer'))
+  if (isMetafileMime(mime)) {
+    return metafileToDataUrl(await file.async('arraybuffer'), mime, {
+      maxSidePx: MAX_METAFILE_RASTER_PX,
+    })
+  }
+  if (isTiffMime(mime)) return tiffToDataUrlAsync(await file.async('arraybuffer'))
   return mediaPartSrc(zip, file, partPath, mime)
 }
 
@@ -7229,6 +7690,42 @@ async function extractImage(xml: string, ctx: BuildContext): Promise<string | nu
 }
 
 /** resolve a document rel to its zip path ("word/…"), or null for external targets */
+// Adapted from GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0.
+function oleMathTargetOf(frag: string): { rId: string; progId: string } | null {
+  const tag = /<o:OLEObject\b[^>]*>/.exec(frag)?.[0]
+  if (!tag) return null
+  const progId = /\bProgID\s*=\s*["']([^"']+)["']/.exec(tag)?.[1]
+  const rId = /\br:id\s*=\s*["']([^"']+)["']/.exec(tag)?.[1]
+  if (!rId || !isMathTypeProgId(progId)) return null
+  return { rId, progId: progId! }
+}
+
+function displayableOleObject(object: string, ctx: BuildContext): boolean {
+  const target = oleMathTargetOf(object)
+  if (target && ctx.oleMathByRid?.has(target.rId)) return true
+  const rId = /<v:imagedata[^>]*r:id="([^"]+)"/.exec(object)?.[1]
+  return rId !== undefined && ctx.mediaByRid?.has(rId) === true
+}
+
+/** resolve a paragraph's MathType OLE rIds into ctx.oleMathByRid so extractRuns (sync) can build math runs */
+async function resolveOleMath(xml: string, ctx: BuildContext): Promise<void> {
+  if (!xml.includes('<o:OLEObject')) return
+  const map = (ctx.oleMathByRid ??= new Map())
+  for (const m of xml.matchAll(/<o:OLEObject\b[^>]*>/g)) {
+    const target = oleMathTargetOf(m[0])
+    if (!target || map.has(target.rId)) continue
+    const path = relPartPath(ctx, target.rId)
+    const file = path ? ctx.zip.file(path) : null
+    if (!file) continue
+    try {
+      const omml = oleBytesToOmml(await file.async('uint8array'))
+      if (omml) map.set(target.rId, omml)
+    } catch {
+      // Preserve the original object and its preview on a damaged embedded part.
+    }
+  }
+}
+
 function relPartPath(ctx: BuildContext, rId: string | undefined): string | null {
   const rel = rId ? ctx.rels.get(rId) : undefined
   if (!rel || rel.targetMode === 'External') return null
@@ -7494,7 +7991,11 @@ async function extractDiagramDrawing(
     if (!f) return null
     const mime = await imagePartMime(ctx.zip, path)
     if (!mime) return null
-    if (isMetafileMime(mime)) return metafileToDataUrl(await f.async('arraybuffer'), mime)
+    if (isMetafileMime(mime)) {
+      return metafileToDataUrl(await f.async('arraybuffer'), mime, {
+        maxSidePx: MAX_METAFILE_RASTER_PX,
+      })
+    }
     return mediaPartSrc(ctx.zip, f, path, mime)
   }
   const sps: XNode[] = []
@@ -7598,20 +8099,40 @@ async function oleDisplay(
   xml: string,
   ctx: BuildContext,
 ): Promise<
-  Pick<Block, 'imageDataUrl' | 'oleProgId' | 'imageWidthPx' | 'imageHeightPx' | 'imageAlign'>
+  Pick<Block, 'imageDataUrl' | 'oleProgId' | 'imageWidthPx' | 'imageHeightPx' | 'imageAlign' | 'formulaDisplay'>
 > {
   const out: Pick<
     Block,
-    'imageDataUrl' | 'oleProgId' | 'imageWidthPx' | 'imageHeightPx' | 'imageAlign'
+    'imageDataUrl' | 'oleProgId' | 'imageWidthPx' | 'imageHeightPx' | 'imageAlign' | 'formulaDisplay'
   > = {}
   const progId = /<o:OLEObject[^>]*ProgID="([^"]+)"/.exec(xml)?.[1]
   if (progId) out.oleProgId = progId
+  const target = oleMathTargetOf(xml)
+  const omml = target && ctx.oleMathByRid?.get(target.rId)
+  if (omml && (xml.match(/<w:object\b/g) ?? []).length === 1) {
+    const mathml = ommlToMathML(omml)
+    if (mathml) {
+      const align = /<w:jc\b[^>]*\bw:val="([^"]+)"/.exec(xml)?.[1]
+      const size = Number(/<w:sz\b[^>]*\bw:val="(\d+)"/.exec(xml)?.[1])
+      out.formulaDisplay = {
+        omml,
+        mathml,
+        latex: ommlToLatex(omml) ?? undefined,
+        tokens: mathTokens(omml),
+        sizeHalfPoints: size > 0 ? size : normalSizeHalfPoints(ctx),
+        oleAlign: align === 'center' || align === 'right' ? align : 'left',
+      }
+      return out
+    }
+  }
   const path = relPartPath(ctx, /<v:imagedata[^>]*r:id="([^"]+)"/.exec(xml)?.[1])
   const file = path ? ctx.zip.file(path) : null
   if (file && path) {
     const mime = await imagePartMime(ctx.zip, path)
     if (isMetafileMime(mime)) {
-      const converted = await metafileToDataUrl(await file.async('arraybuffer'), mime)
+      const converted = await metafileToDataUrl(await file.async('arraybuffer'), mime, {
+        maxSidePx: MAX_METAFILE_RASTER_PX,
+      })
       if (converted) out.imageDataUrl = converted
     } else if (mime) {
       out.imageDataUrl = await mediaPartSrc(ctx.zip, file, path, mime)

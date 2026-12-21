@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { SubagentUiEntry } from '@shared/types'
 import { useLayoutStore } from '../workspace/layout-store'
 import { collectAllPanes } from '../workspace/layout-model'
-import type { TabTarget } from '../workspace/layout-model'
+import { showSideTool } from '../workspace/desktopGrid'
 
 /**
  * R9 子代理 UI 状态:跨会话聚合列表(侧栏徽标 + 主视图)+ 单代理详情轮询
@@ -68,20 +68,7 @@ export function startSubagentsPolling(intervalMs = 2000): () => void {
  * 3. 否则在聚焦 pane 的**右侧分屏**打开——点击子代理即右侧实时看到它在做什么。
  */
 export function openSubagentPane(sessionId: string, agentId: string): void {
-  const store = useLayoutStore.getState()
-  const target: TabTarget = { kind: 'subagent', sessionId, agentId }
-  const panes = collectAllPanes(store.layout.root)
-
-  const host = panes.find((p) => p.tabs.some((t) => t.target.kind === 'subagent'))
-  if (host) {
-    store.openTab(target, { paneId: host.id })
-    return
-  }
-
-  const focused = panes.find((p) => p.id === store.layout.focusedPaneId) ?? panes[0]
-  if (!focused || store.splitPane(focused.id, 'right', { target }) === null) {
-    store.openTab(target) // 无 pane 或分屏失败兜底：当前 pane 开 tab
-  }
+  showSideTool({kind:'subagent', sessionId, agentId})
 }
 
 /** 从工具调用/结果中解析 agent_id(spawn 结果 JSON / *_agent 参数 target)。 */

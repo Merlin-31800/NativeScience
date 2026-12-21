@@ -238,6 +238,9 @@ function parseNumberingLevel(lvlNode: XNode): NumberingLevel {
   if (lvlJc === 'right' || lvlJc === 'end') level.lvlJc = 'right'
   else if (lvlJc === 'center') level.lvlJc = 'center'
   const lvlPPr = findChild(lvlNode, 'w:pPr')
+  const tabs = lvlPPr ? findChild(lvlPPr, 'w:tabs') : undefined
+  const tabPos = tabs ? parseInt(attrsOf(findChild(tabs, 'w:tab') ?? {})['w:pos'] ?? '', 10) : NaN
+  if (Number.isFinite(tabPos)) level.tabStop = tabPos
   const ind = lvlPPr ? findChild(lvlPPr, 'w:ind') : undefined
   if (ind) {
     const attrs = attrsOf(ind)

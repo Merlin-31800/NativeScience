@@ -385,7 +385,9 @@ function applyPen(ctx, state) {
     return;
   }
   ctx.strokeStyle = rop2TransformColor(state.penColor, paint.colorTransform);
-  ctx.lineWidth = Math.max(state.penWidth, 1);
+  // Pen width is in logical units; the canvas is drawn at devScale px per unit (a 0/1
+  // hairline stays one device pixel, which GDI renders as one *device* pixel too)
+  ctx.lineWidth = Math.max(state.penWidth * (state.devScale ?? 1), 1);
   switch (state.penStyle) {
     case 1:
       ctx.setLineDash([8, 4]);
@@ -453,6 +455,50 @@ function mapFontFamily(face, map) {
   // browser picks its default (serif) — CJK Office text came out in Mincho/Song
   return `"${resolved.replace(/["\\]/g, "")}", sans-serif`;
 }
+// Windows GDI vertical text metrics per em (usWinAscent / usWinDescent) for faces whose
+// canvas substitute measures differently: TA_TOP/TA_BOTTOM text is placed by tmAscent /
+// tmDescent, and e.g. Yu Gothic's winAscent is 1.29 em while its hhea ascent (what the
+// canvas 'top' baseline uses) is 0.88 em — GDI text sat a third of a row too high.
+var GDI_FONT_METRICS = new Map([
+  ["yu gothic", [1.292, 0.306]],
+  ["yu gothic ui", [1.292, 0.306]],
+  ["yu gothic medium", [1.306, 0.345]],
+  ["yu gothic light", [1.292, 0.306]],
+  ["\u6e38\u30b4\u30b7\u30c3\u30af", [1.292, 0.306]],
+  ["\u6e38\u30b4\u30b7\u30c3\u30af medium", [1.306, 0.345]],
+  ["\u6e38\u30b4\u30b7\u30c3\u30af light", [1.292, 0.306]],
+  ["yu mincho", [1.295, 0.367]],
+  ["\u6e38\u660e\u671d", [1.295, 0.367]],
+  ["meiryo", [1.07, 0.234]],
+  ["meiryo ui", [1.07, 0.234]],
+  ["\u30e1\u30a4\u30ea\u30aa", [1.07, 0.234]],
+  ["ms pgothic", [0.859, 0.141]],
+  ["ms gothic", [0.859, 0.141]],
+  ["ms ui gothic", [0.859, 0.141]],
+  ["ms pmincho", [0.859, 0.141]],
+  ["ms mincho", [0.859, 0.141]],
+  ["ms p\u30b4\u30b7\u30c3\u30af", [0.859, 0.141]],
+  ["ms \u30b4\u30b7\u30c3\u30af", [0.859, 0.141]],
+  ["ms p\u660e\u671d", [0.859, 0.141]],
+  ["ms \u660e\u671d", [0.859, 0.141]],
+  ["malgun gothic", [1.087, 0.274]],
+  ["\ub9d1\uc740 \uace0\ub515", [1.087, 0.274]],
+  ["microsoft yahei", [1.058, 0.262]],
+  ["microsoft yahei ui", [1.058, 0.262]],
+  ["\u5fae\u8f6f\u96c5\u9ed1", [1.058, 0.262]],
+  ["microsoft jhenghei", [1.058, 0.262]],
+  ["\u5fae\u8edf\u6b63\u9ed1\u9ad4", [1.058, 0.262]],
+  ["simsun", [0.859, 0.141]],
+  ["\u5b8b\u4f53", [0.859, 0.141]],
+  ["simhei", [0.859, 0.141]],
+  ["\u9ed1\u4f53", [0.859, 0.141]],
+  ["segoe ui", [1.079, 0.251]],
+]);
+function gdiFontMetrics(face) {
+  // NFKC folds the fullwidth Latin of localized MS face names (\uff2d\uff33 \uff30...) to ASCII
+  const key = (face || "").replace(/[\u0000-\u001F\u007F]/g, "").normalize("NFKC").trim().toLowerCase();
+  return GDI_FONT_METRICS.get(key) ?? null;
+}
 function fontSizePx(state, scale = 1) {
   return Math.max(Math.abs(state.fontHeight) * Math.abs(scale || 1), 8);
 }
@@ -465,9 +511,84 @@ function applyFont(ctx, state, scale = 1) {
   ctx.font = `${italic}${weightPart}${size}px ${family}`;
 }
 var SYMBOL_FONT_RE = /^(wingdings|webdings|symbol$|monotype sorts|zapf ?dingbats|marlett)/i;
-function mapSymbolText(family, text) {
+// WMF strings are byte strings in the writer's ANSI code page. CJK MathType/
+// Office previews carry GBK / Shift_JIS / Big5 / EUC-KR bytes with charset 0
+// and a code-page-encoded facename, so the code page is taken from the
+// LOGFONT charset when set and otherwise inferred from the facename bytes.
+var WMF_CHARSET_CODEPAGE = { 128: "shift_jis", 129: "euc-kr", 134: "gbk", 136: "big5" };
+var BIG5_FACES = /\u7d30\u660e\u9ad4|\u6a19\u6977\u9ad4|\u5fae\u8edf\u6b63\u9ed1\u9ad4|\u83ef\u5eb7/;
+function decodeBytes(label, bytes) {
+  try {
+    return new TextDecoder(label, { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+function detectWmfCodepage(charset, faceBytes) {
+  const byCharset = WMF_CHARSET_CODEPAGE[charset];
+  if (byCharset) return byCharset;
+  if (!faceBytes.some((b) => b >= 128)) return null;
+  const sjis = decodeBytes("shift_jis", faceBytes);
+  if (sjis && /[\u3040-\u30ff\uff01-\uff5e]/.test(sjis)) return "shift_jis";
+  const kr = decodeBytes("euc-kr", faceBytes);
+  if (kr && /[\uac00-\ud7af]/.test(kr)) return "euc-kr";
+  const big5 = decodeBytes("big5", faceBytes);
+  if (big5 && BIG5_FACES.test(big5)) return "big5";
+  return decodeBytes("gbk", faceBytes) ? "gbk" : null;
+}
+function isDbcsLead(label, b) {
+  if (label === "shift_jis") return b >= 129 && b <= 159 || b >= 224 && b <= 252;
+  return b >= 129 && b <= 254;
+}
+// byte string -> { text, units } where units[i] is the byte count of glyph i,
+// so a per-byte Dx array can be folded back to one advance per glyph
+function decodeWmfText(bytes, codepage) {
+  const units = [];
+  if (!codepage) {
+    let text = "";
+    for (let i = 0; i < bytes.length; i++) {
+      text += String.fromCharCode(bytes[i]);
+      units.push(1);
+    }
+    return { text, units };
+  }
+  const decoder = new TextDecoder(codepage);
+  let text = "";
+  for (let i = 0; i < bytes.length; ) {
+    const n = isDbcsLead(codepage, bytes[i]) && i + 1 < bytes.length ? 2 : 1;
+    text += n === 1 && bytes[i] < 128 ? String.fromCharCode(bytes[i]) : decoder.decode(bytes.subarray(i, i + n));
+    units.push(n);
+    i += n;
+  }
+  return { text, units };
+}
+// NUL-terminated at most nChars bytes
+function wmfStringBytes(view, start, nChars) {
+  let n = 0;
+  while (n < nChars && view.getUint8(start + n) !== 0) n++;
+  return new Uint8Array(view.buffer, view.byteOffset + start, n);
+}
+function foldDx(dx, units) {
+  if (!dx) return null;
+  const out = [];
+  let at = 0;
+  for (const n of units) {
+    let sum = 0;
+    for (let k = 0; k < n; k++) sum += dx[at + k] ?? 0;
+    out.push(sum);
+    at += n;
+  }
+  return out;
+}
+function mapSymbolText(family, text, symbolTextMap) {
   if (!SYMBOL_FONT_RE.test((family || "").trim())) {
     return text;
+  }
+  // a host-supplied Unicode decode beats the U+F0xx PUA form, which only
+  // renders where the legacy symbol face itself is installed (Windows)
+  const decoded = symbolTextMap ? symbolTextMap(family, text) : null;
+  if (decoded !== null && decoded !== void 0) {
+    return decoded;
   }
   let out = "";
   for (let i = 0; i < text.length; i++) {
@@ -507,25 +628,44 @@ function dibAverageColor(view, off, end) {
     return "#c0c0c0";
   }
 }
-function drawWmfText(ctx, state, text, x, y) {
-  const mapped = mapSymbolText(state.fontFamily, text);
+function drawWmfText(ctx, state, text, x, y, dx = null) {
+  const mapped = mapSymbolText(state.fontFamily, text, state.symbolTextMap);
   const align = state.textAlign || 0;
   const prevAlign = ctx.textAlign;
   const prevBaseline = ctx.textBaseline;
-  ctx.textAlign = (align & 6) === 6 ? "center" : align & 2 ? "right" : "left";
+  const hAlign = (align & 6) === 6 ? "center" : align & 2 ? "right" : "left";
+  ctx.textAlign = hAlign;
   ctx.textBaseline = (align & 24) === 24 ? "alphabetic" : align & 8 ? "bottom" : "top";
   const esc = state.fontEscapement || 0;
+  // Dx (device px per glyph) keeps the writer's spacing: MathType previews
+  // interleave runs of different fonts/sizes ("Axb" + "=" between x and b)
+  // and rely on the advances, not the substitute font's widths (genoffice#2489).
+  const width = dx ? dx.reduce((a, b) => a + b, 0) : ctx.measureText(mapped).width;
+  const drawRun = (ox, oy) => {
+    if (!dx) {
+      ctx.fillText(mapped, ox, oy);
+      return;
+    }
+    ctx.textAlign = "left";
+    let gx = hAlign === "center" ? ox - width / 2 : hAlign === "right" ? ox - width : ox;
+    const glyphs = Array.from(mapped);
+    for (let i = 0; i < glyphs.length; i++) {
+      ctx.fillText(glyphs[i], gx, oy);
+      gx += dx[i] ?? 0;
+    }
+  };
   if (esc) {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(-esc / 10 * Math.PI / 180);
-    ctx.fillText(mapped, 0, 0);
+    drawRun(0, 0);
     ctx.restore();
   } else {
-    ctx.fillText(mapped, x, y);
+    drawRun(x, y);
   }
   ctx.textAlign = prevAlign;
   ctx.textBaseline = prevBaseline;
+  return width;
 }
 function drawTextDecorations(ctx, state, x, y, width, scale = 1) {
   if (!state.fontUnderline && !state.fontStrikeOut) {
@@ -713,11 +853,13 @@ function emfFrameDeviceBounds(header) {
     pxH: Math.max(1, Math.round(frameH / 2540 * 96))
   };
 }
-// bounds match the frame within 5% per edge: keep the established bounds
-// mapping (identical result, no pixel churn on well-formed files)
+// bounds match the frame within 1% per edge: keep the established bounds
+// mapping (identical result, no pixel churn on well-formed files). Anything
+// beyond that follows the frame like Office does — an Excel table whose drawn
+// bounds ran 3% past the frame was shrunk to fit instead of being clipped.
 function emfBoundsCoverFrame(bounds, frameRect) {
-  const tolX = (frameRect.right - frameRect.left) * 0.05;
-  const tolY = (frameRect.bottom - frameRect.top) * 0.05;
+  const tolX = (frameRect.right - frameRect.left) * 0.01;
+  const tolY = (frameRect.bottom - frameRect.top) * 0.01;
   return Math.abs(bounds.left - frameRect.left) <= tolX && Math.abs(bounds.right - frameRect.right) <= tolX && Math.abs(bounds.top - frameRect.top) <= tolY && Math.abs(bounds.bottom - frameRect.bottom) <= tolY;
 }
 function getRenderableEmfBounds(header) {
@@ -1571,9 +1713,18 @@ function handleExtTextOutW(rCtx, offset, dataOff, recSize) {
     const refY = view.getInt32(dataOff + 32, true);
     const nChars = view.getUint32(dataOff + 36, true);
     const offString = view.getUint32(dataOff + 40, true);
+    const options = view.getUint32(dataOff + 44, true);
+    const rcL = view.getInt32(dataOff + 48, true);
+    const rcT = view.getInt32(dataOff + 52, true);
+    const rcR = view.getInt32(dataOff + 56, true);
+    const rcB = view.getInt32(dataOff + 60, true);
+    const offDx = view.getUint32(dataOff + 64, true);
     const maxOffset = view.byteLength;
     if (nChars > 0 && offString > 0 && offset + offString + nChars * 2 <= maxOffset) {
-      const text = readUtf16LE(view, offset + offString, nChars);
+      const rawText = readUtf16LE(view, offset + offString, nChars);
+      const text = mapSymbolText(state.fontFamily, rawText, state.symbolTextMap);
+      // a symbol remap may turn a BMP byte-glyph into a non-BMP character; Dx stays one per source glyph
+      const remapped = text !== rawText;
       if (text.length > 0) {
         const fontScale = Math.abs(gmh(rCtx, 1));
         applyFont(ctx, state, fontScale);
@@ -1583,20 +1734,101 @@ function handleExtTextOutW(rCtx, offset, dataOff, recSize) {
         const hAlign = state.textAlign & 6;
         const alignHoriz = hAlign === 6 ? "center" : hAlign === 2 ? "right" : "left";
         ctx.textBaseline = alignBaseline;
-        ctx.textAlign = alignHoriz;
-        if (state.bkMode === 2) {
-          const measured = ctx.measureText(text);
-          const bgH = fontSizePx(state, fontScale);
+        // Known Windows faces: place TA_TOP/TA_BOTTOM text by GDI's tmAscent/tmDescent
+        // instead of the substitute font's canvas metrics
+        const gdiMetrics = alignBaseline === "alphabetic" ? null : gdiFontMetrics(state.fontFamily);
+        let baselineShift = 0;
+        if (gdiMetrics) {
+          const em = fontSizePx(state, fontScale);
+          baselineShift = alignBaseline === "top" ? gdiMetrics[0] * em : -gdiMetrics[1] * em;
+          ctx.textBaseline = "alphabetic";
+        }
+        // GDI places every glyph by the record's Dx advances (logical units), so the text
+        // keeps the writer's metrics even when the face is substituted; ETO_PDY (0x2000)
+        // interleaves y offsets. TA_UPDATECP (1) draws at the current position and moves it.
+        const pdy = (options & 8192) !== 0;
+        const dxCount = nChars * (pdy ? 2 : 1);
+        let dx = null;
+        let dy = null;
+        if (offDx > 0 && offset + offDx + dxCount * 4 <= maxOffset) {
+          dx = new Array(nChars);
+          if (pdy) dy = new Array(nChars);
+          for (let i = 0; i < nChars; i++) {
+            dx[i] = view.getInt32(offset + offDx + i * (pdy ? 8 : 4), true);
+            if (dy) dy[i] = view.getInt32(offset + offDx + i * 8 + 4, true);
+          }
+        }
+        const updateCp = (state.textAlign & 1) !== 0;
+        const logX = updateCp ? state.curX : refX;
+        const logY = updateCp ? state.curY : refY;
+        const baseX = gmx(rCtx, logX);
+        const baseY = gmy(rCtx, logY) + baselineShift;
+        const totalW = dx ? gmw(rCtx, dx.reduce((a, b) => a + b, 0)) : ctx.measureText(text).width;
+        const startX = alignHoriz === "center" ? baseX - totalW / 2 : alignHoriz === "right" ? baseX - totalW : baseX;
+        const bgH = fontSizePx(state, fontScale);
+        const clipped = (options & 4) !== 0 && rcR > rcL && rcB > rcT;
+        if (clipped) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(gmx(rCtx, rcL), gmy(rCtx, rcT), gmw(rCtx, rcR - rcL), gmh(rCtx, rcB - rcT));
+          ctx.clip();
+        }
+        if ((options & 2) !== 0 && rcR > rcL && rcB > rcT) {
           ctx.fillStyle = state.bkColor;
-          ctx.fillRect(gmx(rCtx, refX), gmy(rCtx, refY) - bgH, measured.width, bgH);
+          ctx.fillRect(gmx(rCtx, rcL), gmy(rCtx, rcT), gmw(rCtx, rcR - rcL), gmh(rCtx, rcB - rcT));
+          ctx.fillStyle = state.textColor;
+        } else if (state.bkMode === 2) {
+          const top = gdiMetrics
+            ? baseY - gdiMetrics[0] * bgH
+            : alignBaseline === "top"
+              ? baseY
+              : alignBaseline === "bottom"
+                ? baseY - bgH
+                : baseY - bgH * 0.8;
+          ctx.fillStyle = state.bkColor;
+          ctx.fillRect(startX, top, totalW, bgH);
           ctx.fillStyle = state.textColor;
         }
-        ctx.fillText(text, gmx(rCtx, refX), gmy(rCtx, refY));
+        if (dx) {
+          ctx.textAlign = "left";
+          let x = startX;
+          let y = baseY;
+          if (remapped) {
+            const glyphs = Array.from(text);
+            for (let i = 0; i < glyphs.length; i++) {
+              ctx.fillText(glyphs[i], x, y);
+              x += gmw(rCtx, dx[i] ?? 0);
+              if (dy) y += gmh(rCtx, dy[i] ?? 0);
+            }
+          } else {
+            for (let i = 0; i < text.length; i++) {
+              const code = text.charCodeAt(i);
+              // a surrogate pair is one glyph: draw both units together, advance by both dx
+              if (code >= 55296 && code <= 56319 && i + 1 < text.length) {
+                ctx.fillText(text.slice(i, i + 2), x, y);
+                x += gmw(rCtx, (dx[i] ?? 0) + (dx[i + 1] ?? 0));
+                if (dy) y += gmh(rCtx, (dy[i] ?? 0) + (dy[i + 1] ?? 0));
+                i++;
+                continue;
+              }
+              ctx.fillText(text[i], x, y);
+              x += gmw(rCtx, dx[i] ?? 0);
+              if (dy) y += gmh(rCtx, dy[i] ?? 0);
+            }
+          }
+        } else {
+          ctx.textAlign = alignHoriz;
+          ctx.fillText(text, baseX, baseY);
+        }
+        if (clipped) ctx.restore();
         if (state.fontUnderline || state.fontStrikeOut) {
-          const w = ctx.measureText(text).width;
-          const baseX = gmx(rCtx, refX);
-          const startX = alignHoriz === "center" ? baseX - w / 2 : alignHoriz === "right" ? baseX - w : baseX;
-          drawTextDecorations(ctx, state, startX, gmy(rCtx, refY), w, fontScale);
+          drawTextDecorations(ctx, state, startX, baseY, totalW, fontScale);
+        }
+        if (updateCp) {
+          // without Dx the current point still moves by the text extent (back in logical units)
+          const unitPx = gmw(rCtx, 1);
+          state.curX += dx ? dx.reduce((a, b) => a + b, 0) : unitPx ? totalW / unitPx : 0;
+          if (dy) state.curY += dy.reduce((a, b) => a + b, 0);
         }
       }
     }
@@ -2354,7 +2586,21 @@ function handleEmfObjectRecord(rCtx, recType, dataOff, recSize) {
             const temp = createTempCanvas(imageData.width, imageData.height);
             if (temp) {
               temp.ctx.putImageData(imageData, 0, 0);
-              pattern = rCtx.ctx.createPattern(temp.canvas, "repeat") ?? null;
+              // GDI tiles a pattern brush in device pixels (one tile pixel per logical unit),
+              // so the tile is blown up to the canvas scale without smoothing: an 8x8
+              // checkerboard stays a dotted border instead of averaging to grey once the
+              // picture is fitted to the slide.
+              const k = Math.max(1, Math.round(Math.min(rCtx.sx, rCtx.sy)));
+              let tile = temp.canvas;
+              if (k > 1) {
+                const big = createTempCanvas(imageData.width * k, imageData.height * k);
+                if (big) {
+                  big.ctx.imageSmoothingEnabled = false;
+                  big.ctx.drawImage(temp.canvas, 0, 0, imageData.width * k, imageData.height * k);
+                  tile = big.canvas;
+                }
+              }
+              pattern = rCtx.ctx.createPattern(tile, "repeat") ?? null;
             }
           }
           color = dibAverageColor(view, recStart + offBmi, recStart + offBits + cbBits);
@@ -4659,7 +4905,7 @@ function replayEmfRecords(view, ctx, bounds, canvasW, canvasH, dpiScale = 1, rep
     ctx,
     view,
     objectTable: /* @__PURE__ */ new Map(),
-    state: { ...defaultState(), fontFamilyMap: replayOptions.fontFamilyMap },
+    state: { ...defaultState(), fontFamilyMap: replayOptions.fontFamilyMap, symbolTextMap: replayOptions.symbolTextMap, devScale: Math.min(sx, sy) },
     stateStack: [],
     inPath: false,
     // Defaults form an identity window->viewport mapping in device space, so
@@ -5074,14 +5320,7 @@ function handleWmfDrawRecord(wCtx, recType, offset, dataOff, recSize) {
       if (recSize >= 12) {
         const nChars = view.getInt16(dataOff, true);
         if (nChars > 0 && dataOff + 2 + nChars <= offset + recSize) {
-          let text = "";
-          for (let i = 0; i < nChars; i++) {
-            const ch = view.getUint8(dataOff + 2 + i);
-            if (ch === 0) {
-              break;
-            }
-            text += String.fromCharCode(ch);
-          }
+          const { text } = decodeWmfText(wmfStringBytes(view, dataOff + 2, nChars), state.codepage);
           const strBytes = nChars + nChars % 2;
           const txOff = dataOff + 2 + strBytes;
           if (txOff + 4 <= offset + recSize) {
@@ -5089,7 +5328,19 @@ function handleWmfDrawRecord(wCtx, recType, offset, dataOff, recSize) {
             const txCoord = view.getInt16(txOff + 2, true);
             applyFont(ctx, state, Math.abs(mh(1)));
             ctx.fillStyle = state.textColor;
-            drawWmfText(ctx, state, text, mx(txCoord), my(ty2));
+            // TA_UPDATECP (1) ignores the record coords and draws at — then
+            // advances — the current position. MathType OLE previews place
+            // every run with MOVETO + a zero-coord ExtTextOut/TextOut, so the
+            // record path stacks all of them at the origin (genoffice#2316).
+            if ((state.textAlign & 1) !== 0) {
+              const advance = drawWmfText(ctx, state, text, mx(state.curX), my(state.curY));
+              const unit = mx(1) - mx(0);
+              if (advance > 0 && unit !== 0) {
+                state.curX += advance / unit;
+              }
+            } else {
+              drawWmfText(ctx, state, text, mx(txCoord), my(ty2));
+            }
           }
         }
       }
@@ -5102,17 +5353,28 @@ function handleWmfDrawRecord(wCtx, recType, offset, dataOff, recSize) {
         const hasClipRect = (view.getUint16(dataOff + 6, true) & 4) !== 0;
         const stringOff = dataOff + 8 + (hasClipRect ? 8 : 0);
         if (nChars > 0 && stringOff + nChars <= offset + recSize) {
-          let text = "";
-          for (let i = 0; i < nChars; i++) {
-            const ch = view.getUint8(stringOff + i);
-            if (ch === 0) {
-              break;
-            }
-            text += String.fromCharCode(ch);
+          const bytes = wmfStringBytes(view, stringOff, nChars);
+          const { text, units } = decodeWmfText(bytes, state.codepage);
+          // optional Dx array (one int16 logical advance per byte) follows the even-padded string
+          const dxOff = stringOff + nChars + nChars % 2;
+          let dx = null;
+          if (dxOff + nChars * 2 <= offset + recSize) {
+            dx = new Array(bytes.length);
+            for (let i = 0; i < bytes.length; i++) dx[i] = mw(view.getInt16(dxOff + i * 2, true));
+            dx = foldDx(dx, units);
           }
           applyFont(ctx, state, Math.abs(mh(1)));
           ctx.fillStyle = state.textColor;
-          drawWmfText(ctx, state, text, mx(txCoord), my(ty2));
+          // same TA_UPDATECP semantics as META_TEXTOUT above
+          if ((state.textAlign & 1) !== 0) {
+            const advance = drawWmfText(ctx, state, text, mx(state.curX), my(state.curY), dx);
+            const unit = mx(1) - mx(0);
+            if (advance > 0 && unit !== 0) {
+              state.curX += advance / unit;
+            }
+          } else {
+            drawWmfText(ctx, state, text, mx(txCoord), my(ty2), dx);
+          }
         }
       }
       return true;
@@ -5157,6 +5419,13 @@ function replayWmfRecords(view, ctx, header, canvasW, canvasH, replayOptions = {
   const windowOrg = { x: header.boundsLeft, y: header.boundsTop };
   const windowExt = { cx: logicalW, cy: logicalH };
   const coord = createWmfCoord(windowOrg, windowExt, canvasW, canvasH);
+  // Pen widths are logical units too, so they follow the same window->canvas scale
+  const syncDevScale = () => {
+    state.devScale = Math.min(
+      canvasW / Math.abs(windowExt.cx || 1),
+      canvasH / Math.abs(windowExt.cy || 1)
+    );
+  };
   const objectTable = /* @__PURE__ */ new Map();
   const allocObjectSlot = () => {
     let slot = 0;
@@ -5165,7 +5434,8 @@ function replayWmfRecords(view, ctx, header, canvasW, canvasH, replayOptions = {
     }
     return slot;
   };
-  const state = { ...defaultState(), fontFamilyMap: replayOptions.fontFamilyMap };
+  const state = { ...defaultState(), fontFamilyMap: replayOptions.fontFamilyMap, symbolTextMap: replayOptions.symbolTextMap };
+  syncDevScale();
   const stateStack = [];
   const wCtx = { view, ctx, state, coord };
   let offset = header.headerSize;
@@ -5199,6 +5469,7 @@ function replayWmfRecords(view, ctx, header, canvasW, canvasH, replayOptions = {
         if (recSize >= 10) {
           windowExt.cy = view.getInt16(dataOff, true);
           windowExt.cx = view.getInt16(dataOff + 2, true);
+          syncDevScale();
         }
         break;
       case META_SAVEDC:
@@ -5283,17 +5554,21 @@ function replayWmfRecords(view, ctx, header, canvasW, canvasH, replayOptions = {
           // LOGFONT16: Height(2) Width(2) Escapement(2) Orientation(2) Weight(2)
           // Italic/Underline/StrikeOut/CharSet/OutPrec/ClipPrec/Quality/PitchAndFamily(1 each)
           // FaceName at +18 (not +14, which lands in the precision/quality bytes)
-          let family = "";
+          const faceBytes = [];
           for (let i = 0; i < 32 && dataOff + 18 + i < offset + recSize; i++) {
             const ch = view.getUint8(dataOff + 18 + i);
             if (ch === 0) {
               break;
             }
-            family += String.fromCharCode(ch);
+            faceBytes.push(ch);
           }
+          const face = Uint8Array.from(faceBytes);
+          const codepage = detectWmfCodepage(view.getUint8(dataOff + 13), face);
+          const family = decodeWmfText(face, codepage).text;
           const slot = allocObjectSlot();
           objectTable.set(slot, {
             kind: "font",
+            codepage,
             height: Math.abs(view.getInt16(dataOff, true)),
             escapement: view.getInt16(dataOff + 4, true),
             weight: view.getInt16(dataOff + 8, true),
@@ -5326,6 +5601,7 @@ function replayWmfRecords(view, ctx, header, canvasW, canvasH, replayOptions = {
                 state.fontStrikeOut = obj.strikeOut;
                 state.fontFamily = obj.family;
                 state.fontEscapement = obj.escapement || 0;
+                state.codepage = obj.codepage || null;
                 break;
             }
           }
@@ -5433,7 +5709,8 @@ async function convertEmfToDataUrl(buffer, options, recursionDepth = 0) {
   const replayOptions = {
     maxRecords: opts.maxRecords,
     maxRecordsEmfPlus: opts.maxRecords,
-    fontFamilyMap: opts.fontFamilyMap
+    fontFamilyMap: opts.fontFamilyMap,
+    symbolTextMap: opts.symbolTextMap
   };
   try {
     emfLog("=== convertEmfToDataUrl START ===");
@@ -5527,7 +5804,8 @@ async function convertWmfToDataUrl(buffer, options, recursionDepth = 0) {
   const effectiveMaxHeight = opts.maxHeight;
   const replayOptions = {
     maxRecords: opts.maxRecords,
-    fontFamilyMap: opts.fontFamilyMap
+    fontFamilyMap: opts.fontFamilyMap,
+    symbolTextMap: opts.symbolTextMap
   };
   try {
     emfLog(

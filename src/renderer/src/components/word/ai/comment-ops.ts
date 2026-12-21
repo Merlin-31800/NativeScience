@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc. Apache-2.0.
+// Native Science DW-001: keep comment marks off pending deletions.
 /**
  * Anchor resolution for the add_comment tool: a block index plus an optional
  * exact text match inside that block, turned into a document range the
@@ -95,8 +97,9 @@ function posOfOffset(segments: Segment[], off: number, end = false): number | nu
 export function resolveCommentAnchor(editor: Editor, input: CommentAnchorInput): AnchorResolution {
   const doc = editor.state.doc
   const count = doc.childCount
-  const index = Number(input.blockIndex)
-  if (!Number.isInteger(index) || index < 0 || index >= count) {
+  // Never coerce null, false or an empty string to a valid anchor in block zero.
+  const index = input.blockIndex
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= count) {
     return {
       error: `blockIndex must be an integer between 0 and ${count - 1} (the document has ${count} blocks)`,
     }
@@ -121,13 +124,24 @@ export function resolveCommentAnchor(editor: Editor, input: CommentAnchorInput):
       error: `block ${index} (${block.type.name}) has no text to anchor a comment to; pick a block with text`,
     }
   }
+  // Matching hides deleted runs, but a single Word range covers everything
+  // between its endpoints. Never attach a mark to an unquoted deletion.
+  function range(from: number, to: number, excerpt: string): AnchorResolution {
+    let deleted = false
+    doc.nodesBetween(from, to, (node) => {
+      if (node.attrs.blockRevision?.kind === 'del' || node.marks.some((m) => m.type.name === 'del')) {
+        deleted = true
+      }
+      return !deleted
+    })
+    if (deleted) {
+      return { error: 'the comment range includes a pending deletion; choose a contiguous live span' }
+    }
+    return { from, to, excerpt }
+  }
   if (noText) {
     const last = runs[runs.length - 1]!
-    return {
-      from: runs[0]!.pos,
-      to: last.pos + (last.textEnd - last.textStart),
-      excerpt: liveText(anchorBlock.node),
-    }
+    return range(runs[0]!.pos, last.pos + (last.textEnd - last.textStart), liveText(anchorBlock.node))
   }
   if (typeof input.text !== 'string') return { error: 'text must be a string' }
   if (!block.isTextblock) {
@@ -143,8 +157,11 @@ export function resolveCommentAnchor(editor: Editor, input: CommentAnchorInput):
       error: `block ${index} does not contain "${clipText(needle)}"; text must match exactly`,
     }
   }
-  const occurrence = input.occurrence === undefined ? undefined : Number(input.occurrence)
-  if (occurrence !== undefined && (!Number.isInteger(occurrence) || occurrence < 1)) {
+  const occurrence = input.occurrence
+  if (
+    occurrence !== undefined &&
+    (typeof occurrence !== 'number' || !Number.isInteger(occurrence) || occurrence < 1)
+  ) {
     return { error: 'occurrence must be a positive integer (1 = first match)' }
   }
   if (hits.length > 1 && occurrence === undefined) {
@@ -166,7 +183,7 @@ export function resolveCommentAnchor(editor: Editor, input: CommentAnchorInput):
       error: `"${clipText(needle)}" overlaps an inline object (formula or ruby); anchor to plain text`,
     }
   }
-  return { from, to, excerpt: needle }
+  return range(from, to, needle)
 }
 
 /** Replies of a thread root, in file order. */

@@ -1,0 +1,35 @@
+  assert(!await read('!!document.querySelector("[data-word-host]")'))
+  await click('[data-testid^="composer-drop-"] textarea')
+  await wc.insertText(info.prompt);await wait(210);await shot('draft')
+  const start=performance.now()
+  await click('button[title="发送"]')
+  const decisions=[]
+  for(let i=0;i<140;i++){
+    const state=events(), issued=state.filter(e=>e.kind==='issued').at(-1)
+    if(state.some(s=>s.kind==='stop')){
+      const receipts=state.filter(s=>s.kind==='receipt')
+      const edited=receipts.some(s=>s.output==='applied'||s.output.startsWith('Created DOCX')||s.output.includes('"status":"applied"'))
+      const created=issued?.name==='docx_create'
+      const visible=await read("document.body.innerText.includes('DW001-END')")
+      if(!visible && !created){await wait(125);continue}
+      if(!edited)await wait(450)
+      const doc=await read('(()=>{const a=window.__aidocs,e=a?.editor;return {name:a?.getFilePath?.()?.split(/[\\\\/]/).pop(),text:e?.getText(),rendered:!!document.querySelector("[data-word-host] .ProseMirror")?.offsetWidth,dirty:a?.hasUnsavedChanges?.(),pane:!!document.querySelector("[data-word-host]")}})()')
+      if(edited && (!doc.rendered||doc.name!=='size.docx'||doc.dirty)){await wait(125);continue}
+      if(!edited)assert(!doc.pane,'read or denied call opened a Word tab')
+      await read('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+      const elapsedMs=performance.now()-start
+      await shot('result')
+      return {decisions,elapsedMs,doc,visible}
+    }
+    if(i===10 || i===65)await shot('progress'+i)
+    if(issued && !decisions.includes(issued.toolCallId) && await read('!!document.querySelector("[data-testid=agent-permission-card]")?.offsetWidth')){
+      await shot('approval'+issued.step)
+      decisions.push(issued.toolCallId)
+      await click(id('approval-option-allow'))
+      if(await read('!!document.querySelector("[data-testid=approval-confirm]")?.offsetWidth'))await click(id('approval-confirm'))
+    }
+    await wait(120)
+  }
+  throw Error('missing final chat response')
+ }catch(e){await shot('failed');throw e}
+}

@@ -2,8 +2,11 @@
  * w:altChunk import (display only). The chunk part stays untouched in the
  * package and is re-emitted verbatim on save; the host converts HTML / MHT
  * to a docx with the html2docx chain (needs a browser), which the parser
- * then reads like any other document. A .docx chunk is parsed directly.
+ * then reads like any other document. Without the host, static text and
+ * basic tables use an inert preview. A .docx chunk is parsed directly.
  */
+import { internalTarget } from './package-integrity'
+import { staticHtmlChunkDocx } from './static-html-chunk'
 import type JSZip from 'jszip'
 import type { RelInfo } from './parse-xml-text'
 
@@ -224,32 +227,42 @@ export function decodeMhtToHtml(bytes: Uint8Array): string | null {
   return html
 }
 
-export function altChunkPartPath(rels: Map<string, RelInfo>, rId: string): string | null {
+export function altChunkPartPath(
+  rels: Map<string, RelInfo>,
+  rId: string,
+  source = 'word/document.xml',
+): string | null {
   const rel = rels.get(rId)
-  if (!rel || rel.targetMode === 'External' || !ALT_CHUNK_REL.test(rel.type)) return null
-  const path = rel.target.startsWith('/') ? rel.target.slice(1) : `word/${rel.target}`
-  return path.replace(/^word\/\.\.\//, '')
+  if (!rel || !ALT_CHUNK_REL.test(rel.type)) return null
+  if (rel.targetMode && rel.targetMode !== 'Internal') return null
+  if (!rel.target || rel.target.startsWith('#')) return null
+  try {
+    return internalTarget(source, rel.target)
+  } catch {
+    return null
+  }
 }
 
 /**
  * Resolve the chunk to docx bytes the parser can read, or null when the part
- * is missing, of an unsupported type, or no HTML converter is installed.
+ * is missing, of an unsupported type, or there is no renderable content.
  */
 export async function altChunkToDocx(
   zip: JSZip,
   rels: Map<string, RelInfo>,
   rId: string,
   contentTypeOf: (path: string) => Promise<string | undefined>,
+  source = 'word/document.xml',
 ): Promise<Uint8Array | null> {
-  const path = altChunkPartPath(rels, rId)
+  const path = altChunkPartPath(rels, rId, source)
   const file = path ? zip.file(path) : null
   if (!path || !file) return null
   const bytes = await file.async('uint8array')
   if (bytes.length === 0 || bytes.length > MAX_CHUNK_BYTES) return null
   const kind = altChunkKind(path, await contentTypeOf(path), bytes.subarray(0, 4096))
   if (kind === 'docx') return bytes
-  if (!kind || !htmlConverter) return null
+  if (!kind) return null
   const html = kind === 'mht' ? decodeMhtToHtml(bytes) : decodeHtmlBytes(bytes)
   if (!html || !html.trim()) return null
-  return htmlConverter(html)
+  return (await htmlConverter?.(html)) ?? staticHtmlChunkDocx(html)
 }

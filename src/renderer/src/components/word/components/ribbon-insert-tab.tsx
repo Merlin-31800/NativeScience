@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850 · Copyright 2026 Mainfunc, Inc. · Apache-2.0
+// Native Science DW-001 RB: adapted keyboard, menu and command handling. See third-party/GenOffice-0688a850.
 import { useState, useMemo } from 'react'
 import type { CSSProperties } from 'react'
 import { getMarkRange } from '@tiptap/core'
@@ -30,6 +32,7 @@ import {
   IconShapes,
   IconSymbol,
   IconTable,
+  IconToc,
   IconTextBox,
   IconWordArt,
 } from './icons'
@@ -576,7 +579,11 @@ export function ChartInsertModal({ editor, onClose }: { editor: Editor; onClose:
 }
 
 /** Word's Insert Table dialog: explicit row/column counts beyond the hover grid's reach */
-export function TableInsertModal({ editor, onClose }: { editor: Editor; onClose: () => void }) {
+export function TableInsertModal({ editor, onClose, onInserted }: {
+  editor: Editor
+  onClose: () => void
+  onInserted?: () => void
+}) {
   const { t } = useI18n()
   const modalKeys = useModalKeys(onClose)
   const [cols, setCols] = useState(5)
@@ -584,7 +591,9 @@ export function TableInsertModal({ editor, onClose }: { editor: Editor; onClose:
 
   const insert = () => {
     if (!editor.isEditable) return
+    const before = editor.state.doc
     insertTableAt(editor, rows, cols)
+    if (editor.state.doc !== before) onInserted?.()
     onClose()
   }
 
@@ -600,7 +609,13 @@ export function TableInsertModal({ editor, onClose }: { editor: Editor; onClose:
           const v = Math.round(Number(e.target.value))
           set(Number.isFinite(v) ? Math.min(max, Math.max(1, v)) : 1)
         }}
-        onKeyDown={(e) => e.key === 'Enter' && insert()}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          event.stopPropagation()
+          if (!event.repeat && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 &&
+              !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) insert()
+        }}
       />
     </label>
   )
@@ -815,6 +830,7 @@ function CoverThumb({ preset }: { preset: CoverPreset }) {
 }
 
 export function InsertTab({
+  onInserted,
   editor,
   hasDoc,
   dropdown,
@@ -827,6 +843,7 @@ export function InsertTab({
   onEditFooter,
   onPageNumFormat,
   onInsertField,
+  onTocSettings,
   titlePg,
   onTitlePg,
   evenOddHf,
@@ -835,7 +852,7 @@ export function InsertTab({
   onNewComment,
   isProtected,
   commentsAllowed,
-}: InsertTabProps) {
+}: InsertTabProps & { onInserted?: () => void; onTocSettings?: () => void }) {
   const { t } = useI18n()
   const [grid, setGrid] = useState<{ r: number; c: number }>({ r: 0, c: 0 })
   const [tableDialogOpen, setTableDialogOpen] = useState(false)
@@ -846,7 +863,9 @@ export function InsertTab({
   const [chartOpen, setChartOpen] = useState(false)
 
   const insertTable = (rows: number, cols: number) => {
+    const before = editor.state.doc
     insertTableAt(editor, rows, cols)
+    if (editor.state.doc !== before) onInserted?.()
     setDropdown(() => null)
   }
 
@@ -947,6 +966,8 @@ export function InsertTab({
                       <button
                         key={`${ri}-${ci}`}
                         className={`table-cell ${ri < grid.r && ci < grid.c ? 'hot' : ''}`}
+                        aria-label={t('ribbonTableSize', { r: ri + 1, c: ci + 1 })}
+                        onFocus={() => setGrid({ r: ri + 1, c: ci + 1 })}
                         onMouseEnter={() => setGrid({ r: ri + 1, c: ci + 1 })}
                         onClick={() => insertTable(ri + 1, ci + 1)}
                       />
@@ -1195,14 +1216,14 @@ export function InsertTab({
       {/* Word: Link/Bookmark/Cross-reference are small vertical buttons */}
       <div className="ribbon-group">
         <div className="ribbon-group-items">
-          <div className="rb-col">
+          <div className="rb-col" data-wide="1">
             <button
               className="rb-small"
               disabled={!hasDoc}
               data-tip={t('ribbonLinkTip')}
               onClick={() => setLinkOpen(true)}
             >
-              <IconLink size={14} /> {t('ribbonLink')}
+              <IconLink size={14} /><span className="rb-small-label">{t('ribbonLink')}</span>
             </button>
             <button
               className="rb-small"
@@ -1210,7 +1231,7 @@ export function InsertTab({
               data-tip={t('ribbonBookmarkTip')}
               onClick={() => setBookmarkOpen(true)}
             >
-              <IconBook size={14} /> {t('ribbonBookmark')}
+              <IconBook size={14} /><span className="rb-small-label">{t('ribbonBookmark')}</span>
             </button>
             <button
               className="rb-small"
@@ -1218,9 +1239,15 @@ export function InsertTab({
               data-tip={t('ribbonCrossRefTip')}
               onClick={() => setCrossRefOpen(true)}
             >
-              <IconRefresh size={14} /> {t('ribbonCrossRef')}
+              <IconRefresh size={14} /><span className="rb-small-label">{t('ribbonCrossRef')}</span>
             </button>
           </div>
+          {onTocSettings && (
+            <button className="rb-big" disabled={!hasDoc} data-tip={t('ribbonItTitle')} onClick={onTocSettings}>
+              <span className="rb-big-icon"><IconToc size={BIG} /></span>
+              <span>{t('ribbonItTitle')}</span>
+            </button>
+          )}
         </div>
         <div className="ribbon-group-label">{t('ribbonGroupLinks')}</div>
       </div>
@@ -1478,7 +1505,7 @@ export function InsertTab({
       </div>
 
       {tableDialogOpen && (
-        <TableInsertModal editor={editor} onClose={() => setTableDialogOpen(false)} />
+        <TableInsertModal onInserted={onInserted} editor={editor} onClose={() => setTableDialogOpen(false)} />
       )}
       {linkOpen && <LinkInsertModal editor={editor} onClose={() => setLinkOpen(false)} />}
       {equationOpen && <EquationModal editor={editor} onClose={() => setEquationOpen(false)} />}

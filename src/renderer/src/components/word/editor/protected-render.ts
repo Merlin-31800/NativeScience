@@ -29,7 +29,13 @@ import {
   SPACE_ONLY_RE,
   type AutospaceFlags,
 } from '../line-metrics'
-import { custGeomBackgroundCss, shapeBackgroundCss, shapeTextInsetsPx } from './shape-svg'
+import {
+  custGeomBackgroundCss,
+  isStraightLineKind,
+  shapeBackgroundCss,
+  shapePaths,
+  shapeTextInsetsPx,
+} from './shape-svg'
 import { pictureTransformFns, quarterTurnInsetPx, quarterTurnMarginCss } from './image-rotation'
 import { DK_SIDE, dkBackground, dkBorder, dkColor, type DkBorderSide } from './dark-page'
 import { hfCellGeometry, hfCellParaStyle, hfRowStyle } from './hf-dom'
@@ -98,70 +104,6 @@ const TOC_LEADER_GLYPH: Record<NonNullable<FieldDisplay['leader']>, string> = {
   middleDot: '\u00b7',
 }
 
-interface TocSplitResult {
-  line1: string
-  line2: string
-  hangIndent?: string
-}
-
-function splitTocTitle(fullText: string, level: number): TocSplitResult | null {
-  if (!fullText) return null
-  let totalUnits = 0
-  for (let i = 0; i < fullText.length; i++) {
-    totalUnits += fullText.charCodeAt(i) > 255 ? 2 : 1
-  }
-  const maxSingleUnits = Math.max(32, 50 - (Math.min(level, 4) - 1) * 3)
-  if (totalUnits <= maxSingleUnits) return null
-
-  // Target units for Line 1 (full width, no dots/page; aligns with Word column width)
-  const line1MaxUnits = Math.max(38, 52 - (Math.min(level, 4) - 1) * 3)
-
-  let currentUnits = 0
-  let splitIdx = -1
-  let lastSpaceIdx = -1
-
-  for (let i = 0; i < fullText.length; i++) {
-    const ch = fullText[i]
-    if (ch === ' ') lastSpaceIdx = i
-    const u = fullText.charCodeAt(i) > 255 ? 2 : 1
-    if (currentUnits + u > line1MaxUnits) {
-      if (lastSpaceIdx > 0 && lastSpaceIdx >= i - 16) {
-        splitIdx = lastSpaceIdx
-      } else {
-        splitIdx = i
-      }
-      break
-    }
-    currentUnits += u
-  }
-
-  if (splitIdx <= 0 || splitIdx >= fullText.length) return null
-
-  const noBreakBefore = /^[)）\]】》”、。，；：！？]/
-  const noBreakAfter = /[([【《“]$/
-  if (noBreakBefore.test(fullText.slice(splitIdx)) && splitIdx > 1) {
-    splitIdx--
-  } else if (noBreakAfter.test(fullText.slice(0, splitIdx)) && splitIdx < fullText.length - 1) {
-    splitIdx++
-  }
-
-  const line1 = fullText.slice(0, splitIdx).trimEnd()
-  const line2 = fullText.slice(splitIdx).trimStart()
-  if (!line1 || !line2) return null
-
-  let hangIndent: string | undefined
-  const prefixMatch = /^(\d+(?:\.\d+)*\.?\s+)/.exec(fullText)
-  if (prefixMatch) {
-    let pUnits = 0
-    for (let i = 0; i < prefixMatch[1].length; i++) {
-      pUnits += prefixMatch[1].charCodeAt(i) > 255 ? 2 : 1
-    }
-    hangIndent = `${(pUnits * 0.55).toFixed(1)}em`
-  }
-
-  return { line1, line2, hangIndent }
-}
-
 /** Rendering of a field result; safe visible text becomes editable on double-click. */
 export function renderFieldSpec(field: FieldDisplay): DomSpec | null {
   if (field.kind === 'tocLine') {
@@ -181,6 +123,10 @@ export function renderFieldSpec(field: FieldDisplay): DomSpec | null {
         `--doc-line-factor:${lineHeightFactor(field.fontFamily)}`,
         `font-family:${cssFontFamily(field.fontFamily)}`,
       )
+    } else {
+      tocStyles.push(
+        `--doc-line-factor:${paraLineFactorCss(`${field.num ?? ''}${field.left ?? ''}${field.right ?? ''}`)}`,
+      )
     }
     if (field.bold) tocStyles.push('font-weight:bold')
     const tocLh = cssLineHeight(field.lineRule, field.lineRawTwips, field.lineSpacing)
@@ -188,7 +134,7 @@ export function renderFieldSpec(field: FieldDisplay): DomSpec | null {
     // would carry the body face's factor; the inherited multiple still applies
     // (same --doc-line-max contract as cssLineHeight)
     if (tocLh) tocStyles.push(`line-height:${tocLh}`)
-    else if (field.fontFamily)
+    else
       tocStyles.push(
         'line-height:var(--doc-line-max, calc(var(--doc-line-factor,1.2) * var(--doc-line-mult,1)))',
       )
@@ -196,9 +142,7 @@ export function renderFieldSpec(field: FieldDisplay): DomSpec | null {
     const tocMult = cssAutoLineMult(field.lineRule, field.lineRawTwips, field.lineSpacing)
     if (tocMult && tocMult !== 1) tocStyles.push(`--doc-line-mult:${tocMult}`)
     if (tocStyles.length > 0) attrs.style = tocStyles.join(';')
-    const num: DomSpec[] = field.num
-      ? [['span', { class: 'doc-toc-num', contenteditable: 'false' }, field.num]]
-      : []
+    // Adapted from GenOffice Docs 0688a850 (Apache-2.0), Copyright 2026 Mainfunc, Inc.
     const dotsSpec: DomSpec = [
       'span',
       {
@@ -213,42 +157,34 @@ export function renderFieldSpec(field: FieldDisplay): DomSpec | null {
       field.right ?? '',
     ]
 
-    const split = splitTocTitle(field.left ?? '', field.level ?? 1)
-    if (split) {
-      return [
-        'div',
-        { class: 'doc-toc-multiline' },
-        [
-          'div',
-          { ...attrs, class: `${attrs.class} doc-toc-line-lead` },
-          ...num,
-          ['span', { ...titleAttrs, class: 'doc-toc-title doc-toc-title-lead' }, split.line1],
-        ],
-        [
-          'div',
-          attrs,
-          [
-            'span',
-            {
-              ...titleAttrs,
-              class: 'doc-toc-title doc-toc-title-hang',
-              ...(split.hangIndent ? { style: `padding-left:${split.hangIndent}` } : {}),
-            },
-            split.line2,
-          ],
-          dotsSpec,
-          pageSpec,
-        ],
-      ]
-    }
-
+    const numAttrs: Record<string, string> = { class: 'doc-toc-num', contenteditable: 'false' }
+    const bodyAttrs: Record<string, string> = { class: 'doc-toc-body', contenteditable: 'false' }
+    const bodyStyles: string[] = []
+    if (field.indentLeftTwips != null)
+      bodyStyles.push('--doc-toc-indent:0px')
+    // Word: the number's tab jumps to the left stop, so the number is a cell at
+    // least as wide as the stop; the first line keeps the paragraph's (hanging) indent
+    const numStyles: string[] = []
+    if (field.num && field.numTabTwips) numStyles.push(`min-width:${field.numTabTwips / 20}pt`)
+    if (numStyles.length > 0) numAttrs.style = numStyles.join(';')
+    if (field.hangTwips) bodyStyles.push(`--doc-toc-hang:${field.hangTwips / 20}pt`)
+    if (field.rightTabTwips) bodyStyles.push(`--doc-toc-stop:${field.rightTabTwips / 20}pt`)
+    if (bodyStyles.length > 0) bodyAttrs.style = bodyStyles.join(';')
+    const num: DomSpec[] = field.num ? [['span', numAttrs, field.num]] : []
+    // Word: the title wraps across the full column; the right tab's leader and
+    // page close the LAST line when they fit after it, else they take a line of
+    // their own. The body is an inline flow doing that; TabLayoutView measures
+    // the last title line and sizes --doc-toc-gap on the tail.
     return [
       'div',
       attrs,
-      ...num,
-      ['span', titleAttrs, field.left || '\u00a0'],
-      dotsSpec,
-      pageSpec,
+      [
+        'span',
+        bodyAttrs,
+        ...num,
+        ['span', titleAttrs, field.left || '\u00a0'],
+        ['span', { class: 'doc-toc-tail', contenteditable: 'false' }, dotsSpec, pageSpec],
+      ],
     ]
   }
   if (field.kind === 'pageBreak') {
@@ -307,9 +243,12 @@ export function renderFieldSpec(field: FieldDisplay): DomSpec | null {
 }
 
 export function renderFormulaSpec(formula: FormulaDisplay): DomSpec {
+  const size: Record<string, string> = formula.sizeHalfPoints
+    ? { style: `font-size:${formula.sizeHalfPoints / 2}pt` }
+    : {}
   const tokenStrip: DomSpec = [
     'span',
-    { class: 'doc-formula' + (formula.mathml ? ' doc-formula-has-math' : '') },
+    { class: 'doc-formula' + (formula.mathml ? ' doc-formula-has-math' : ''), ...size },
     ...formula.tokens.map((token, index): DomSpec => [
       'span',
       {
@@ -326,13 +265,14 @@ export function renderFormulaSpec(formula: FormulaDisplay): DomSpec {
   return [
     'span',
     { class: 'doc-formula-wrap' },
-    ['span', { class: 'doc-formula-math', contenteditable: 'false' }],
+    ['span', { class: 'doc-formula-math', contenteditable: 'false', ...size }],
     tokenStrip,
   ]
 }
 
 // ---- embedded charts: SVG preview + editable data grid ----
 
+// Chart display adapted from GenOffice 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0.
 /** Office theme default accent colors, used for new charts / theme-less docs */
 const CHART_PALETTE = ['4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47']
 
@@ -354,6 +294,28 @@ function seriesColor(chart: ChartDisplay, s: number): string {
 function pointColor(chart: ChartDisplay, s: number, i: number): string {
   const explicit = chart.series[s]?.pointColors?.[i]
   return explicit ? `#${explicit}` : chartColor(chart, i)
+}
+
+/**
+ * Iterative max/min, for arrays whose length comes from the document. A chart
+ * part may declare up to MAX_CHART_CACHE_POINTS cached points while carrying a
+ * handful of <c:pt>, and cachePoints densifies the array to the declared count,
+ * so `categories` and the series `values` reach this file a million long.
+ * Spreading one of those into a Math.max/Math.min call overflows the argument
+ * limit (V8 throws at roughly 200k arguments). `seed` carries the extra value
+ * the spread call mixed in, and keeps the empty-array results of a bare
+ * Math.max() / Math.min() (-Infinity / Infinity).
+ */
+function maxNum(values: ArrayLike<number>, seed: number): number {
+  let out = seed
+  for (let i = 0; i < values.length; i++) out = Math.max(out, values[i])
+  return out
+}
+
+function minNum(values: ArrayLike<number>, seed: number): number {
+  let out = seed
+  for (let i = 0; i < values.length; i++) out = Math.min(out, values[i])
+  return out
 }
 
 /**
@@ -395,7 +357,10 @@ export function renderChartSpec(chart: ChartDisplay): DomSpec {
     ],
   ]
 
-  const colCount = Math.max(chart.categories.length, ...chart.series.map((s) => s.values.length))
+  const colCount = maxNum(
+    chart.series.map((s) => s.values.length),
+    chart.categories.length,
+  )
   const headCells: DomSpec[] = [['th', { class: 'doc-chart-corner' }, '\u00a0']]
   for (let c = 0; c < colCount; c++) {
     headCells.push([
@@ -465,7 +430,9 @@ interface ChartGeom {
 }
 
 export function chartPlotWidth(chart: ChartDisplay): number {
-  return Math.min(chart.widthPx ?? 560, CHART_MAX_WIDTH_PX)
+  // an authored wp:extent is kept as-is: Word renders the drawn width even when
+  // it exceeds the column (the cap bounds only the default and the resize UI)
+  return chart.widthPx ?? Math.min(560, CHART_MAX_WIDTH_PX)
 }
 
 /** c:marker/c:size default (5pt) in px */
@@ -598,13 +565,27 @@ export function drawChartSvg(dom: HTMLElement, chart: ChartDisplay | null): void
   // categories (one colored slice each), not the series.
   const isPie = chart.kind === 'pie'
   const isRadar = chart.kind === 'radar'
-  const legendNames = isPie
-    ? chart.categories
-    : chart.series.map((s, i) => s.name ?? t('editorChartSeries', { num: i + 1 }))
-  const legendColor = (i: number) => (isPie ? pointColor(chart, 0, i) : seriesColor(chart, i))
+  // a surface is keyed by its value bands, not its series: the series are the rows of the grid
+  const bands = chart.kind === 'surface' ? surfaceBands(chart) : null
+  const legendNames = bands
+    ? bands.labels
+    : isPie
+      ? chart.categories
+      : chart.series.map((s, i) => s.name ?? t('editorChartSeries', { num: i + 1 }))
+  // a stock chart draws every series in the one line colour, so its keys are that colour too
+  const legendColor = (i: number) =>
+    chart.kind === 'stock'
+      ? STOCK_LINE.stroke
+      : bands
+        ? chartColor(chart, i)
+        : isPie
+          ? pointColor(chart, 0, i)
+          : seriesColor(chart, i)
   const showLegend =
     !chart.noLegend &&
-    (isPie ? legendNames.length > 0 : chart.series.length > 1 || chart.series.some((s) => s.name))
+    (bands || isPie
+      ? legendNames.length > 0
+      : chart.series.length > 1 || chart.series.some((s) => s.name))
   // the title row renders above the SVG but Word draws the title inside the
   // drawing extent; shrink the plot so title + plot together fill heightPx,
   // or pagination gains ~22px per titled chart and drifts
@@ -615,7 +596,7 @@ export function drawChartSvg(dom: HTMLElement, chart: ChartDisplay | null): void
   // horizontal bars put category labels on the y axis; reserve room for the longest one
   const catLabelPx = (s: string) => chartTextPx(s, labelPx)
   const legendTextPx = (s: string) => chartTextPx(s, legendPx)
-  const maxCatPx = Math.max(0, ...chart.categories.map(catLabelPx))
+  const maxCatPx = maxNum(chart.categories.map(catLabelPx), 0)
   const width = chartPlotWidth(chart)
   // l/r/tr legends stack vertically in a side gutter, like Word; other
   // positions (and legacy models without legendPos) keep the bottom row
@@ -623,7 +604,7 @@ export function drawChartSvg(dom: HTMLElement, chart: ChartDisplay | null): void
     showLegend && (chart.legendPos === 'l' || chart.legendPos === 'r' || chart.legendPos === 'tr')
   const topLegend = showLegend && chart.legendPos === 't'
   const legendW = sideLegend
-    ? Math.min(Math.round(width * 0.35), 20 + Math.max(0, ...legendNames.map(legendTextPx)))
+    ? Math.min(Math.round(width * 0.35), 20 + maxNum(legendNames.map(legendTextPx), 0))
     : 0
   // bottom legends wrap into centered rows when the entries overflow the width, like Word
   const legendEntryW = (i: number) => 14 + legendTextPx(legendNames[i]) + 12
@@ -678,12 +659,19 @@ export function drawChartSvg(dom: HTMLElement, chart: ChartDisplay | null): void
     labelPx,
   }
   // column charts wrap overflowing category labels inside their slot like Word
-  if (cartesian && !(chart.kind === 'bar' && chart.horizontal) && !geom.noCatLabels) {
-    const cols = Math.max(chart.categories.length, 1)
-    const slotW = (geom.width - geom.left - geom.right) / cols
-    const lines = Math.max(
+  // (a chart of the extension is sized by the labels it draws there, which are not always its
+  // categories: a histogram's bins, a box and whisker's series)
+  const slotLabels = chart.layout ? chartexSlotLabels(chart, chart.layout) : chart.categories
+  if (
+    cartesian &&
+    !(chart.kind === 'bar' && chart.horizontal) &&
+    !geom.noCatLabels &&
+    slotLabels.length > 0
+  ) {
+    const slotW = (geom.width - geom.left - geom.right) / slotLabels.length
+    const lines = maxNum(
+      slotLabels.map((c) => wrapChartText(c, slotW - 4, labelPx).length),
       1,
-      ...chart.categories.map((c) => wrapChartText(c, slotW - 4, labelPx).length),
     )
     geom.bottom += (lines - 1) * Math.round(labelPx * 1.2)
   }
@@ -693,9 +681,11 @@ export function drawChartSvg(dom: HTMLElement, chart: ChartDisplay | null): void
   svg.style.width = `${geom.width}px`
   svg.style.height = `${geom.height}px`
 
-  if (isPie) drawPie(svg, chart, geom)
+  if (chart.layout) drawChartex(svg, chart, geom, chart.layout)
+  else if (isPie) drawPie(svg, chart, geom)
   else if (isRadar) drawRadar(svg, chart, geom)
   else if (chart.kind === 'scatter' || chart.kind === 'bubble') drawScatter(svg, chart, geom)
+  else if (chart.kind === 'surface') drawSurface(svg, chart, geom, bands!)
   else if (chart.kind === 'bar' && chart.horizontal) drawAxesHorizontal(svg, chart, geom)
   else drawAxes(svg, chart, geom)
   if (dataTable) drawDataTable(svg, chart, geom, dataTable, tableRowH)
@@ -861,7 +851,10 @@ function drawDataTable(
   table: NonNullable<ChartDisplay['dataTable']>,
   rowH: number,
 ): void {
-  const cols = Math.max(chart.categories.length, ...chart.series.map((s) => s.values.length), 1)
+  const cols = maxNum(
+    chart.series.map((s) => s.values.length),
+    Math.max(chart.categories.length, 1),
+  )
   const x0 = 4
   const x1 = geom.left
   const xEnd = geom.width - geom.right
@@ -958,7 +951,10 @@ function stackSums(
 
 /** bar / line / area charts share the same axes and scale */
 function drawAxes(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
-  const cols = Math.max(chart.categories.length, ...chart.series.map((s) => s.values.length), 1)
+  const cols = maxNum(
+    chart.series.map((s) => s.values.length),
+    Math.max(chart.categories.length, 1),
+  )
   const stacked =
     (chart.kind === 'bar' || chart.kind === 'area' || chart.kind === 'line') &&
     chart.grouping !== undefined
@@ -971,8 +967,8 @@ function drawAxes(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
     ? [...sums!.pos.map(norm), ...sums!.neg.map(norm)]
     : chart.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
   // "nice" axis bounds (1/2/5×10ⁿ step, integer-friendly labels like Word/LO)
-  const rawMax = Math.max(0, ...values)
-  const rawMin = Math.min(0, ...values)
+  const rawMax = maxNum(values, 0)
+  const rawMin = minNum(values, 0)
   const step = niceStep((rawMax - rawMin) / 5 || 1)
   const min = Math.floor(rawMin / step) * step
   // Word/LO leave headroom: the top tick sits strictly above the data maximum
@@ -1117,6 +1113,36 @@ function drawAxes(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
         }
       })
     })
+  } else if (chart.kind === 'stock') {
+    // per category: a line from the highest to the lowest value, a tick to the right at
+    // the close (the last series) and, with four series, one to the left at the open
+    const tick = Math.max(3, Math.min(slotW * 0.18, 8))
+    const closeSer = chart.series[chart.series.length - 1]
+    const openSer = chart.series.length >= 4 ? chart.series[0] : undefined
+    for (let c = 0; c < cols; c++) {
+      const vals = chart.series.map((s) => s.values[c]).filter((v): v is number => v != null)
+      if (vals.length === 0) continue
+      const x = geom.left + slotW * c + slotW / 2
+      const mark = (x1: number, x2: number, v: number) =>
+        svgEl(svg, 'line', {
+          x1: String(x1),
+          y1: String(yOf(v)),
+          x2: String(x2),
+          y2: String(yOf(v)),
+          ...STOCK_LINE,
+        })
+      svgEl(svg, 'line', {
+        x1: String(x),
+        y1: String(yOf(maxNum(vals, -Infinity))),
+        x2: String(x),
+        y2: String(yOf(minNum(vals, Infinity))),
+        ...STOCK_LINE,
+      })
+      const close = closeSer?.values[c]
+      if (close != null) mark(x, x + tick, close)
+      const open = openSer?.values[c]
+      if (open != null) mark(x - tick, x, open)
+    }
   } else if (chart.kind === 'area' && stacked) {
     // stacked / 100% stacked area: each band fills between the running total
     // below it and its own cumulated top (empty cells count as 0, like Excel)
@@ -1182,10 +1208,13 @@ function drawAxes(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
 
 /** radar: one spoke per category, polygon rings at the value steps, series as closed outlines (filled: opaque) */
 function drawRadar(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
-  const cols = Math.max(chart.categories.length, ...chart.series.map((s) => s.values.length), 1)
+  const cols = maxNum(
+    chart.series.map((s) => s.values.length),
+    Math.max(chart.categories.length, 1),
+  )
   const values = chart.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
-  const rawMax = Math.max(0, ...values)
-  const rawMin = Math.min(0, ...values)
+  const rawMax = maxNum(values, 0)
+  const rawMin = minNum(values, 0)
   const step = niceStep((rawMax - rawMin) / 5 || 1)
   const min = Math.floor(rawMin / step) * step
   let max = Math.ceil(rawMax / step) * step || step
@@ -1305,6 +1334,592 @@ function drawRadar(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void 
 }
 
 /** scatter / bubble: numeric x-y plot; bubble radius scales by point size (area-true) */
+// ---- charts of the 2014 extension (cx:): one drawer per layout ----
+
+/** text drawn on a filled shape: chart content, the same on every page colour */
+const ON_FILL = { style: 'fill:#ffffff' }
+
+interface PlotBox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+const plotBoxOf = (geom: ChartGeom): PlotBox => ({
+  x: geom.left,
+  y: geom.top,
+  w: geom.width - geom.left - geom.right,
+  h: geom.height - geom.top - geom.bottom,
+})
+
+const numbersOf = (values: (number | null)[] | undefined): number[] =>
+  (values ?? []).filter((v): v is number => v !== null)
+
+/**
+ * Horizontal gridlines with value labels over `values`; hands back the
+ * value-to-y mapping. Bars grow from zero, so their axis always holds it;
+ * `fromData` is for marks that do not (a box and whisker): zero stays only
+ * while the data sits near it, as Excel's automatic minimum decides.
+ */
+function drawValueAxis(
+  svg: SVGElement,
+  chart: ChartDisplay,
+  geom: ChartGeom,
+  values: number[],
+  fromData = false,
+): (v: number) => number {
+  const box = plotBoxOf(geom)
+  let rawMax = maxNum(values, fromData ? -Infinity : 0)
+  let rawMin = minNum(values, fromData ? Infinity : 0)
+  if (!Number.isFinite(rawMax) || !Number.isFinite(rawMin)) rawMax = rawMin = 0
+  if (fromData) {
+    if (rawMin > 0 && rawMin <= rawMax - rawMin) rawMin = 0
+    if (rawMax < 0 && -rawMax <= rawMax - rawMin) rawMax = 0
+  }
+  const step = niceStep((rawMax - rawMin) / 5 || 1)
+  const min = Math.floor(rawMin / step) * step
+  let max = Math.ceil(rawMax / step) * step || step
+  if (rawMax > 0 && max <= rawMax + 1e-9) max += step
+  const span = max - min || 1
+  const yOf = (v: number) => box.y + box.h - ((v - min) / span) * box.h
+  const labelPx = geom.labelPx ?? 10
+  const yStyle = chartTextStyle(chart.yAxis?.fontPt, chart.yAxis?.color)
+  const steps = Math.max(1, Math.round(span / step))
+  for (let i = 0; i <= steps; i++) {
+    const v = min + step * i
+    const y = yOf(v)
+    svgEl(svg, 'line', {
+      x1: String(box.x),
+      y1: String(y),
+      x2: String(box.x + box.w),
+      y2: String(y),
+      class: 'doc-chart-grid',
+    })
+    svgEl(
+      svg,
+      'text',
+      {
+        x: String(box.x - 6),
+        y: String(y + labelPx * 0.3),
+        class: 'doc-chart-axis-label',
+        'text-anchor': 'end',
+        ...yStyle,
+      },
+      formatAxisValue(v),
+    )
+  }
+  // the category axis sits on zero, or on the end of the axis nearest it
+  drawAxisLines(svg, chart, geom, yOf(Math.min(Math.max(0, min), max)), box.x)
+  return yOf
+}
+
+/** one label under each slot of the plot */
+function drawSlotLabels(
+  svg: SVGElement,
+  chart: ChartDisplay,
+  geom: ChartGeom,
+  labels: string[],
+): void {
+  if (geom.noCatLabels || labels.length === 0) return
+  const box = plotBoxOf(geom)
+  const slotW = box.w / labels.length
+  const labelPx = geom.labelPx ?? 10
+  const xStyle = chartTextStyle(chart.xAxis?.fontPt, chart.xAxis?.color)
+  labels.forEach((label, c) => {
+    wrapChartText(label, slotW - 4, labelPx).forEach((line, k) => {
+      svgEl(
+        svg,
+        'text',
+        {
+          x: String(box.x + slotW * c + slotW / 2),
+          y: String(box.y + box.h + Math.round(labelPx * 1.4) + k * Math.round(labelPx * 1.2)),
+          class: 'doc-chart-axis-label',
+          'text-anchor': 'middle',
+          ...xStyle,
+        },
+        line,
+      )
+    })
+  })
+}
+
+/** each value as a step from the running total: up in the first colour, down in the second */
+function drawWaterfall(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
+  const values = chart.series[0]?.values ?? []
+  const ends: number[] = []
+  let total = 0
+  for (const v of values) ends.push((total += v ?? 0))
+  const yOf = drawValueAxis(svg, chart, geom, [0, ...ends])
+  const box = plotBoxOf(geom)
+  const slotW = box.w / Math.max(values.length, 1)
+  const barW = slotW * 0.6
+  values.forEach((v, c) => {
+    if (v === null) return
+    const from = ends[c] - v
+    const x = box.x + slotW * c + (slotW - barW) / 2
+    svgEl(svg, 'rect', {
+      x: String(x),
+      y: String(Math.min(yOf(from), yOf(ends[c]))),
+      width: String(barW),
+      height: String(Math.abs(yOf(from) - yOf(ends[c]))),
+      fill: chartColor(chart, v >= 0 ? 0 : 1),
+      class: 'doc-chartex-step',
+    })
+    // the line that carries the running total to the next step
+    if (c + 1 < values.length)
+      svgEl(svg, 'line', {
+        x1: String(x + barW),
+        y1: String(yOf(ends[c])),
+        x2: String(x + slotW),
+        y2: String(yOf(ends[c])),
+        class: 'doc-chart-grid',
+      })
+  })
+  drawSlotLabels(svg, chart, geom, chartexSlotLabels(chart, 'waterfall'))
+}
+
+/** one centred bar per category, as wide as its value is to the largest */
+function drawFunnel(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
+  const values = chart.series[0]?.values ?? []
+  const largest = maxNum(numbersOf(values), 0)
+  if (values.length === 0 || largest <= 0) return
+  const labelPx = geom.labelPx ?? 10
+  // the margin is sized for value labels; the category names beside the bars may need more
+  const full = plotBoxOf(geom)
+  const widest = maxNum(
+    chart.categories.slice(0, values.length).map((c) => c.length * labelPx * 0.6),
+    0,
+  )
+  const pad = Math.min(Math.max(widest + 10 - full.x, 0), full.w / 3)
+  const box = { ...full, x: full.x + pad, w: full.w - pad }
+  const rowH = box.h / values.length
+  const barH = rowH * 0.8
+  const style = chartTextStyle(chart.yAxis?.fontPt, chart.yAxis?.color)
+  values.forEach((v, c) => {
+    const y = box.y + rowH * c + (rowH - barH) / 2
+    svgEl(
+      svg,
+      'text',
+      {
+        x: String(box.x - 6),
+        y: String(y + barH / 2 + labelPx * 0.3),
+        class: 'doc-chart-axis-label',
+        'text-anchor': 'end',
+        ...style,
+      },
+      chart.categories[c] ?? '',
+    )
+    if (v === null || v <= 0) return
+    const w = (v / largest) * box.w
+    svgEl(svg, 'rect', {
+      x: String(box.x + (box.w - w) / 2),
+      y: String(y),
+      width: String(w),
+      height: String(barH),
+      fill: seriesColor(chart, 0),
+      class: 'doc-chartex-stage',
+    })
+    svgEl(
+      svg,
+      'text',
+      {
+        x: String(box.x + box.w / 2),
+        y: String(y + barH / 2 + labelPx * 0.3),
+        class: 'doc-chart-axis-label',
+        'text-anchor': 'middle',
+        ...ON_FILL,
+      },
+      formatAxisValue(v),
+    )
+  })
+}
+
+export interface TreemapCell extends PlotBox {
+  /** the point's position in the series */
+  i: number
+}
+
+/**
+ * Rectangles whose areas are in proportion to `values`, filling `box`: the
+ * largest first, the list halved by weight along the longer side each time.
+ */
+export function treemapCells(values: (number | null)[], box: PlotBox): TreemapCell[] {
+  const items = values
+    .map((v, i) => ({ v: v ?? 0, i }))
+    .filter((item) => item.v > 0)
+    .sort((a, b) => b.v - a.v)
+  const out: TreemapCell[] = []
+  const place = (list: typeof items, r: PlotBox) => {
+    if (list.length === 0) return
+    if (list.length === 1) {
+      out.push({ ...r, i: list[0].i })
+      return
+    }
+    const sum = list.reduce((acc, item) => acc + item.v, 0)
+    let head = 0
+    let split = 0
+    // the first part takes items until it holds half the weight (at least one, never all)
+    while (split < list.length - 1 && (split === 0 || head + list[split].v <= sum / 2)) {
+      head += list[split].v
+      split++
+    }
+    const share = head / sum
+    const [a, b] =
+      r.w >= r.h
+        ? [
+            { ...r, w: r.w * share },
+            { ...r, x: r.x + r.w * share, w: r.w * (1 - share) },
+          ]
+        : [
+            { ...r, h: r.h * share },
+            { ...r, y: r.y + r.h * share, h: r.h * (1 - share) },
+          ]
+    place(list.slice(0, split), a)
+    place(list.slice(split), b)
+  }
+  place(items, box)
+  return out
+}
+
+function drawTreemap(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
+  const labelPx = geom.labelPx ?? 10
+  for (const cell of treemapCells(chart.series[0]?.values ?? [], plotBoxOf(geom))) {
+    svgEl(svg, 'rect', {
+      x: String(cell.x),
+      y: String(cell.y),
+      width: String(cell.w),
+      height: String(cell.h),
+      fill: pointColor(chart, 0, cell.i),
+      // the gap between cells: chart content, the same on every page colour
+      stroke: '#ffffff',
+      'stroke-width': '1',
+      class: 'doc-chartex-cell',
+    })
+    const label = chart.categories[cell.i] ?? ''
+    if (!label || cell.h < labelPx * 1.6 || cell.w < labelPx * 2) continue
+    svgEl(
+      svg,
+      'text',
+      {
+        x: String(cell.x + 4),
+        y: String(cell.y + labelPx * 1.3),
+        class: 'doc-chart-axis-label',
+        ...ON_FILL,
+      },
+      wrapChartText(label, cell.w - 8, labelPx)[0] ?? '',
+    )
+  }
+}
+
+/**
+ * The value at fraction `q` of the sorted values, by Excel's exclusive quartile
+ * (QUARTILE.EXC): the rank is (n + 1) * q, counted from one and read between its
+ * neighbours. It is the method Word gives a new box and whisker, and the one a
+ * new chart is saved with, so the page and the file agree.
+ */
+export function quantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0
+  const rank = Math.min(Math.max((sorted.length + 1) * q, 1), sorted.length)
+  const low = Math.floor(rank)
+  const high = Math.min(low + 1, sorted.length)
+  return sorted[low - 1] + (sorted[high - 1] - sorted[low - 1]) * (rank - low)
+}
+
+/** one box per series: the middle half of its values, the median across it, whiskers to the ends */
+function drawBoxWhisker(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
+  const sets = chart.series.map((s) => numbersOf(s.values).sort((a, b) => a - b))
+  const yOf = drawValueAxis(svg, chart, geom, sets.flat(), true)
+  const box = plotBoxOf(geom)
+  const slotW = box.w / Math.max(sets.length, 1)
+  const boxW = slotW * 0.4
+  sets.forEach((set, s) => {
+    if (set.length === 0) return
+    const cx = box.x + slotW * s + slotW / 2
+    const [q1, median, q3] = [0.25, 0.5, 0.75].map((q) => quantile(set, q))
+    const line = (x1: number, y1: number, x2: number, y2: number) =>
+      svgEl(svg, 'line', {
+        x1: String(x1),
+        y1: String(y1),
+        x2: String(x2),
+        y2: String(y2),
+        ...STOCK_LINE,
+      })
+    line(cx, yOf(set[set.length - 1]), cx, yOf(q3))
+    line(cx, yOf(q1), cx, yOf(set[0]))
+    line(cx - boxW / 4, yOf(set[set.length - 1]), cx + boxW / 4, yOf(set[set.length - 1]))
+    line(cx - boxW / 4, yOf(set[0]), cx + boxW / 4, yOf(set[0]))
+    svgEl(svg, 'rect', {
+      x: String(cx - boxW / 2),
+      y: String(yOf(q3)),
+      width: String(boxW),
+      height: String(Math.max(yOf(q1) - yOf(q3), 1)),
+      fill: seriesColor(chart, s),
+      class: 'doc-chartex-box',
+    })
+    line(cx - boxW / 2, yOf(median), cx + boxW / 2, yOf(median))
+  })
+  drawSlotLabels(svg, chart, geom, chartexSlotLabels(chart, 'boxWhisker'))
+}
+
+export interface HistogramBin {
+  from: number
+  to: number
+  count: number
+}
+
+/** the values counted into bins of equal width: Scott's rule for the width, as Excel's automatic bins */
+export function histogramBins(values: number[]): HistogramBin[] {
+  if (values.length === 0) return []
+  const min = minNum(values, Infinity)
+  const max = maxNum(values, -Infinity)
+  const mean = values.reduce((acc, v) => acc + v, 0) / values.length
+  const sd = Math.sqrt(
+    values.reduce((acc, v) => acc + (v - mean) ** 2, 0) / Math.max(values.length - 1, 1),
+  )
+  const width = (3.49 * sd) / Math.cbrt(values.length)
+  const count = width > 0 ? Math.min(Math.max(Math.ceil((max - min) / width), 1), 50) : 1
+  const step = (max - min) / count || 1
+  const bins = Array.from({ length: count }, (_, i) => ({
+    from: min + step * i,
+    to: min + step * (i + 1),
+    count: 0,
+  }))
+  for (const v of values) bins[Math.min(Math.floor((v - min) / step), count - 1)].count++
+  return bins
+}
+
+function drawHistogram(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
+  const bins = histogramBins(numbersOf(chart.series[0]?.values))
+  if (bins.length === 0) return
+  const yOf = drawValueAxis(
+    svg,
+    chart,
+    geom,
+    bins.map((b) => b.count),
+  )
+  const box = plotBoxOf(geom)
+  const slotW = box.w / bins.length
+  bins.forEach((bin, c) => {
+    svgEl(svg, 'rect', {
+      x: String(box.x + slotW * c + 1),
+      y: String(yOf(bin.count)),
+      width: String(Math.max(slotW - 2, 1)),
+      height: String(yOf(0) - yOf(bin.count)),
+      fill: seriesColor(chart, 0),
+      class: 'doc-chartex-bin',
+    })
+  })
+  drawSlotLabels(svg, chart, geom, chartexSlotLabels(chart, 'histogram'))
+}
+
+/** the categories from the largest value down, each with the share of the total reached by then */
+export function paretoOrder(
+  values: (number | null)[],
+): Array<{ i: number; value: number; cumulativePct: number }> {
+  const items = values
+    .map((v, i) => ({ i, value: v ?? 0 }))
+    .filter((item) => item.value > 0)
+    .sort((a, b) => b.value - a.value)
+  const total = items.reduce((acc, item) => acc + item.value, 0)
+  let running = 0
+  return items.map((item) => ({ ...item, cumulativePct: ((running += item.value) / total) * 100 }))
+}
+
+function drawPareto(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
+  const order = paretoOrder(chart.series[0]?.values ?? [])
+  if (order.length === 0) return
+  const yOf = drawValueAxis(
+    svg,
+    chart,
+    geom,
+    order.map((o) => o.value),
+  )
+  const box = plotBoxOf(geom)
+  const slotW = box.w / order.length
+  const barW = slotW * 0.7
+  order.forEach((o, c) => {
+    svgEl(svg, 'rect', {
+      x: String(box.x + slotW * c + (slotW - barW) / 2),
+      y: String(yOf(o.value)),
+      width: String(barW),
+      height: String(yOf(0) - yOf(o.value)),
+      fill: seriesColor(chart, 0),
+      class: 'doc-chartex-bin',
+    })
+  })
+  // the cumulative line runs on its own scale: the full height of the plot is 100%
+  svgEl(svg, 'polyline', {
+    points: order
+      .map(
+        (o, c) =>
+          `${box.x + slotW * c + slotW / 2},${box.y + box.h - (o.cumulativePct / 100) * box.h}`,
+      )
+      .join(' '),
+    fill: 'none',
+    stroke: chartColor(chart, 1),
+    'stroke-width': '2',
+    class: 'doc-chartex-cumulative',
+  })
+  drawSlotLabels(svg, chart, geom, chartexSlotLabels(chart, 'pareto'))
+}
+
+/**
+ * The labels a chart of the extension draws under its plot, one per slot: the
+ * plot's bottom margin is sized by these, and the drawers write them.
+ */
+export function chartexSlotLabels(
+  chart: ChartDisplay,
+  layout: NonNullable<ChartDisplay['layout']>,
+): string[] {
+  const values = chart.series[0]?.values ?? []
+  switch (layout) {
+    case 'boxWhisker':
+      return chart.series.map((s, i) => s.name ?? t('editorChartSeries', { num: i + 1 }))
+    case 'histogram':
+      return histogramBins(numbersOf(values)).map(
+        (b) => `[${formatAxisValue(b.from)}, ${formatAxisValue(b.to)}]`,
+      )
+    case 'pareto':
+      return paretoOrder(values).map((o) => chart.categories[o.i] ?? '')
+    case 'waterfall':
+      return chart.categories.slice(0, values.length)
+    // a funnel names its stages beside them; a treemap and a sunburst inside them or in the legend
+    default:
+      return []
+  }
+}
+
+function drawChartex(
+  svg: SVGElement,
+  chart: ChartDisplay,
+  geom: ChartGeom,
+  layout: NonNullable<ChartDisplay['layout']>,
+): void {
+  switch (layout) {
+    case 'waterfall':
+      return drawWaterfall(svg, chart, geom)
+    case 'funnel':
+      return drawFunnel(svg, chart, geom)
+    case 'treemap':
+      return drawTreemap(svg, chart, geom)
+    // one ring of the categories; the inner rings of a hierarchy are not read
+    case 'sunburst':
+      return drawPie(svg, { ...chart, holePct: chart.holePct ?? 40 }, geom)
+    case 'boxWhisker':
+      return drawBoxWhisker(svg, chart, geom)
+    case 'histogram':
+      return drawHistogram(svg, chart, geom)
+    case 'pareto':
+      return drawPareto(svg, chart, geom)
+  }
+}
+
+/** the high-low line and its ticks: chart content, the same on every page colour */
+const STOCK_LINE = { stroke: '#404040', 'stroke-width': '1.5' }
+
+interface SurfaceBands {
+  min: number
+  step: number
+  /** one label per band, lowest first */
+  labels: string[]
+}
+
+/** the value bands a surface is coloured by: "nice" steps over the data, as the value axis has */
+export function surfaceBands(chart: ChartDisplay): SurfaceBands {
+  const values = chart.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
+  if (values.length === 0) return { min: 0, step: 1, labels: [] }
+  const rawMax = maxNum(values, 0)
+  const rawMin = minNum(values, 0)
+  const step = niceStep((rawMax - rawMin) / 5 || 1)
+  const min = Math.floor(rawMin / step) * step
+  const count = Math.max(1, Math.ceil((rawMax - min) / step - 1e-9))
+  const labels = Array.from(
+    { length: count },
+    (_, i) => `${formatAxisValue(min + step * i)}-${formatAxisValue(min + step * (i + 1))}`,
+  )
+  return { min, step, labels }
+}
+
+/** the band a value falls in; the top edge belongs to the last band */
+export const surfaceBandOf = (bands: SurfaceBands, value: number): number =>
+  Math.min(
+    Math.max(Math.floor((value - bands.min) / bands.step + 1e-9), 0),
+    Math.max(bands.labels.length - 1, 0),
+  )
+
+/**
+ * A surface seen from above (Word's Contour): one cell per category and series,
+ * filled with the colour of the band its value falls in. Word draws the bands'
+ * boundaries interpolated between the points; here each point fills its cell.
+ */
+function drawSurface(
+  svg: SVGElement,
+  chart: ChartDisplay,
+  geom: ChartGeom,
+  bands: SurfaceBands,
+): void {
+  const cols = maxNum(
+    chart.series.map((s) => s.values.length),
+    Math.max(chart.categories.length, 1),
+  )
+  const rows = Math.max(chart.series.length, 1)
+  const plotW = geom.width - geom.left - geom.right
+  const plotH = geom.height - geom.top - geom.bottom
+  const cellW = plotW / cols
+  const cellH = plotH / rows
+  const labelPx = geom.labelPx ?? 10
+  const xStyle = chartTextStyle(chart.xAxis?.fontPt, chart.xAxis?.color)
+  const yStyle = chartTextStyle(chart.yAxis?.fontPt, chart.yAxis?.color)
+  chart.series.forEach((ser, s) => {
+    // the first series is the front row: at the bottom, as the value axis grows upward
+    const y = geom.top + plotH - cellH * (s + 1)
+    ser.values.forEach((value, c) => {
+      if (value === null || c >= cols) return
+      svgEl(svg, 'rect', {
+        x: String(geom.left + cellW * c),
+        y: String(y),
+        width: String(cellW),
+        height: String(cellH),
+        fill: chartColor(chart, surfaceBandOf(bands, value)),
+        class: 'doc-chart-surface',
+      })
+    })
+    svgEl(
+      svg,
+      'text',
+      {
+        x: String(geom.left - 6),
+        y: String(y + cellH / 2 + labelPx * 0.3),
+        class: 'doc-chart-axis-label',
+        'text-anchor': 'end',
+        ...yStyle,
+      },
+      ser.name ?? t('editorChartSeries', { num: s + 1 }),
+    )
+  })
+  drawAxisLines(svg, chart, geom, geom.top + plotH, geom.left)
+  chart.categories.forEach((cat, c) => {
+    if (c >= cols || geom.noCatLabels || chart.xAxis?.deleted) return
+    wrapChartText(cat, cellW - 4, labelPx).forEach((line, k) => {
+      svgEl(
+        svg,
+        'text',
+        {
+          x: String(geom.left + cellW * c + cellW / 2),
+          y: String(
+            geom.height - geom.bottom + Math.round(labelPx * 1.4) + k * Math.round(labelPx * 1.2),
+          ),
+          class: 'doc-chart-axis-label',
+          'text-anchor': 'middle',
+          ...xStyle,
+        },
+        line,
+      )
+    })
+  })
+}
+
 function drawScatter(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
   interface Pt {
     x: number
@@ -1324,8 +1939,8 @@ function drawScatter(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): voi
   const all = pts.flat()
   if (all.length === 0) return
   const axis = (vals: number[]) => {
-    let rawMax = Math.max(...vals)
-    let rawMin = Math.min(...vals)
+    let rawMax = maxNum(vals, -Infinity)
+    let rawMin = minNum(vals, Infinity)
     // Excel-style auto minimum: anchor at 0 unless the data sits far above it
     // (date-serial x values must not squash the points against the right edge)
     if (rawMin > 0 && rawMin <= rawMax - rawMin) rawMin = 0
@@ -1409,7 +2024,10 @@ function drawScatter(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): voi
     })
   }
 
-  const maxSize = Math.max(0, ...all.map((p) => p.size ?? 0))
+  const maxSize = maxNum(
+    all.map((p) => p.size ?? 0),
+    0,
+  )
   const rMax = Math.min(plotW, plotH) * 0.125
   pts.forEach((points, s) => {
     const color = seriesColor(chart, s)
@@ -1444,7 +2062,10 @@ function drawScatter(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): voi
 /** horizontal bar charts (c:barDir="bar"): value axis on x, categories on y,
  * first category in the bottom row and series 1 at the bottom of each group, like Word */
 function drawAxesHorizontal(svg: SVGElement, chart: ChartDisplay, geom: ChartGeom): void {
-  const rows = Math.max(chart.categories.length, ...chart.series.map((s) => s.values.length), 1)
+  const rows = maxNum(
+    chart.series.map((s) => s.values.length),
+    Math.max(chart.categories.length, 1),
+  )
   const stacked = chart.grouping !== undefined
   const pct = chart.grouping === 'percentStacked'
   const sums = stacked ? stackSums(chart, rows) : null
@@ -1453,8 +2074,8 @@ function drawAxesHorizontal(svg: SVGElement, chart: ChartDisplay, geom: ChartGeo
   const values = stacked
     ? [...sums!.pos.map(norm), ...sums!.neg.map(norm)]
     : chart.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
-  const rawMax = Math.max(0, ...values)
-  const rawMin = Math.min(0, ...values)
+  const rawMax = maxNum(values, 0)
+  const rawMin = minNum(values, 0)
   const step = niceStep((rawMax - rawMin) / 5 || 1)
   const min = Math.floor(rawMin / step) * step
   let max = Math.ceil(rawMax / step) * step || step
@@ -1732,38 +2353,7 @@ export function textboxIsFilled(box: TextboxDisplay): boolean {
   return Boolean(box.fill || box.fillImageDataUrl)
 }
 
-export function textboxBoxStyle(box: TextboxDisplay, opts?: { inCell?: boolean }): string {
-  const boxW = box.widthPx ?? 189
-  const boxH = box.heightPx ?? 113
-  // Word keeps shape text inside the preset's text rectangle (e.g. the
-  // ellipse's inscribed rect); bodyPr insets apply within that rect
-  const geomInset = box.prst ? shapeTextInsetsPx(box.prst, boxW, boxH) : null
-  const pad = (v: number, geom: number): number => Math.round((v + geom) * 100) / 100
-  const insetTop = pad(box.insetTopPx ?? 4.8, geomInset?.t ?? 0)
-  const insetRight = pad(box.insetRightPx ?? 9.6, geomInset?.r ?? 0)
-  const insetBottom = pad(box.insetBottomPx ?? 4.8, geomInset?.b ?? 0)
-  const insetLeft = pad(box.insetLeftPx ?? 9.6, geomInset?.l ?? 0)
-  // preset/custom geometry renders as an SVG background so the border follows
-  // the outline (a clip-path would clip a CSS outline away with the box corners)
-  const geomCss = box.pathData
-    ? custGeomBackgroundCss(box.pathData, boxW, boxH, box.fill, box.borderColor)
-    : box.prst
-      ? shapeBackgroundCss(box.prst, boxW, boxH, box.fill, box.borderColor, {
-          diag: box.lineDiag,
-          flipH: box.flipH,
-          flipV: box.flipV,
-        })
-      : null
-  const waStyle = box.wordArtId ? WORDART_CSS[box.wordArtId] : undefined
-  // picture fill (photo boxes / a:blipFill): tiles repeat at natural size,
-  // stretch fills cover the whole box. Document data, hence inline.
-  const fillImage = box.fillImageDataUrl
-    ? `background-image:url("${box.fillImageDataUrl}");` +
-      (box.fillTile
-        ? 'background-repeat:repeat'
-        : 'background-repeat:no-repeat;background-size:100% 100%')
-    : ''
-  const transforms = [box.rotDeg ? `rotate(${box.rotDeg}deg)` : '']
+export function textboxFloatPlacement(box: TextboxDisplay, opts?: { inCell?: boolean }): string {
   // Word keeps floating drawing objects on the page: a column-relative X that
   // would hang past a paper edge is pulled back on (Word-authored files carry
   // far-negative posOffsets; drawn literally the box leaves the page and cuts
@@ -1775,22 +2365,104 @@ export function textboxBoxStyle(box: TextboxDisplay, opts?: { inCell?: boolean }
   // Cell-anchored boxes resolve against the zero-width .doc-cell-boxes strut
   // (100% = 0px collapses the cap below the floor, pinning every in-cell
   // float at the page edge) and position from the cell anyway: no clamp.
-  const rawLeftPx = ((box.offsetXEmu ?? 0) / 9525).toFixed(1)
+  // A zero-width vertical connector is painted through the middle of its grab band.
+  const left = (box.offsetXEmu ?? 0) / 9525
+  const rawLeftPx = (left - (box.lineVert ? (box.widthPx ?? 0) / 2 : 0)).toFixed(1)
   const leftCss =
     box.widthPx && !box.pagePinned && !box.pageRelX && !opts?.inCell
       ? `clamp(calc(0px - var(--doc-margin-left,0px)), ${rawLeftPx}px, ` +
         `calc(var(--doc-content-w,100%) - ${box.widthPx}px + var(--doc-margin-right,0px)))`
       : `${rawLeftPx}px`
-  const floatPos = box.floating
+  return box.floating
     ? `position:absolute;left:${leftCss};top:${((box.offsetYEmu ?? 0) / 9525).toFixed(1)}px`
     : ''
+}
+
+export function textboxBoxStyle(box: TextboxDisplay, opts?: { inCell?: boolean; editorChrome?: boolean }): string {
+  const boxW = box.widthPx ?? 189
+  const boxH = box.heightPx ?? 113
+  // Word keeps shape text inside the preset's text rectangle (e.g. the
+  // ellipse's inscribed rect); bodyPr insets apply within that rect
+  const geomInset = box.prst ? shapeTextInsetsPx(box.prst, boxW, boxH) : null
+  const pad = (v: number, geom: number): number => Math.round((v + geom) * 100) / 100
+  const insetTop = pad(box.insetTopPx ?? 4.8, geomInset?.t ?? 0)
+  const insetRight = pad(box.insetRightPx ?? 9.6, geomInset?.r ?? 0)
+  const insetBottom = pad(box.insetBottomPx ?? 4.8, geomInset?.b ?? 0)
+  const insetLeft = pad(box.insetLeftPx ?? 9.6, geomInset?.l ?? 0)
+  // Adapted from GenOffice Docs 0688a850, Apache-2.0. Copyright 2026 Mainfunc, Inc.
+  // a translucent solid fill rides along as an 8-digit hex (svg and css alike)
+  const fill =
+    box.fill && box.fillAlpha !== undefined
+      ? box.fill +
+        Math.round(box.fillAlpha * 255)
+          .toString(16)
+          .padStart(2, '0')
+      : box.fill
+  // preset/custom geometry renders as an SVG background so the border follows
+  // the outline (a clip-path would clip a CSS outline away with the box corners)
+  // a picture drawn in a preset geometry (pic:spPr prstGeom) is the photo
+  // clipped to the outline, not a shape under a rectangular photo
+  const picClip =
+    box.fillImageDataUrl && box.prst && !box.pathData
+      ? (shapePaths(box.prst, boxW, boxH)?.main ?? null)
+      : null
+  // a:xfrm flipH / flipV: the outline is mirrored and the text stays upright,
+  // as in Word. A picture can only turn over with its whole box, so a picture
+  // box without text is mirrored whole. A straight line's flips pick its ends
+  const flipped = (box.flipH || box.flipV) && !isStraightLineKind(box.prst)
+  const flipsWhole = flipped && !!box.fillImageDataUrl && box.paras.length === 0
+  const mirror = flipped && !flipsWhole ? { h: box.flipH, v: box.flipV } : undefined
+  const geomCss = picClip
+    ? null
+    : box.pathData
+      ? custGeomBackgroundCss(
+          box.pathData,
+          boxW,
+          boxH,
+          fill,
+          box.borderColor,
+          box.borderWidthPx,
+          mirror,
+        )
+      : box.prst
+        ? shapeBackgroundCss(
+            box.prst,
+            boxW,
+            boxH,
+            fill,
+            box.borderColor,
+            { diag: box.lineDiag, vert: box.lineVert, flipH: box.flipH, flipV: box.flipV },
+            box.borderWidthPx,
+            mirror,
+          )
+        : null
+  const waStyle = box.wordArtId ? WORDART_CSS[box.wordArtId] : undefined
+  // picture fill (photo boxes / a:blipFill): tiles repeat at natural size,
+  // stretch fills cover the whole box. Document data, hence inline.
+  const fillImage = box.fillImageDataUrl
+    ? `background-image:url("${box.fillImageDataUrl}");` +
+      (box.fillTile
+        ? 'background-repeat:repeat'
+        : 'background-repeat:no-repeat;background-size:100% 100%')
+    : ''
+  // the editor's chrome layer (.box-rotator) carries the rotation so the
+  // selection handles turn with the box; the box itself stays unturned there
+  const transforms = [
+    box.rotDeg && !opts?.editorChrome ? `rotate(${box.rotDeg}deg)` : '',
+    flipsWhole && box.flipH ? 'scaleX(-1)' : '',
+    flipsWhole && box.flipV ? 'scaleY(-1)' : '',
+  ]
+  // the float slot normally lives on the box; in the editor's chrome the
+  // rotator mirrors it and the box goes static inside (see textboxFloatPlacement)
+  const floatPos = opts?.editorChrome ? '' : textboxFloatPlacement(box, opts)
   return [
     geomCss ?? '',
-    !geomCss && box.fill ? `background-color:#${box.fill}` : '',
+    !geomCss && fill ? `background-color:#${fill}` : '',
     !geomCss && box.borderColor ? `border-color:#${box.borderColor}` : '',
     !geomCss && box.borderColor ? `border-width:${box.borderWidthPx ?? 1}px` : '',
     !geomCss && box.borderColor && box.borderDash ? `border-style:${box.borderDash}` : '',
     fillImage,
+    picClip ? `clip-path:path("${picClip}")` : '',
     // shape-style fontRef color: the box default, so runs carrying their own
     // w:color still override it through the run spans (+ dark-page twin)
     box.textColor ? `color:#${box.textColor};${dkColor(box.textColor)}` : '',
@@ -1811,18 +2483,21 @@ export function textboxBoxStyle(box: TextboxDisplay, opts?: { inCell?: boolean }
     // behindDoc anchor: under the body text (per box, so paragraphs mixing
     // behind and front drawings keep the split); the relativeHeight rank
     // orders overlapping floats within each band like the image z bands
-    box.behind
-      ? `z-index:${Math.min(-1, -1000 + (box.z ?? 0))}`
-      : box.floating && box.z !== undefined
-        ? `z-index:${Math.max(1, 2 + box.z)}`
-        : '',
+    opts?.editorChrome
+      ? ''
+      : box.behind
+        ? `z-index:${Math.min(-1, -1000 + (box.z ?? 0))}`
+        : box.floating && box.z !== undefined
+          ? `z-index:${Math.max(1, 2 + box.z)}`
+          : '',
     // WordArt strings never wrap; spill instead of clipping when the
     // font-size approximation runs slightly wide
     box.nowrap ? 'white-space:nowrap;overflow:visible' : '',
-    // wps:bodyPr anchor="ctr|b": text body hugs the box middle/bottom
+    // GenOffice Docs 0688a850 (Apache-2.0). Keep the first line visible
+    // when a centered or bottom-aligned text body outgrows the shape.
     box.vAlign && box.heightPx
       ? `display:flex;flex-direction:column;justify-content:${
-          box.vAlign === 'bottom' ? 'flex-end' : 'center'
+          box.vAlign === 'bottom' ? 'safe flex-end' : 'safe center'
         }`
       : '',
     waStyle?.textShadow ? `text-shadow:${waStyle.textShadow}` : '',
@@ -1984,10 +2659,20 @@ function textboxRowSpec(para: TextboxParaDisplay): DomSpec {
   return ['div', attrs, ...cells]
 }
 
-export function renderTextboxSpec(box: TextboxDisplay, opts?: { inCell?: boolean }): DomSpec {
+/** Static and editable shape paragraphs share vertical East Asian line metrics. */
+export function textboxCjkClass(text: string, family: string | null): string {
+  if (!textHasCjk(text)) return ''
+  return family ? ' doc-textbox-cjk' : ' doc-textbox-cjk doc-textbox-cjk-inherited'
+}
+
+export function renderTextboxSpec(box: TextboxDisplay, opts?: { inCell?: boolean; editorChrome?: boolean }): DomSpec {
   const style = textboxBoxStyle(box, opts)
   const boxAttrs: Record<string, string> = {
     class: textboxIsFilled(box) ? 'doc-textbox doc-textbox-filled' : 'doc-textbox',
+  }
+  if (box.vert) {
+    boxAttrs.class += ' doc-textbox-vert'
+    if (box.vert !== 'vert') boxAttrs.class += ' doc-textbox-' + box.vert.toLowerCase()
   }
   if (style) boxAttrs.style = style
   // page-absolute V rendered from the anchor: syncFloatShifts re-pins it
@@ -2014,10 +2699,12 @@ export function renderTextboxSpec(box: TextboxDisplay, opts?: { inCell?: boolean
     // strut + grid snapping); inheriting the page's computed line-height
     // instead inflated every CJK textbox line to the body's pixel value
     const fontStyles: string[] = []
+    let cjkClass = ''
     if (text && !SPACE_ONLY_RE.test(text)) {
       fontStyles.push(`--doc-line-factor:${runsLineFactor(para.runs, text)}`)
       const fam = runsDeclaredFontFamily(para.runs)
       if (fam) fontStyles.push(`font-family:${fam}`)
+      cjkClass = textboxCjkClass(text, fam)
       const strut = runStrutHalfPoints(para.runs)
       if (strut) fontStyles.push(...strutFontCss(strut))
     } else {
@@ -2030,6 +2717,7 @@ export function renderTextboxSpec(box: TextboxDisplay, opts?: { inCell?: boolean
     const lineMult = cssAutoLineMult(para.lineRule, para.lineRawTwips, para.lineSpacing)
     const lh = cssLineHeight(para.lineRule, para.lineRawTwips, para.lineSpacing)
     const pStyles = [
+      inferredBidi(undefined, para.runs) ? 'direction:rtl' : 'direction:ltr',
       para.align ? `text-align:${para.align}` : '',
       // .doc-textbox-para's pre-wrap would still wrap a nowrap (WordArt) box
       box.nowrap ? 'white-space:nowrap' : '',
@@ -2065,6 +2753,7 @@ export function renderTextboxSpec(box: TextboxDisplay, opts?: { inCell?: boolean
         fixedLh ? ' doc-lh-fixed' : ''
       }${para.snapToGrid === false ? ' doc-nosnap' : ''}`,
     }
+    pAttrs.class += cjkClass
     if (para.styleId) pAttrs['data-style'] = para.styleId
     if (pStyles) pAttrs.style = pStyles
     // empty paragraphs hold a <br> so the caret can land on them while editing

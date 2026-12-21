@@ -20,8 +20,6 @@ interface FormState {
   command: string
   args: string
   env: string
-  /** stdio 专用工作目录；http/sse 提交时严禁携带（后端 schema 为 .strict()） */
-  cwd: string
   url: string
   headers: string
   alwaysLoad: boolean
@@ -36,7 +34,6 @@ const emptyForm = (type: TransportType = 'stdio'): FormState => ({
   command: '',
   args: '',
   env: '',
-  cwd: '',
   url: '',
   headers: '',
   alwaysLoad: false,
@@ -67,8 +64,6 @@ function buildConfig(form: FormState): Record<string, unknown> | string {
       if (idx > 0) env[line.slice(0, idx).trim()] = line.slice(idx + 1).trim()
     }
     if (Object.keys(env).length > 0) config.env = env
-    const cwd = form.cwd.trim()
-    if (cwd) config.cwd = cwd
   } else {
     if (!form.url.trim()) return 'url is required'
     config.url = form.url.trim()
@@ -111,50 +106,20 @@ export const McpSettingsPanel: React.FC = () => {
 
   const startEdit = (server: ServerStatus) => {
     setError(null)
-    // 从主进程透传的规范化配置快照回填全部字段，避免保存时用空表单覆盖未展示字段；
-    // 旧版状态源或无效配置可能缺 config，此时优雅降级为空默认值
-    const cfg = server.config
-    const args = Array.isArray(cfg?.args) ? cfg.args.join('\n') : ''
-    const env = cfg?.env && typeof cfg.env === 'object'
-      ? Object.entries(cfg.env).map(([k, v]) => `${k}=${v}`).join('\n')
-      : ''
-    const headers = cfg?.headers && typeof cfg.headers === 'object'
-      ? JSON.stringify(cfg.headers, null, 2)
-      : ''
+    // 面板只拿到状态概览；编辑从概览字段反推表单，未展示的字段（env 等）在保存时以表单为准
     setForm({
       originalName: server.name,
       name: server.name,
       scope: server.scope,
       type: server.type,
-      command: cfg?.command ?? '',
-      args,
-      env,
-      cwd: cfg?.cwd ?? '',
-      url: cfg?.url ?? '',
-      headers,
-      alwaysLoad: cfg?.alwaysLoad === true,
-      enabled: cfg?.enabled ?? server.status !== 'disabled',
-      timeoutMs: typeof cfg?.timeoutMs === 'number' ? String(cfg.timeoutMs) : '',
-    })
-  }
-
-  // 切换传输类型时清掉"离开的那一类"专属字段：既防误带（http/sse .strict() 拒绝 stdio 字段），
-  // 也避免旧值在表单状态里静默残留；url/headers 在 http 与 sse 间共用，保留
-  const changeType = (next: TransportType) => {
-    setForm((prev) => {
-      if (!prev || prev.type === next) return prev
-      const updated: FormState = { ...prev, type: next }
-      if (prev.type === 'stdio' && next !== 'stdio') {
-        updated.command = ''
-        updated.args = ''
-        updated.env = ''
-        updated.cwd = ''
-      }
-      if (prev.type !== 'stdio' && next === 'stdio') {
-        updated.url = ''
-        updated.headers = ''
-      }
-      return updated
+      command: '',
+      args: '',
+      env: '',
+      url: '',
+      headers: '',
+      alwaysLoad: false,
+      enabled: server.status !== 'disabled',
+      timeoutMs: '',
     })
   }
 
@@ -289,8 +254,7 @@ export const McpSettingsPanel: React.FC = () => {
               <select
                 className={`${inputCls} mt-1`}
                 value={form.type}
-                aria-label={t.mcpTransport}
-                onChange={(e) => changeType(e.target.value as TransportType)}
+                onChange={(e) => setForm({ ...form, type: e.target.value as TransportType })}
               >
                 <option value="stdio">stdio</option>
                 <option value="http">http</option>
@@ -318,19 +282,8 @@ export const McpSettingsPanel: React.FC = () => {
                 <input
                   className={`${inputCls} mt-1`}
                   value={form.command}
-                  aria-label={t.mcpCommand}
                   placeholder="npx -y @modelcontextprotocol/server-github"
                   onChange={(e) => setForm({ ...form, command: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-medium text-neutral-500">cwd</label>
-                <input
-                  className={`${inputCls} mt-1 font-mono text-xs`}
-                  value={form.cwd}
-                  aria-label="cwd"
-                  placeholder="/path/to/working-dir (optional)"
-                  onChange={(e) => setForm({ ...form, cwd: e.target.value })}
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -340,7 +293,6 @@ export const McpSettingsPanel: React.FC = () => {
                     className={`${inputCls} mt-1 font-mono text-xs`}
                     rows={3}
                     value={form.args}
-                    aria-label={t.mcpArgs}
                     placeholder={'-y\n@modelcontextprotocol/server-github'}
                     onChange={(e) => setForm({ ...form, args: e.target.value })}
                   />
@@ -351,7 +303,6 @@ export const McpSettingsPanel: React.FC = () => {
                     className={`${inputCls} mt-1 font-mono text-xs`}
                     rows={3}
                     value={form.env}
-                    aria-label={t.mcpEnv}
                     placeholder={'GITHUB_TOKEN=ghp_xxx'}
                     onChange={(e) => setForm({ ...form, env: e.target.value })}
                   />
@@ -365,7 +316,6 @@ export const McpSettingsPanel: React.FC = () => {
                 <input
                   className={`${inputCls} mt-1 font-mono text-xs`}
                   value={form.url}
-                  aria-label={t.mcpUrl}
                   placeholder="https://mcp.example.com/mcp"
                   onChange={(e) => setForm({ ...form, url: e.target.value })}
                 />
@@ -376,7 +326,6 @@ export const McpSettingsPanel: React.FC = () => {
                   className={`${inputCls} mt-1 font-mono text-xs`}
                   rows={2}
                   value={form.headers}
-                  aria-label={t.mcpHeaders}
                   placeholder={'{"Authorization": "Bearer ..."}'}
                   onChange={(e) => setForm({ ...form, headers: e.target.value })}
                 />
@@ -398,7 +347,6 @@ export const McpSettingsPanel: React.FC = () => {
               <input
                 className={`${inputCls} mt-1`}
                 value={form.timeoutMs}
-                aria-label={t.mcpTimeoutMs}
                 placeholder="30000"
                 onChange={(e) => setForm({ ...form, timeoutMs: e.target.value })}
               />

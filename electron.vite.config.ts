@@ -16,7 +16,7 @@ export default defineConfig({
   main: {
     define: { __NEXUS_CONTROL_ORIGIN__: JSON.stringify(process.env.NEXUS_CONTROL_ORIGIN ?? '') },
     plugins: [externalizeDepsPlugin()],
-    build: { rollupOptions: { input: { index: resolve('src/main/index.ts'), 'agent-host': resolve('src/main/host/entry.ts') } } },
+    build: { rollupOptions: { input: { index: resolve('src/main/index.ts'), 'agent-host': resolve('src/main/host/entry.ts'), 'paper-worker': resolve('src/main/paperReader/worker.ts') } } },
     resolve: {
       alias: {
         '@shared': resolve('src/shared'),
@@ -37,6 +37,7 @@ export default defineConfig({
     }
   },
   renderer: {
+    build: { rollupOptions: { input: { index: resolve('src/renderer/index.html'), wordPdf: resolve('src/renderer/wordPdf.html') } } },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src'),

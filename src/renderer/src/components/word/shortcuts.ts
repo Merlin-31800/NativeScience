@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850 · Copyright 2026 Mainfunc, Inc. · Apache-2.0
+// Native Science DW-001 RB: adapted keyboard, menu and command handling. See third-party/GenOffice-0688a850.
 /**
  * The single list of user-facing Docs keyboard shortcuts.
  *
@@ -43,7 +45,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   // ---- File ----
   { id: 'new', group: 'file', labelKey: 'appNew', keys: '⌘N' },
   { id: 'new-window', group: 'file', labelKey: 'appScNewWindow', keys: '⇧⌘N' },
-  { id: 'open', group: 'file', labelKey: 'ribbonOpen', keys: '⌘O' },
+  { id: 'open', group: 'file', labelKey: 'ribbonOpen', keys: '⌘O / ⇧⌘O' },
   { id: 'save', group: 'file', labelKey: 'appSave', keys: '⌘S' },
   { id: 'save-as', group: 'file', labelKey: 'ribbonSaveAs', keys: '⇧⌘S' },
   { id: 'print', group: 'file', labelKey: 'appPrintTitle', keys: '⌘P' },
@@ -127,8 +129,8 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'style-h2', group: 'para', labelKey: 'ribbonStyleHeading2', keys: '⌥⌘2' },
   { id: 'style-h3', group: 'para', labelKey: 'ribbonStyleHeading3', keys: '⌥⌘3' },
   { id: 'paragraph-dialog', group: 'para', labelKey: 'appParagraph', keys: '⌥⌘M' },
-  { id: 'move-up', group: 'para', labelKey: 'appScMoveUp', keys: '⌥⇧↑' },
-  { id: 'move-down', group: 'para', labelKey: 'appScMoveDown', keys: '⌥⇧↓' },
+  { id: 'move-up', group: 'para', labelKey: 'appScMoveUp', keys: '⌥⇧↑', win: 'Alt+Shift+Up' },
+  { id: 'move-down', group: 'para', labelKey: 'appScMoveDown', keys: '⌥⇧↓', win: 'Alt+Shift+Down' },
   { id: 'list-demote', group: 'para', labelKey: 'appScListDemote', keys: 'Tab' },
   {
     id: 'list-promote',
@@ -179,4 +181,36 @@ const IS_MAC = platformShortcuts('⌘') === '⌘'
 export function shortcutKeys(def: ShortcutDef, isMac = IS_MAC): string {
   if (isMac) return def.keys
   return def.win ?? macShortcutsToWin(def.keys)
+}
+
+/** A menu owns only unmodified keys. Never let a held Enter reopen a just
+ * closed panel, or turn an IME confirmation into a document command. */
+export function menuKey(
+  event: import('react').KeyboardEvent,
+  target: HTMLElement,
+  items: HTMLButtonElement[],
+  dismiss: () => void,
+): void {
+  if (event.defaultPrevented) return
+  const key = event.key
+  if (event.altKey || event.metaKey || event.ctrlKey) {
+    if (key === 'Enter' || key === ' ') event.preventDefault()
+    return
+  }
+  if (!['Enter', ' ', 'Escape', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.shiftKey) return
+  if (key === 'Escape') return dismiss()
+  if (key === 'Enter' || key === ' ') {
+    if (!event.repeat && target instanceof HTMLButtonElement && !target.disabled) target.click()
+    return
+  }
+  const enabled = items.filter((item) => !item.disabled && item.getClientRects().length)
+  if (!enabled.length) return
+  const index = enabled.findIndex((item) => item === target)
+  const next = key === 'Home' ? 0 : key === 'End' ? enabled.length - 1
+    : key === 'ArrowUp' ? (index <= 0 ? enabled.length - 1 : index - 1)
+    : (index + 1) % enabled.length
+  enabled[next].focus()
 }

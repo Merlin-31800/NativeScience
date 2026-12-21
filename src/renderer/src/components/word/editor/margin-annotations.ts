@@ -18,12 +18,20 @@
 import type { CommentInfo } from '@genoffice/docx-engine'
 import type { EditorView } from '@tiptap/pm/view'
 import type { Mark as PmMark, Node as PmNode } from '@tiptap/pm/model'
-import { t } from '../i18n/locale'
+import { getLang, t } from '../i18n/locale'
+// Native Science DW-001: use the same author and change-kind filters for bars and balloons.
+import type { RevisionFilter } from './revisions'
+import { addCardActions, collectDrafts, type MarginAction } from './margin-comment-actions'
 import { revisionAuthorVars } from './rev-colors'
 
-export const MARKUP_AREA_W = 200
+export const MARKUP_AREA_W = 260
+const CARD_W = MARKUP_AREA_W - 28
+const REV_AREA_W = 200
 const BUBBLE_W = 168
 const BUBBLE_ENTRY_X = 12
+const COMMENT_ENTRY_X = 14
+const BALLOON_ICON_X = 48
+const BALLOON_ICON_W = 18
 const BUBBLE_STACK_GAP = 6
 const CHANGE_BAR_X = 24
 const REV_TEXT_MAX = 220
@@ -66,23 +74,134 @@ function flashAnchors(pm: HTMLElement, id: string): void {
   )
 }
 
-function makeBubble(root: CommentInfo, replies: CommentInfo[], onJump: () => void): HTMLElement {
+export interface MarginThread {
+  id?: string
+  scope: number
+  act?: (rootId: string, action: MarginAction) => boolean
+}
+
+// Card identity and glyph adapted from GenOffice Docs 0688a850, Apache-2.0.
+/** stable avatar colour per author name, drawn from the revision ink cycle */
+function authorInk(name: string): string {
+  let h = 0
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0
+  const palette = ['#b91c1c', '#1d4ed8', '#15803d', '#7e22ce', '#0e7490', '#c2410c', '#be185d', '#4d7c0f']
+  const index = h % palette.length
+  const key = index ? '--docs-paper-rev-ink-' + index : '--docs-paper-rev-ink'
+  return 'var(' + key + ', ' + palette[index] + ')'
+}
+
+function authorInitials(c: Pick<CommentInfo, 'author' | 'initials'>): string {
+  if (c.initials) return c.initials.slice(0, 2)
+  const words = (c.author ?? '').trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return '?'
+  const raw = words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[words.length - 1][0]
+  return raw.toUpperCase()
+}
+
+function commentWhen(date: string | null | undefined): string {
+  if (!date) return ''
+  const ms = Date.parse(date)
+  if (Number.isNaN(ms)) return ''
+  const lang = getLang()
+  const diffMin = Math.round((ms - Date.now()) / 60000)
+  const abs = Math.abs(diffMin)
+  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'auto' })
+  if (abs < 1) return rtf.format(0, 'minute')
+  if (abs < 60) return rtf.format(diffMin, 'minute')
+  if (abs < 60 * 24) return rtf.format(Math.round(diffMin / 60), 'hour')
+  if (abs < 60 * 24 * 7) return rtf.format(Math.round(diffMin / (60 * 24)), 'day')
+  return new Date(ms).toLocaleDateString(lang)
+}
+
+function makeBalloonIcon(c: CommentInfo, on: boolean): HTMLElement {
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = `comment-balloon${on ? ' on' : ''}`
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false')
+  btn.title = `${c.author}\n${c.text.split('\n')[0] ?? ''}`
+  btn.dataset.commentId = c.id
+  btn.innerHTML =
+    '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M 2.99 3.91 h 10.01 v 6.83 h -5.46 L 4.81 13.46 v -2.73 h -1.82 z"/><path d="M 5.27 6.18 h 5.46 M 5.27 8.46 h 3.64"/></svg>'
+  btn.setAttribute('aria-label', btn.title)
+  return btn
+}
+
+function makeBubble(
+  root: CommentInfo,
+  replies: CommentInfo[],
+  onJump: () => void,
+  drafts: ReturnType<typeof collectDrafts>,
+  restack: () => void,
+  thread?: MarginThread,
+): HTMLElement {
   const bubble = document.createElement('div')
   bubble.className = 'comment-bubble'
+  bubble.dataset.commentId = root.id
   const addEntry = (c: CommentInfo, cls?: string) => {
     const entry = document.createElement('div')
-    if (cls) entry.className = cls
+    entry.className = cls ?? 'comment-entry'
+    entry.dataset.entryId = c.id
     const author = document.createElement('div')
     author.className = 'comment-bubble-author'
-    author.textContent = c.author
+    const name = c.author || t('appUnknownAuthor')
+    author.textContent = name
     const text = document.createElement('div')
     text.className = 'comment-bubble-text'
     text.textContent = c.text
-    entry.append(author, text)
+    const head = document.createElement('div')
+    head.className = 'margin-comment-head'
+    const avatar = document.createElement('span')
+    avatar.className = 'comment-avatar'
+    avatar.style.background = authorInk(name)
+    avatar.textContent = authorInitials(c)
+    const meta = document.createElement('span')
+    meta.className = 'comment-meta'
+    meta.appendChild(author)
+    head.append(avatar, meta)
+    if (c.date) {
+      const date = new Date(c.date)
+      if (Number.isFinite(date.getTime())) {
+        const when = document.createElement('time')
+        when.title = date.toLocaleString()
+        when.textContent = commentWhen(c.date)
+        meta.appendChild(when)
+      }
+    }
+    entry.append(head, text)
+    if (thread?.act) {
+      const act = thread.act
+      addCardActions({
+        bubble, head, text, comment: c, root, replyCount: replies.length,
+        act: action => bubble.isConnected && act(root.id, action), drafts, restack,
+      })
+    }
     bubble.appendChild(entry)
   }
   addEntry(root)
   for (const r of replies) addEntry(r, 'comment-bubble-reply')
+  if (thread?.id === root.id) {
+    bubble.classList.add('active')
+    const reply = thread.act
+    if (reply) {
+      const input = document.createElement('input')
+      input.className = 'comment-reply-input'
+      input.dataset.scope = String(thread.scope)
+      input.placeholder = t('appReplyPlaceholder')
+      input.setAttribute('aria-label', t('appReply'))
+      input.addEventListener('click', (e) => e.stopPropagation())
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation()
+        if (e.isComposing || e.keyCode === 229) return
+        if (e.key === 'Escape') input.blur()
+        if (e.key !== 'Enter' || e.shiftKey) return
+        e.preventDefault()
+        const text = input.value.trim()
+        if (text && input.isConnected && reply(root.id, { type: 'reply', text })) input.value = ''
+      })
+      bubble.appendChild(input)
+    }
+  }
   bubble.addEventListener('click', onJump)
   return bubble
 }
@@ -151,7 +270,11 @@ function authorOfJsonAttr(value: unknown): string {
  * fully deleted paragraph chains with the next paragraph's leading deletion
  * into one balloon, matching Word's "XXX¶XXX¶" grouping.
  */
-export function revGroupsOf(doc: PmNode): RevItem[] {
+function visible(filter: RevisionFilter | undefined, format: boolean, author: string) {
+  return !filter || ((format ? filter.format : filter.insDel) && !filter.hiddenAuthors.includes(author))
+}
+
+export function revGroupsOf(doc: PmNode, filter?: RevisionFilter): RevItem[] {
   const items: RevItem[] = []
   doc.descendants((node, pos) => {
     if (node.isTextblock) {
@@ -204,10 +327,11 @@ export function revGroupsOf(doc: PmNode): RevItem[] {
   items.sort((a, b) => a.from - b.from || a.to - b.to)
   const groups: RevItem[] = []
   for (const it of items) {
+    if (!visible(filter, it.kind === 'fmt', it.author)) continue
     const last = groups[groups.length - 1]
     if (
       last &&
-      last.kind === it.kind &&
+      last.kind === it.kind && last.author === it.author &&
       it.from <= last.to &&
       (it.kind === 'del' || it.text === last.text)
     ) {
@@ -311,6 +435,8 @@ export function syncMarginAnnotations(
   view?: EditorView,
   /** Word CMT-05:List 视图隐藏边距批注气泡(仅保留修订红线/气泡),默认显示 */
   commentBubbles = true,
+  filter?: RevisionFilter,
+  thread?: MarginThread,
 ): void {
   const f = zoomFactor
   const wrapRect = wrap.getBoundingClientRect()
@@ -323,7 +449,10 @@ export function syncMarginAnnotations(
     for (const el of pm.querySelectorAll<HTMLElement>(REV_SELECTOR)) {
       const rects = el.getClientRects()
       // Word TRK-03: ins/del spans carry their author for the change-bar color
-      const author = el.dataset.insAuthor ?? el.dataset.delAuthor ?? ''
+      const format = el.matches('.has-rpr-change, .has-ppr-change')
+      const author = format ? el.dataset.rprAuthor ?? el.dataset.pprChangeAuthor ?? '' :
+        el.dataset.insAuthor ?? el.dataset.delAuthor ?? authorOfJsonAttr(el.dataset.moveRevision)
+      if (!visible(filter, format, author)) continue
       if (rects.length > 0) {
         for (const r of rects) {
           if (r.height > 0)
@@ -342,10 +471,13 @@ export function syncMarginAnnotations(
       }
     }
   }
+  const balloons = wrap.closest('[data-balloons]')?.getAttribute('data-balloons')
+  const showIcons = balloons !== 'inline'
+
   // one bubble per open top-level thread that has an anchor range in the body
   // (CMT-05: suppressed entirely in List view — the comments pane is the list)
   const anchorOf = new Map<string, HTMLElement>()
-  if (commentBubbles) {
+  if (showIcons) {
     for (const span of pm.querySelectorAll<HTMLElement>('.doc-comment')) {
       for (const id of (span.dataset.commentIds ?? '').split(' ')) {
         if (id && !anchorOf.has(id)) anchorOf.set(id, span)
@@ -361,6 +493,7 @@ export function syncMarginAnnotations(
     make: () => HTMLElement
   }
   const placed: Placed[] = []
+  const icons: { comment: CommentInfo; top: number }[] = []
   const localThread = (c: CommentInfo, rect: DOMRect, blockAnchor: HTMLElement | null): Placed => ({
     sticky: true,
     top: (rect.top - wrapRect.top) / f,
@@ -376,14 +509,19 @@ export function syncMarginAnnotations(
         comments.filter((r) => r.parentId === c.id),
         // block-anchored threads have no .doc-comment span: flash the block itself
         blockAnchor ? () => flashEls([blockAnchor]) : () => flashAnchors(pm, c.id),
+        edits, restack, thread,
       ),
   })
+  const addThread = (c: CommentInfo, rect: DOMRect, block: HTMLElement | null) => {
+    icons.push({ comment: c, top: (rect.top - wrapRect.top) / f })
+    if (commentBubbles) placed.push(localThread(c, rect, block))
+  }
   for (const c of comments) {
-    if (!commentBubbles || c.parentId || c.done) continue
+    if (!showIcons || c.parentId || c.done) continue
     const el = anchorOf.get(c.id)
     const rect = el ? [...el.getClientRects()].find((r) => r.height > 0) : undefined
     if (rect) {
-      placed.push(localThread(c, rect, null))
+      addThread(c, rect, null)
       continue
     }
     // no mark in the body: anchor to the block whose XML carries the reference
@@ -396,13 +534,14 @@ export function syncMarginAnnotations(
     const blockEl =
       block && (pm.querySelector(`[data-idx="${block.docxIndex}"]`) as HTMLElement | null)
     const blockRect = blockEl && [...blockEl.getClientRects()].find((r) => r.height > 0)
-    if (blockEl && blockRect) placed.push(localThread(c, blockRect, blockEl))
+    if (blockEl && blockRect) addThread(c, blockRect, blockEl)
   }
 
   // revision balloons: only in balloon mode (print view, All Markup), where the
   // deleted text / format chips have left the flow
-  if (view && wrap.closest('.rev-balloon')) {
-    for (const g of revGroupsOf(view.state.doc)) {
+  if (view && (balloons === 'comments' || wrap.closest('.rev-balloon'))) {
+    for (const g of revGroupsOf(view.state.doc, filter)) {
+      if (balloons === 'comments' && g.kind !== 'fmt') continue
       const p = anchorPointFor(view, pm, g.from)
       if (!p) continue
       // hidden deletions have no rects for the bar pass above: mark their anchor
@@ -423,7 +562,7 @@ export function syncMarginAnnotations(
   placed.sort((a, b) => a.top - b.top)
   const bars = mergeSegs(segs)
 
-  if (bars.length === 0 && placed.length === 0) {
+  if (bars.length === 0 && placed.length === 0 && icons.length === 0) {
     clearMarginAnnotations(wrap)
     return
   }
@@ -434,10 +573,19 @@ export function syncMarginAnnotations(
     layer.className = 'page-margin-annotations'
     wrap.appendChild(layer)
   }
+  // Reflow rebuilds the overlay. Preserve only this document and thread's draft.
+  const previous = layer.querySelector<HTMLInputElement>('.comment-reply-input')
+  const draft = previous && thread && previous.dataset.scope === String(thread.scope) &&
+    previous.closest<HTMLElement>('.comment-bubble')?.dataset.commentId === thread.id
+    ? { value: previous.value, from: previous.selectionStart, to: previous.selectionEnd,
+        focused: previous === document.activeElement }
+    : undefined
+  const edits = collectDrafts(layer, thread?.scope)
   layer.textContent = ''
 
   wrap.classList.toggle('has-markup-area', placed.length > 0)
-  if (placed.length > 0) wrap.style.setProperty('--markup-w', `${MARKUP_AREA_W}px`)
+  const area = placed.some((item) => item.sticky) ? MARKUP_AREA_W : REV_AREA_W
+  if (placed.length > 0) wrap.style.setProperty('--markup-w', `${area}px`)
 
   const barX = (pmRect.left - wrapRect.left) / f + CHANGE_BAR_X
   for (const b of bars) {
@@ -456,8 +604,19 @@ export function syncMarginAnnotations(
     layer.appendChild(el)
   }
 
-  if (placed.length === 0) return
   const paperRight = (pmRect.right - wrapRect.left) / f
+  const iconTops = new Map<string, number>()
+  let prevIconBottom = -Infinity
+  for (const { comment, top } of icons.sort((a, b) => a.top - b.top)) {
+    const icon = makeBalloonIcon(comment, thread?.id === comment.id)
+    const iconTop = Math.max(top, prevIconBottom + 2)
+    icon.style.left = `${paperRight - BALLOON_ICON_X}px`
+    icon.style.top = `${iconTop}px`
+    layer.appendChild(icon)
+    iconTops.set(comment.id, iconTop)
+    prevIconBottom = iconTop + BALLOON_ICON_W
+  }
+  if (placed.length === 0) return
   const bubbleLeft = paperRight + BUBBLE_ENTRY_X
   const svg = document.createElementNS(SVG_NS, 'svg')
   svg.setAttribute('class', 'comment-leaders')
@@ -465,33 +624,61 @@ export function syncMarginAnnotations(
   // stack per page band; a bubble that cannot start within its band is dropped
   // (Word routes those to the overflow pane)
   const bands = pageBandsOf(pm, wrapRect, wrapRect.height / f, f)
-  let bandIdx = 0
-  let prevBottom = -Infinity
+  const cards: { bubble: HTMLElement; path: SVGPathElement; p: Placed }[] = []
   for (const p of placed) {
-    while (bandIdx < bands.length - 1 && p.top >= bands[bandIdx + 1].top) {
-      bandIdx++
-      prevBottom = -Infinity
-    }
     const bubble = p.make()
-    bubble.style.left = `${bubbleLeft}px`
-    bubble.style.width = `${BUBBLE_W}px`
-    const top = Math.max(p.top, prevBottom + BUBBLE_STACK_GAP, bands[bandIdx].top)
-    bubble.style.top = `${top}px`
+    bubble.style.left = `${p.sticky ? paperRight + COMMENT_ENTRY_X : bubbleLeft}px`
+    bubble.style.width = `${p.sticky ? CARD_W : BUBBLE_W}px`
     layer.appendChild(bubble)
-    if (
-      !p.sticky &&
-      top + bubble.offsetHeight > bands[bandIdx].bottom &&
-      top > bands[bandIdx].top
-    ) {
-      bubble.remove()
-      continue
+    if (draft && bubble.dataset.commentId === thread?.id) {
+      const input = bubble.querySelector<HTMLInputElement>('.comment-reply-input')
+      if (input) {
+        input.value = draft.value
+        if (draft.focused) input.focus({ preventScroll: true })
+        input.setSelectionRange(draft.from, draft.to)
+      }
     }
-    prevBottom = top + bubble.offsetHeight
     const path = document.createElementNS(SVG_NS, 'path')
-    path.setAttribute(
-      'd',
-      `M ${p.x} ${p.y} L ${paperRight + BUBBLE_ENTRY_X / 2} ${p.y} L ${bubbleLeft} ${top + 9}`,
-    )
     svg.appendChild(path)
+    cards.push({ bubble, path, p })
+  }
+  restack()
+  edits.focus?.focus({ preventScroll: true })
+  // The card event handlers outlive this pass. Release the detached DOM from the previous pass.
+  edits.inputs.clear()
+  edits.active = null
+  edits.focus = undefined
+
+  // Opening or cancelling an edit changes the height of this card and all subsequent positions.
+  function restack(): void {
+    let bandIdx = 0
+    let prevBottom = -Infinity
+    for (const { bubble, path, p } of cards) {
+      while (bandIdx < bands.length - 1 && p.top >= bands[bandIdx + 1].top) {
+        bandIdx++
+        prevBottom = -Infinity
+      }
+      const top = Math.max(p.top, prevBottom + BUBBLE_STACK_GAP, bands[bandIdx].top)
+      bubble.style.top = `${top}px`
+      bubble.hidden = false
+      if (!p.sticky && top + bubble.offsetHeight > bands[bandIdx].bottom && top > bands[bandIdx].top) {
+        bubble.hidden = true
+        path.removeAttribute('d')
+        continue
+      }
+      prevBottom = top + bubble.offsetHeight
+      if (p.sticky) {
+        const iconTop = iconTops.get(bubble.dataset.commentId ?? '') ?? p.top
+        path.setAttribute('class', 'comment-leader')
+        path.setAttribute('d',
+          `M ${paperRight - BALLOON_ICON_X + BALLOON_ICON_W} ${iconTop + BALLOON_ICON_W / 2} L ${paperRight + COMMENT_ENTRY_X} ${top + 9}`,
+        )
+        continue
+      }
+      path.setAttribute(
+        'd',
+        `M ${p.x} ${p.y} L ${paperRight + BUBBLE_ENTRY_X / 2} ${p.y} L ${bubbleLeft} ${top + 9}`,
+      )
+    }
   }
 }

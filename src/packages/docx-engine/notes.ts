@@ -1,3 +1,15 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0, 0688a850. Native Science DW-001: preserve note wrappers and replay scoped revisions.
+import { applyRevisionResolutions } from './revision-xml'
+import { unsafeRoundtrip } from './package-integrity'
+import {
+  attrsOf,
+  childrenOf,
+  findChild,
+  nameOf,
+  serializeXNode,
+  xmlParser,
+  type XNode,
+} from './xml-utils'
 import { decodeEntities } from './parse-xml-text'
 import { patchParagraphTexts } from './text-patch'
 import type { NoteInfo, NoteRun, TextOutline } from './types'
@@ -69,13 +81,33 @@ export function rootAttributes(
  */
 const NOTE_REF_MARK_RE = /<w:(?:footnote|endnote)Ref\b\s*\/?>/
 
+/** GenOffice 0688a850. Only the separator's own paragraph sets the rule's row height. */
+export function parseNoteSeparator(xml: string, kind: NoteKind): Pick<NoteInfo, 'styleId' | 'spacing'> | undefined {
+  const entry = ENTRY[kind]
+  const sep = new RegExp(
+    `<${entry}\\s(?=[^>]*w:type=(?:"separator"|'separator'))[^>]*[^/>]>([\\s\\S]*?)</${entry}>`,
+  ).exec(xml)
+  const para = sep && noteParagraphsOf(sep[1])[0]
+  if (!para) return undefined
+  return {
+    styleId: /<w:pStyle\s[^>]*w:val=["']([^"']+)["']/.exec(para)?.[1],
+    spacing: noteDirectSpacing(para),
+  }
+}
+
 /** real notes (separator entries excluded), in file order */
 export function parseNotesXml(xml: string, kind: NoteKind): NoteInfo[] {
   return noteEntriesOf(xml, kind).map(({ id, text, xml: entryXml }) => {
-    const richParas = noteRichParas(entryXml)
+    const richParas = /<w:(?:ins|del|moveFrom|moveTo|rPrChange)\b/.test(entryXml)
+      ? trackedNoteParas(entryXml)
+      : noteRichParas(entryXml)
     const hasFormat = richParas.some((paras) =>
       paras.some(
         (r) =>
+          r.refMark ||
+          r.ins ||
+          r.del ||
+          r.rPrChange ||
           r.bold ||
           r.italic ||
           r.underline ||
@@ -114,7 +146,10 @@ function noteDirectSpacing(entryXml: string): NoteInfo['spacing'] {
     return v === undefined ? undefined : parseInt(v, 10)
   }
   const rule = /w:lineRule="(auto|atLeast|exact)"/.exec(sp)?.[1] as
-    'auto' | 'atLeast' | 'exact' | undefined
+    | 'auto'
+    | 'atLeast'
+    | 'exact'
+    | undefined
   const before = num('before')
   const after = num('after')
   const line = num('line')
@@ -126,23 +161,90 @@ function noteDirectSpacing(entryXml: string): NoteInfo['spacing'] {
   }
 }
 
+// Read only the run's own formatting. Looking through rPrChange here would
+// apply the old formatting to the live run and hide deletions from the list.
+function trackedNoteParas(xml: string): NoteRun[][] {
+  const root = (xmlParser.parse(xml) as XNode[])[0]
+  const paragraphs: NoteRun[][] = []
+  const moves = new Map<string, string>()
+  const record = (node: XNode) => {
+    const a = attrsOf(node)
+    const tag = nameOf(node) ?? ''
+    const move = /^w:move/.test(tag)
+    const range = move && [...moves].reverse().find(([key]) => key.startsWith(tag + ':'))?.[1]
+    return {
+      author: a['w:author'] ?? '',
+      id: a['w:id'],
+      date: a['w:date'],
+      ...(move ? { move: range || a['w:name'] || 'move' + (a['w:id'] ?? '') } : {}),
+    }
+  }
+  const walk = (node: XNode, marks: Pick<NoteRun, 'ins' | 'del'>, runs?: NoteRun[]) => {
+    const tag = nameOf(node)
+    if (tag && /^w:move(From|To)Range(Start|End)$/.test(tag)) {
+      const a = attrsOf(node)
+      const key = tag.split('Range')[0] + ':' + a['w:id']
+      if (tag.endsWith('Start')) moves.set(key, a['w:name'] ?? 'move' + a['w:id'])
+      else moves.delete(key)
+      return
+    }
+    if (tag === 'w:p') {
+      runs = []
+      paragraphs.push(runs)
+    }
+    if (tag === 'w:ins' || tag === 'w:moveTo') marks = { ...marks, ins: record(node) }
+    if (tag === 'w:del' || tag === 'w:moveFrom') marks = { ...marks, del: record(node) }
+    if (tag === 'w:r' && runs) {
+      const props = findChild(node, 'w:rPr')
+      const change = props && findChild(props, 'w:rPrChange')
+      const old = change && findChild(change, 'w:rPr')
+      const raw = serializeXNode(node).replace(/w:delText\b/g, 'w:t')
+      const live = change ? raw.replace(serializeXNode(change), '') : raw
+      const run = noteRichParas('<w:p>' + live + '</w:p>', false)[0]?.[0]
+      if (!run) return
+      if (change) {
+        const prior =
+          old &&
+          noteRichParas('<w:p><w:r>' + serializeXNode(old) + '<w:t>X</w:t></w:r></w:p>')[0]?.[0]
+        const { text: _text, ...format } = prior ?? { text: '' }
+        run.rPrChange = { ...record(change), old: format }
+      }
+      runs.push({ ...run, ...marks })
+      return
+    }
+    for (const child of childrenOf(node)) walk(child, marks, runs)
+  }
+  if (root) walk(root, {})
+  trimNoteSpacer(paragraphs)
+  return paragraphs
+}
+
+/** Match self-closing paragraphs first so they cannot consume the next note paragraph. */
+function noteParagraphsOf(entryXml: string): string[] {
+  return entryXml.match(/<w:p(?:\s[^>]*)?\/>|<w:p[\s>][\s\S]*?<\/w:p>/g) ?? []
+}
+
 /** Display runs per paragraph (bold/italic/underline/strike, color, size); the footnote self-reference mark run is skipped */
-function noteRichParas(entryXml: string): NoteRun[][] {
+function noteRichParas(entryXml: string, trim = true): NoteRun[][] {
   const out: NoteRun[][] = []
-  const pRe = /<w:p[\s>][\s\S]*?<\/w:p>|<w:p\/>/g
-  let p: RegExpExecArray | null
   const flag = (rPr: string, tag: string) =>
     new RegExp(
       `<w:${tag}(?:\\s*/>|\\s(?![^>]*w:val=(?:"(?:0|false|none|off)"|'(?:0|false|none|off)'))[^>]*/>)`,
       'i',
     ).test(rPr)
-  while ((p = pRe.exec(entryXml)) !== null) {
+  for (const p of noteParagraphsOf(entryXml)) {
     const runs: NoteRun[] = []
     const rRe = /<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g
     let r: RegExpExecArray | null
-    while ((r = rRe.exec(p[0])) !== null) {
+    while ((r = rRe.exec(p)) !== null) {
       const inner = r[1]
-      if (NOTE_REF_MARK_RE.test(inner)) continue
+      if (NOTE_REF_MARK_RE.test(inner)) {
+        // Retain an inline reference such as the numeral in "(1)". A leading
+        // reference stays implicit so the usual spacer trimming is unchanged.
+        if (!out.length && runs.some((r) => r.text.trim()) && !runs.some((r) => r.refMark))
+          runs.push({ text: '', refMark: true })
+        continue
+      }
       const text = notePlainText(inner)
       if (!text) continue
       const rPr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(inner)?.[0] ?? ''
@@ -171,13 +273,17 @@ function noteRichParas(entryXml: string): NoteRun[][] {
     }
     out.push(runs)
   }
+  if (trim) trimNoteSpacer(out)
+  return out
+}
+
+function trimNoteSpacer(out: NoteRun[][]): void {
   // Strip the first paragraph's leading space (spacer after the self-reference
   // mark); a spacer that was its own run empties out and is dropped entirely
   if (out[0]?.[0]) {
     out[0][0].text = out[0][0].text.replace(/^\s+/, '')
     if (out[0][0].text === '') out[0].shift()
   }
-  return out
 }
 
 /** w14:textOutline with a solid srgb fill (theme colours need the full parser) */
@@ -203,17 +309,14 @@ function noteEntriesOf(
 ): Array<{ id: string; text: string; xml: string }> {
   const out: Array<{ id: string; text: string; xml: string }> = []
   const entry = ENTRY[kind]
-  const re = new RegExp(`<${entry}(\\s[^>]*)?>([\\s\\S]*?)</${entry}>`, 'g')
+  const re = new RegExp(`<${entry}(\\s[^>]*[^/>])?>([\\s\\S]*?)</${entry}>`, 'g')
   let m: RegExpExecArray | null
   while ((m = re.exec(xml)) !== null) {
     const attrs = m[1] ?? ''
     if (/w:type=(?:"[^"]*"|'[^']*')/.test(attrs)) continue // separator / continuation entries
     const id = /w:id=(?:"([^"]+)"|'([^']+)')/.exec(attrs)?.slice(1, 3).find(Boolean)
     if (!id) continue
-    const paras: string[] = []
-    const pRe = /<w:p[\s>][\s\S]*?<\/w:p>|<w:p\/>/g
-    let p: RegExpExecArray | null
-    while ((p = pRe.exec(m[2])) !== null) paras.push(notePlainText(p[0]))
+    const paras = noteParagraphsOf(m[2]).map(notePlainText)
     // the first paragraph starts with the self-reference mark + a spacer
     if (paras.length > 0) paras[0] = paras[0].replace(/^\s+/, '')
     out.push({ id, text: paras.join('\n'), xml: m[0] })
@@ -278,12 +381,16 @@ function noteEntryXml(kind: NoteKind, note: NoteInfo): string {
       const sz = runs[0]?.sizeHalfPoints
       const szXml = sz ? `<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>` : ''
       const refRun =
-        i === 0
+        i === 0 && !note.noRefMark && !runs.some((r) => r.refMark)
           ? `<w:r><w:rPr><w:vertAlign w:val="superscript"/>${szXml}</w:rPr><${refTag}/></w:r>` +
             `<w:r>${sz ? `<w:rPr>${szXml}</w:rPr>` : ''}<w:t xml:space="preserve"> </w:t></w:r>`
           : ''
       const pPr = '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
-      return `<w:p>${pPr}${refRun}${runs.map(noteRunXml).join('')}</w:p>`
+      const content = runs.map((run) => {
+        if (!run.refMark) return noteRunXml(run)
+        return note.noRefMark ? '' : '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><' + refTag + '/></w:r>'
+      })
+      return `<w:p>${pPr}${refRun}${content.join('')}</w:p>`
     })
     return `<${entry} w:id="${escapeXmlAttr(note.id)}">${paras.join('')}</${entry}>`
   }
@@ -315,6 +422,28 @@ export function buildNotesXml(
   notes: NoteInfo[],
   originalXml: string | null,
 ): string {
+  // Preserve prologue, root, whitespace, ordering, separators and unrelated
+  // entries exactly on review. Never fall back to regenerating a stale note.
+  if (notes.some((n) => n.revisionsResolved?.length)) {
+    if (!originalXml) unsafeRoundtrip('原始注释部件缺失')
+    const entries = noteEntriesOf(originalXml, kind)
+    if (entries.length !== notes.length || new Set(notes.map((n) => n.id)).size !== notes.length)
+      unsafeRoundtrip('注释列表与原记录不一致')
+    let cursor = 0
+    let out = ''
+    for (const [i, n] of notes.entries()) {
+      const orig = entries[i]
+      if (orig.id !== n.id) unsafeRoundtrip('注释锚点已失效')
+      const start = originalXml.indexOf(orig.xml, cursor)
+      if (start < 0) unsafeRoundtrip('注释区域已失效')
+      const next = applyRevisionResolutions(orig.xml, n.revisionsResolved)
+      const text = noteEntriesOf(next, kind)[0]?.text
+      if (text !== n.text) unsafeRoundtrip('注释文本与修订结果不一致')
+      out += originalXml.slice(cursor, start) + next
+      cursor = start + orig.xml.length
+    }
+    return out + originalXml.slice(cursor)
+  }
   const entry = ENTRY[kind]
   let structural = ''
   const originals = new Map<string, { text: string; xml: string }>()
@@ -329,7 +458,7 @@ export function buildNotesXml(
   if (!structural) structural = separatorEntries(kind)
   const body = notes
     .map((n) => {
-      const orig = originals.get(n.id)
+      const orig = n.created ? undefined : originals.get(n.id)
       if (!orig) return noteEntryXml(kind, n)
       if (orig.text === n.text) return orig.xml
       const patched = patchParagraphTexts(orig.xml, n.text, {

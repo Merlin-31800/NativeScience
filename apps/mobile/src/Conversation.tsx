@@ -16,6 +16,7 @@ import {
 } from "react-native";
 import { Text, TextInput } from "./Typography";
 import { themedStyles, useTheme } from "./Theme";
+import { PromptText, UserBubble, SubmitAction } from "./ChatSurface";
 import { MessageContent } from "./MessageContent";
 import { ApprovalDock } from "./ApprovalDock";
 import { t } from "./mobileText";
@@ -24,6 +25,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Glass, GlassBackdrop, GlassScrim, Icon, IconButton } from "./Glass";
 import { VoiceControls } from "./VoiceControls";
 import { ModelSelector } from "./ModelSelector";
+import { UsageRing } from "./paseo/Glyph";
+import { GlassModal } from "./GlassModal";
+import { DiffPill, type Counts } from "./paseo/DiffStat";
 import { PermissionControl } from "./PermissionControl";
 import { TaskQueue, type TaskQueueProps } from "./TaskQueue";
 import { sameUploads } from "./PhoneQueue";
@@ -59,7 +63,12 @@ interface Props {
   approvalBusy?: string[];
   simulation?: boolean;
   navigation?: {
+    session?: { title?: string; customTitle?: string | null };
+    workspaceName?: string;
     sessions(): void;
+    openFiles?(): void;
+    changes?(): void;
+    diffStat?: Counts;
     create(): void;
     more(): void;
     tools?(): void;
@@ -122,11 +131,11 @@ function UserText({ message }: { message: ChatMessage }) {
       {message.id.startsWith("steer_") && (
         <Text style={s.guidance}>{t("Steer this run")}</Text>
       )}
-      <Text selectable style={s.userText}>
+      <PromptText>
         {references && !showPaths
           ? message.content.slice(0, split)
           : message.content}
-      </Text>
+      </PromptText>
       {references ? (
         <Pressable
           accessibilityRole="button"
@@ -157,11 +166,13 @@ const MessageRow = memo(function MessageRow({
   message,
   showActivity,
   rows,
+  openChanges,
   paceText,
 }: {
   message: ChatMessage;
   showActivity: boolean;
   rows: ReturnType<typeof useConversationScroll>["rows"];
+  openChanges?(): void;
   paceText: boolean;
 }) {
   const s = useStyles();
@@ -178,14 +189,15 @@ const MessageRow = memo(function MessageRow({
       style={s.message}
     >
       {message.role === "user" ? (
-        <View style={s.user}>
+        <UserBubble>
           <UserText message={message} />
-        </View>
+        </UserBubble>
       ) : (
         <MessageContent
           message={message}
           showActivity={showActivity}
           paceText={paceText}
+          openChanges={openChanges}
           onToggleDetail={toggle}
         />
       )}
@@ -240,7 +252,7 @@ export function Conversation(props: Props) {
   const { bottom, top: safeTop } = useSafeAreaInsets();
   const [compact, setCompact] = useState(false);
   const [dockHeight, setDockHeight] = useState(88);
-  const headerHeight = compact ? 52 : 64;
+  const headerHeight = compact ? 44 : 52;
   const { width, height } = useWindowDimensions();
   const narrow = width < 350;
   const topFade = compact
@@ -254,8 +266,19 @@ export function Conversation(props: Props) {
   const editorAllowed = width < 600 && !approvals.length && !pending;
   const expanded = editing && editorAllowed;
   const canExpand =
-    editorAllowed && (expanded || (!!draft && inputHeight > 80));
-  const stacked = guideVisible && (width < 540 || expanded);
+    editorAllowed && (expanded || (!!draft && inputHeight >= 72));
+  const [focused, setFocused] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
+  const lastUsage = showUsage ? [...messages].reverse().find(m => m.role === "assistant" && m.usage)?.usage : undefined;
+  const toolbar =
+    !!props.navigation &&
+    !compact &&
+    !pending &&
+    !approvals.length &&
+    !guideVisible &&
+    !expanded;
+  const diffStat = props.navigation?.diffStat;
+  const stacked = toolbar || (guideVisible && (width < 540 || expanded));
   const multiline = fieldHeight > 48 || expanded || stacked;
   // Keep the same native input and selection through the transition.
   useLayoutEffect(() => {
@@ -350,7 +373,7 @@ export function Conversation(props: Props) {
   // Keep the scroll range stable when the jump control appears. Only the
   // fade grows, so history offsets and the follow threshold stay unchanged.
   const bottomFade = overlapBottom
-    ? dockHeight + (compact ? 24 : detached ? 112 : 38)
+    ? dockHeight + (compact ? 24 : detached ? 112 : 10)
     : detached && !compact
       ? 88
       : 0;
@@ -359,6 +382,137 @@ export function Conversation(props: Props) {
     : start && !props.history?.hasOlder
       ? `${t("View earlier messages")} · ${t("Earlier message count").replace("{count}", String(start))}`
       : t("View earlier messages");
+  const actions = (
+    <>
+      {canSpeak && (
+        <VoiceControls
+          preview={props.simulation}
+          disabled={!online || !!busy || !!loading}
+          onTranscript={addTranscript}
+        />
+      )}
+      {(guideVisible || (shouldQueue && !!content) || (running && online)) && (
+        <View
+          style={[
+            s.runActions,
+            ((!toolbar && stacked) || expanded) && s.stackActions,
+          ]}
+        >
+          {!toolbar &&
+            stacked &&
+            !expanded &&
+            props.navigation?.tools &&
+            !!props.workspace && (
+              <IconButton
+                name="plus"
+                label={t("Workspace tools")}
+                onPress={props.navigation.tools}
+              />
+            )}
+          {((!toolbar && stacked) || expanded) && <View style={{ flex: 1 }} />}
+          {guideVisible && (
+            <Pressable
+              key={`steer-${props.actionGeneration}`}
+              testID="steer-send"
+              accessibilityRole="button"
+              accessibilityLabel={t("Guide this task")}
+              disabled={guideLocked}
+              style={({ pressed }) => [
+                s.guide,
+                pressed && s.pressed,
+                guideLocked && s.disabled,
+              ]}
+              onPress={() => {
+                setEditing(false);
+                latest();
+                props.steer?.();
+              }}
+            >
+              <Text style={s.guideLabel}>
+                {stacked ? t("Guide this task") : t("Steer")}
+              </Text>
+            </Pressable>
+          )}
+          {shouldQueue && !!content && (
+            <Pressable
+              testID="queue-enqueue"
+              accessibilityRole="button"
+              accessibilityLabel={t("Add to queue")}
+              disabled={queueLocked || permissionUnavailable}
+              onPress={() => {
+                setEditing(false);
+                queue?.enqueue();
+              }}
+              style={({ pressed }) => [
+                s.send,
+                s.idle,
+                running && online && { marginRight: 8 },
+                pressed && s.pressed,
+                (queueLocked || permissionUnavailable) && s.disabled,
+              ]}
+            >
+              <Icon name="queue" color={colors.liveText} />
+            </Pressable>
+          )}
+          {running && online && (
+            <Pressable
+              key={`stop-${props.actionGeneration}`}
+              accessibilityRole="button"
+              accessibilityLabel={t("Stop current task")}
+              disabled={props.stopping || loading || props.missingRunId}
+              onPress={props.stop}
+              style={({ pressed }) => [
+                s.send,
+                pending && { marginRight: 8 },
+                pressed && s.pressed,
+                (props.stopping || loading || props.missingRunId) && s.disabled,
+              ]}
+            >
+              <Icon name="stop" color={colors.sendText} />
+            </Pressable>
+          )}
+        </View>
+      )}
+      {!canSpeak && !shouldQueue && (!running || pending || !online) && (
+        <SubmitAction
+          key={`send-${props.actionGeneration}-${!!pending}`}
+          label={
+            props.simulation
+              ? t("Preview send")
+              : pending
+                ? t("Retry unconfirmed task")
+                : t("Send task")
+          }
+          disabled={
+            !online ||
+            !!busy ||
+            !!loading ||
+            !content ||
+            (!pending && queueLocked) ||
+            permissionUnavailable ||
+            (running && !pending)
+          }
+          onPress={() => {
+            setEditing(false);
+            latest();
+            props.send();
+          }}
+        >
+          {pending ? <Text style={s.retry}>{t("Retry")}</Text> : null}
+        </SubmitAction>
+      )}
+    </>
+  );
+  const modelPicker = (
+    <ModelSelector
+      catalog={props.catalog}
+      selected={props.model}
+      onSelect={props.selectModel}
+      refresh={props.refreshModels}
+      disabled={!online || !!busy || !!pending}
+      error={props.modelError}
+    />
+  );
   return (
     <View
       style={s.root}
@@ -386,7 +540,7 @@ export function Conversation(props: Props) {
                 {
                   paddingTop: overlapTop ? topFade : 12,
                   paddingBottom: overlapBottom
-                    ? dockHeight + (compact ? 24 : 68)
+                    ? dockHeight + (compact ? 24 : 20)
                     : 14,
                 },
               ]}
@@ -438,6 +592,11 @@ export function Conversation(props: Props) {
                   key={message.id}
                   message={message}
                   rows={rows}
+                  openChanges={
+                    start + index === messages.length - 1
+                      ? props.navigation?.changes
+                      : undefined
+                  }
                   paceText={paceText && start + index === messages.length - 1}
                   showActivity={
                     showActivity && start + index === messages.length - 1
@@ -468,28 +627,35 @@ export function Conversation(props: Props) {
             style={[s.header, { height: headerHeight }]}
           >
             {props.navigation && (
-              <Glass>
-                <IconButton
-                  name="menu"
-                  label={t("Sessions")}
-                  onPress={props.navigation.sessions}
-                />
-              </Glass>
+              <IconButton
+                name="menu"
+                size={18}
+                color={colors.muted}
+                label={t("Sessions")}
+                onPress={props.navigation.sessions}
+              />
             )}
             <View
               style={[s.center, !props.navigation && { alignItems: "center" }]}
             >
-              <ModelSelector
-                catalog={props.catalog}
-                selected={props.model}
-                onSelect={props.selectModel}
-                refresh={props.refreshModels}
-                disabled={!online || !!busy || !!pending}
-                error={props.modelError}
-              />
+              {toolbar ? (
+                <View style={{ maxWidth: "100%" }}>
+                  <Text style={s.sessionTitle} numberOfLines={1}>
+                    {props.navigation?.session?.customTitle ||
+                      props.navigation?.session?.title ||
+                      t("New chat")}
+                  </Text>
+                  <Text style={s.sessionWorkspace} numberOfLines={1}>
+                    {props.navigation?.workspaceName ||
+                      props.workspace?.split(/[\\/]/).pop()}
+                  </Text>
+                </View>
+              ) : (
+                modelPicker
+              )}
             </View>
             {props.navigation && (
-              <Glass style={s.headerActions}>
+              <View style={s.headerActions}>
                 <Pressable
                   testID="session-counter"
                   accessibilityRole="button"
@@ -508,9 +674,26 @@ export function Conversation(props: Props) {
                       : props.navigation.count}
                   </Text>
                 </Pressable>
-                {!narrow && (
+                <IconButton
+                  name="more"
+                  size={18}
+                  color={colors.muted}
+                  label={t("More")}
+                  onPress={props.navigation.more}
+                />
+                {props.navigation.openFiles ? (
+                  <IconButton
+                    name="panel"
+                    size={18}
+                    color={colors.muted}
+                    label="打开工作区侧栏"
+                    onPress={props.navigation.openFiles}
+                  />
+                ) : (
                   <IconButton
                     name="write"
+                    size={18}
+                    color={colors.muted}
                     label={t("New chat")}
                     disabled={
                       !online || !!busy || !!pending || !props.workspace
@@ -518,12 +701,7 @@ export function Conversation(props: Props) {
                     onPress={props.navigation.create}
                   />
                 )}
-                <IconButton
-                  name="more"
-                  label={t("More")}
-                  onPress={props.navigation.more}
-                />
-              </Glass>
+              </View>
             )}
           </View>
           {!overlapTop &&
@@ -638,14 +816,21 @@ export function Conversation(props: Props) {
             上次发送尚未确认，重试会核对原任务，不会重复执行。
           </Text>
         )}
+        {toolbar && !running && online && !loading && props.navigation?.changes &&
+          diffStat && (diffStat.additions > 0 || diffStat.deletions > 0) && (
+            <DiffPill {...diffStat} onPress={props.navigation.changes} />
+          )}
         <Glass
           variant="composer"
+          focused={focused}
+          toolbar={toolbar}
           multiline={multiline}
           style={[
             s.inputBox,
             narrow && { paddingLeft: 6, paddingRight: 6 },
             multiline && s.multiline,
             stacked && s.stack,
+            toolbar && s.toolbarBox,
             expanded && s.fullBox,
           ]}
           testID="mobile-composer"
@@ -662,6 +847,8 @@ export function Conversation(props: Props) {
             )}
           <TextInput
             ref={input}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
             accessibilityLabel={t("Task message")}
             placeholder={
               props.simulation
@@ -698,8 +885,11 @@ export function Conversation(props: Props) {
               s.input,
               narrow && { paddingHorizontal: 2 },
               stacked && !expanded && s.stackInput,
+              toolbar && s.toolbarField,
               stacked && canExpand && { paddingRight: 44 },
-              expanded ? s.fullInput : { height: fieldHeight },
+              expanded
+                ? s.fullInput
+                : { height: toolbar && fieldHeight === 44 ? 32 : fieldHeight },
             ]}
             value={draft}
             editable={!pending}
@@ -717,142 +907,45 @@ export function Conversation(props: Props) {
               }}
             />
           )}
-          {canSpeak && (
-            <VoiceControls
-              preview={props.simulation}
-              disabled={!online || !!busy || !!loading}
-              onTranscript={addTranscript}
-            />
-          )}
-          {(guideVisible ||
-            (shouldQueue && !!content) ||
-            (running && online)) && (
-            <View
-              style={[s.runActions, (stacked || expanded) && s.stackActions]}
-            >
-              {stacked &&
-                !expanded &&
-                props.navigation?.tools &&
-                !!props.workspace && (
-                  <IconButton
-                    name="plus"
-                    label={t("Workspace tools")}
-                    onPress={props.navigation.tools}
-                  />
-                )}
-              {(stacked || expanded) && <View style={{ flex: 1 }} />}
-              {guideVisible && (
-                <Pressable
-                  key={`steer-${props.actionGeneration}`}
-                  testID="steer-send"
-                  accessibilityRole="button"
-                  accessibilityLabel={t("Guide this task")}
-                  disabled={guideLocked}
-                  style={({ pressed }) => [
-                    s.guide,
-                    pressed && s.pressed,
-                    guideLocked && s.disabled,
-                  ]}
-                  onPress={() => {
-                    setEditing(false);
-                    latest();
-                    props.steer?.();
-                  }}
-                >
-                  <Text style={s.guideLabel}>
-                    {stacked ? t("Guide this task") : t("Steer")}
-                  </Text>
-                </Pressable>
-              )}
-              {shouldQueue && !!content && (
-                <Pressable
-                  testID="queue-enqueue"
-                  accessibilityRole="button"
-                  accessibilityLabel={t("Add to queue")}
-                  disabled={queueLocked || permissionUnavailable}
-                  onPress={() => {
-                    setEditing(false);
-                    queue?.enqueue();
-                  }}
-                  style={({ pressed }) => [
-                    s.send,
-                    s.idle,
-                    running && online && { marginRight: 8 },
-                    pressed && s.pressed,
-                    (queueLocked || permissionUnavailable) && s.disabled,
-                  ]}
-                >
-                  <Icon name="queue" color={colors.liveText} />
-                </Pressable>
-              )}
-              {running && online && (
-                <Pressable
-                  key={`stop-${props.actionGeneration}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("Stop current task")}
-                  disabled={props.stopping || loading || props.missingRunId}
-                  onPress={props.stop}
-                  style={({ pressed }) => [
-                    s.send,
-                    pending && { marginRight: 8 },
-                    pressed && s.pressed,
-                    (props.stopping || loading || props.missingRunId) &&
-                      s.disabled,
-                  ]}
-                >
-                  <Icon name="stop" color={colors.sendText} />
-                </Pressable>
-              )}
-            </View>
-          )}
-          {!canSpeak && !shouldQueue && (!running || pending || !online) && (
-            <Pressable
-              key={`send-${props.actionGeneration}-${!!pending}`}
-              accessibilityRole="button"
-              accessibilityLabel={
-                props.simulation
-                  ? t("Preview send")
-                  : pending
-                    ? t("Retry unconfirmed task")
-                    : t("Send task")
-              }
-              disabled={
-                !online ||
-                !!busy ||
-                !!loading ||
-                !content ||
-                (!pending && queueLocked) ||
-                permissionUnavailable ||
-                (running && !pending)
-              }
-              onPress={() => {
-                setEditing(false);
-                latest();
-                props.send();
-              }}
-              style={({ pressed }) => [
-                s.send,
-                pressed && s.pressed,
-                !content && s.idle,
-                (!online ||
-                  busy ||
-                  loading ||
-                  (!pending && queueLocked) ||
-                  permissionUnavailable) &&
-                  s.disabled,
-              ]}
-            >
-              {pending ? (
-                <Text style={s.retry}>{t("Retry")}</Text>
-              ) : (
-                <Icon
-                  name="send"
-                  color={content ? colors.sendText : colors.liveText}
+          {toolbar ? (
+            <View style={s.toolbar}>
+              {props.navigation?.tools && !!props.workspace && (
+                <IconButton
+                  name="plus"
+                  label={t("Workspace tools")}
+                  onPress={props.navigation.tools}
                 />
               )}
-            </Pressable>
+              <View style={s.center}>{modelPicker}</View>
+              {canSpeak && !!props.navigation?.session && (
+                <Pressable accessibilityRole="button" testID="context-window-meter"
+                  accessibilityLabel="上下文用量，未报告窗口占比" onPress={()=>setShowUsage(true)}
+                  style={s.contextSlot}>
+                  <UsageRing color={colors.muted} track={colors.bubble} />
+                </Pressable>
+              )}
+              {actions}
+            </View>
+          ) : (
+            actions
           )}
         </Glass>
+        {showUsage && props.active !== false && <GlassModal placement="edge"
+          testID="context-window-details" onClose={()=>setShowUsage(false)} closeLabel={t("Close")}>
+          {dismiss=><ScrollView contentContainerStyle={{padding:12,gap:16}}>
+            <View style={{flexDirection:"row",alignItems:"center"}}>
+              <Text style={[s.sessionTitle,{flex:1,fontSize:16}]}>上下文用量</Text>
+              <IconButton name="close" size={18} label="关闭上下文用量" onPress={dismiss}/>
+            </View>
+            <Text style={s.sessionWorkspace}>电脑尚未报告当前上下文占比，空心圆表示暂无数据。</Text>
+            {lastUsage && <>
+              <Text style={s.sessionTitle}>最近一条有用量记录的回复</Text>
+              <Text style={s.sessionWorkspace}>输入 {lastUsage.input} · 输出 {lastUsage.output} · 请求 {lastUsage.requests} 次</Text>
+              <Text style={s.sessionWorkspace}>缓存读取 {lastUsage.cacheRead} · 缓存写入 {lastUsage.cacheWrite}</Text>
+            </>}
+            <Text style={s.sessionWorkspace}>当前会话已载入 {messages.length} 条消息</Text>
+          </ScrollView>}
+        </GlassModal>}
       </View>
     </View>
   );
@@ -864,13 +957,20 @@ const useStyles = themedStyles((c) => ({
   scroll: { flex: 1, minHeight: 0 },
   headerLayer: { zIndex: 4 },
   header: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 4,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 0,
   },
+  sessionTitle: {
+    fontSize: 14,
+    lineHeight: 19,
+    color: c.ink,
+    fontWeight: "500",
+  },
+  sessionWorkspace: { fontSize: 12, lineHeight: 17, color: c.muted },
   center: { flex: 1, minWidth: 0, alignItems: "flex-start" },
-  headerActions: { paddingHorizontal: 4, gap: 2 },
+  headerActions: { flexDirection: "row", alignItems: "center" },
   counter: {
     width: 44,
     height: 44,
@@ -879,16 +979,16 @@ const useStyles = themedStyles((c) => ({
     justifyContent: "center",
   },
   count: {
-    minWidth: 22,
-    paddingHorizontal: 3,
+    minWidth: 16,
+    paddingHorizontal: 2,
     textAlign: "center",
     fontWeight: "500",
-    fontSize: 13,
-    lineHeight: 19,
-    color: c.ink,
-    borderWidth: 1.5,
-    borderRadius: 6,
-    borderColor: c.ink,
+    fontSize: 11,
+    lineHeight: 14,
+    color: c.muted,
+    borderWidth: 1.25,
+    borderRadius: 3,
+    borderColor: c.muted,
   },
   statusBar: {
     alignSelf: "center",
@@ -910,12 +1010,6 @@ const useStyles = themedStyles((c) => ({
     gap: 22,
   },
   message: { minWidth: 0, width: "100%", maxWidth: 740, alignSelf: "center" },
-  userText: {
-    fontSize: 17,
-    lineHeight: 27,
-    color: c.ink,
-    ...(Platform.OS === "web" ? ({ overflowWrap: "anywhere" } as any) : {}),
-  },
   guidance: { color: c.link, fontSize: 12, fontWeight: "500", marginBottom: 2 },
   sentFiles: { minHeight: 44, justifyContent: "center", gap: 5 },
   fileRow: { flexDirection: "row", alignItems: "center", gap: 6 },
@@ -928,14 +1022,6 @@ const useStyles = themedStyles((c) => ({
     backgroundColor: c.card,
   },
   loadOlderText: { color: c.muted, fontSize: 13 },
-  user: {
-    alignSelf: "flex-end",
-    maxWidth: "82%",
-    backgroundColor: c.bubble,
-    paddingVertical: 11,
-    paddingHorizontal: 16,
-    borderRadius: 20,
-  },
   empty: {
     flex: 1,
     minHeight: 150,
@@ -970,7 +1056,7 @@ const useStyles = themedStyles((c) => ({
     alignSelf: "center",
     width: "100%",
     maxWidth: 768,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     gap: 8,
   },
   fullComposer: {
@@ -1008,6 +1094,23 @@ const useStyles = themedStyles((c) => ({
   },
   multiline: { alignItems: "flex-end", paddingTop: 10, paddingBottom: 8 },
   stack: { flexDirection: "column", alignItems: "stretch", paddingTop: 6 },
+  toolbarBox: {
+    paddingHorizontal: 4,
+    paddingLeft: 4,
+    paddingRight: 4,
+    paddingTop: 0,
+    paddingBottom: 2,
+  },
+  contextSlot: {height:44, width:44, alignItems:"center", justifyContent:"center"},
+  toolbar: { flexDirection: "row", alignItems: "center", alignSelf: "stretch" },
+  toolbarField: {
+    paddingHorizontal: 12,
+    fontSize: 15,
+    lineHeight: 21,
+    paddingTop: 8,
+    paddingBottom: 3,
+    minHeight: 32,
+  },
   stackInput: {
     flexGrow: 0,
     flexShrink: 0,
@@ -1051,7 +1154,7 @@ const useStyles = themedStyles((c) => ({
     justifyContent: "center",
   },
   guideLabel: { color: c.link, fontWeight: "600", fontSize: 15 },
-  retry: { color: c.sendText, fontSize: 13, fontWeight: "600" },
+  retry: { color: "#ffffff", fontSize: 13, fontWeight: "600" },
   disabled: { opacity: 0.42 },
   pending: {
     fontSize: 12,

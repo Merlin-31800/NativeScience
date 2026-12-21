@@ -2,6 +2,7 @@
 // per-block column / width / vertical-alignment specs derived from sections.
 import type { SectionInfo, SectionSettings, TextFlowDirection } from '@genoffice/docx-engine'
 
+import { CHAR_GRIDS, LINE_GRIDS, charPitchPt, gridRightIndentPt } from './char-grid'
 import { columnLineSplits } from './pagination-slices'
 import type {
   BlockBox,
@@ -75,7 +76,7 @@ export function effectiveBottomPx(set: SectionSettings, footerPx: number): numbe
 /** Typed line-grid pitch (pt) of one section (w:docGrid lines/linesAndChars), else null */
 export function sectionGridPitchPt(s: SectionInfo): number | null {
   const g = s.settings.docGrid
-  if (!g || (g.type !== 'lines' && g.type !== 'linesAndChars') || !g.linePitch) return null
+  if (!g || !LINE_GRIDS.includes(g.type) || !g.linePitch) return null
   return g.linePitch / 20
 }
 
@@ -112,6 +113,93 @@ export function sectionCharSpacePt(s: SectionInfo): number {
   const g = s.settings.docGrid
   if (!g || g.type !== 'linesAndChars' || !g.charSpace) return 0
   return g.charSpace / 4096
+}
+
+// Adapted from GenOffice Docs 0688a850 (Apache-2.0).
+/**
+ * Character-cell pitch (pt) of a snapToChars section, else 0. Word probe
+ * 2026-10-22 (MS Mincho 10.5pt, Arial 12pt, charSpace -820, cells of 11.8pt):
+ * a full-width character takes whole cells and sits centred in them; Latin
+ * text keeps its natural advances. `basePt` is the default paragraph style's
+ * size (gridBaseSizePt).
+ */
+export function sectionCharCellPt(s: SectionInfo, basePt: number): number {
+  const g = s.settings.docGrid
+  if (g?.type !== 'snapToChars') return 0
+  return Math.max(1, charPitchPt(basePt, g.charSpace))
+}
+
+/** the cell pitch every section snaps to, else null (per block through sectionCharCellSpecs) */
+export function docCharCellPt(sections: SectionInfo[], basePt: number): number | null {
+  if (sections.length === 0) return null
+  const v = sectionCharCellPt(sections[0], basePt)
+  for (const s of sections) if (sectionCharCellPt(s, basePt) !== v) return null
+  return v !== 0 ? v : null
+}
+
+/** per-block cell pitch for documents whose sections disagree on it */
+export function sectionCharCellSpecs(
+  blocks: BlockBox[],
+  sections: SectionInfo[],
+  basePt: number,
+): ColumnBlockPlacement[] {
+  const cells = sections.map((s) => sectionCharCellPt(s, basePt))
+  if (!cells.some((c) => c !== 0) || cells.every((c) => c === cells[0])) return []
+  const specs: ColumnBlockPlacement[] = []
+  for (const b of blocks) {
+    if (!b.el) continue
+    const c = cells[Math.max(0, Math.min(b.section ?? 0, cells.length - 1))] ?? 0
+    if (c !== 0) specs.push({ el: b.el, dx: 0, dy: 0, charCellPt: c })
+  }
+  return specs
+}
+
+/**
+ * Right indent (pt) the section's character grid adds to paragraphs with
+ * w:adjustRightInd on, else 0. Only `legacy` documents (compatibilityMode
+ * below 15) adjust; unequal columns were not probed and stay as they are.
+ */
+export function sectionRightIndentPt(s: SectionInfo, basePt: number, legacy: boolean): number {
+  const g = s.settings.docGrid
+  if (!legacy || !g || !CHAR_GRIDS.includes(g.type)) return 0
+  const col = sectionColGeom(s)
+  if (!col.equalWidth) return 0
+  return gridRightIndentPt((col.colWidthPx * 72) / 96, charPitchPt(basePt, g.charSpace))
+}
+
+/** the adjustment every section shares, else null (per block through sectionRightIndentSpecs) */
+export function docRightIndentPt(
+  sections: SectionInfo[],
+  basePt: number,
+  legacy: boolean,
+): number | null {
+  if (sections.length === 0) return null
+  const v = sectionRightIndentPt(sections[0], basePt, legacy)
+  for (const s of sections) if (sectionRightIndentPt(s, basePt, legacy) !== v) return null
+  return v !== 0 ? v : null
+}
+
+/** per-block adjustment for documents whose sections disagree on it */
+export function sectionRightIndentSpecs(
+  blocks: BlockBox[],
+  sections: SectionInfo[],
+  basePt: number,
+  legacy: boolean,
+): ColumnBlockPlacement[] {
+  const adjusts = sections.map((s) => sectionRightIndentPt(s, basePt, legacy))
+  if (!adjusts.some((a) => a !== 0) || adjusts.every((a) => a === adjusts[0])) return []
+  const specs: ColumnBlockPlacement[] = []
+  for (const b of blocks) {
+    if (!b.el) continue
+    const a = adjusts[Math.max(0, Math.min(b.section ?? 0, adjusts.length - 1))] ?? 0
+    if (a !== 0) specs.push({ el: b.el, dx: 0, dy: 0, rightIndentPt: a })
+  }
+  return specs
+}
+
+/** letter-spacing of single-byte characters for a full-width delta of `pt` */
+export function singleByteCharSpacePt(pt: number, balanced: boolean): number {
+  return balanced ? pt / 2 : pt
 }
 
 /**
@@ -554,6 +642,7 @@ export function sectionGridPitchSpecs(
 export function sectionCharSpaceSpecs(
   blocks: BlockBox[],
   sections: SectionInfo[],
+  balanced = false,
 ): ColumnBlockPlacement[] {
   const deltas = sections.map(sectionCharSpacePt)
   if (!deltas.some((d) => d !== 0) || deltas.every((d) => d === deltas[0])) return []
@@ -562,7 +651,14 @@ export function sectionCharSpaceSpecs(
     if (!b.el) continue
     const si = Math.max(0, Math.min(b.section ?? 0, deltas.length - 1))
     const d = deltas[si] ?? 0
-    if (d !== 0) specs.push({ el: b.el, dx: 0, dy: 0, charSpacePt: d })
+    if (d !== 0)
+      specs.push({
+        el: b.el,
+        dx: 0,
+        dy: 0,
+        charSpacePt: d,
+        ...(balanced ? { charSpaceSbPt: singleByteCharSpacePt(d, true) } : {}),
+      })
   }
   return specs
 }

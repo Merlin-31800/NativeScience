@@ -13,7 +13,7 @@ export const STORAGE_KEYS = {
   SIDEBAR_OPEN: 'nexus_sidebar_open',
 } as const
 
-const MAX_RECENT_FILES = 20
+const MAX_RECENT_FILES = 10
 
 /** Get the last opened document path */
 export function getLastOpenedWordFile(): string | null {
@@ -48,13 +48,17 @@ export function getRecentWordFiles(): string[] {
     const raw = localStorage.getItem(STORAGE_KEYS.RECENT_FILES)
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && !!item.trim()) : []
+    return Array.isArray(parsed)
+      ? parsed
+          .filter((item): item is string => typeof item === 'string' && !!item.trim())
+          .slice(0, MAX_RECENT_FILES)
+      : []
   } catch {
     return []
   }
 }
 
-/** Add a file path to recent files (deduped, newest first, max 20) */
+/** Add a file path to recent files (deduped, newest first, max 10) */
 export function addRecentWordFile(filePath: string): void {
   if (!filePath || !filePath.trim()) return
   const cleanPath = filePath.trim()

@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc. Apache-2.0.
+// Native Science DW-001 2026-12-20: scope navigation to active threads in this editor.
 /**
  * Comment mark operations for Review → New/Delete Comment.
  *
@@ -7,7 +9,7 @@
  */
 import type { Editor } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
-import { TextSelection } from '@tiptap/pm/state'
+import { TextSelection, type Transaction } from '@tiptap/pm/state'
 import type { CommentInfo } from '@genoffice/docx-engine'
 import { TRACK_IGNORE } from './revisions'
 
@@ -70,11 +72,11 @@ export function addCommentToSelection(editor: Editor, id: string): boolean {
 }
 
 /** attach `id` to every text node between the positions; false for an empty range */
-export function addCommentToRange(editor: Editor, from: number, to: number, id: string): boolean {
+export function addCommentToRange(editor: Editor, from: number, to: number, id: string, pending?: Transaction): boolean {
   const { state } = editor
   if (from >= to) return false
   const markType = state.schema.marks.comment
-  const tr = state.tr
+  const tr = pending ?? state.tr
   tr.setMeta(TRACK_IGNORE, true)
   state.doc.nodesBetween(from, to, (node, pos) => {
     if (!node.isText) return
@@ -90,12 +92,20 @@ export function addCommentToRange(editor: Editor, from: number, to: number, id: 
     ids.add(id)
     tr.addMark(start, end, markType.create({ ids: [...ids].sort().join(' ') }))
   })
+  if (!tr.docChanged) return false
+  if (pending) return true
   editor.view.dispatch(tr)
-  return true
+  return editor.state.doc !== state.doc
 }
 
 /** strip `id` from every comment mark in the document (mark removed when it was the last id) */
 export function removeCommentFromDoc(editor: Editor, id: string): void {
+  const tr = removeCommentMarks(editor, new Set([id]))
+  if (tr.docChanged) editor.view.dispatch(tr)
+}
+
+/** One transaction for a complete thread, including shared and cross-block anchors. */
+export function removeCommentMarks(editor: Editor, victims: Set<string>): Transaction {
   const { state } = editor
   const markType = state.schema.marks.comment
   const tr = state.tr
@@ -107,8 +117,8 @@ export function removeCommentFromDoc(editor: Editor, id: string): void {
       const ids = String(existing.attrs.ids ?? '')
         .split(' ')
         .filter(Boolean)
-      if (!ids.includes(id)) return
-      const remaining = ids.filter((x) => x !== id)
+      const remaining = ids.filter((x) => !victims.has(x))
+      if (remaining.length === ids.length) return
       const from = pos
       const to = pos + node.nodeSize
       if (remaining.length === 0) tr.removeMark(from, to, markType)
@@ -123,27 +133,42 @@ export function removeCommentFromDoc(editor: Editor, id: string): void {
       ? (node.attrs.commentStarts as string[])
       : []
     const ends = Array.isArray(node.attrs?.commentEnds) ? (node.attrs.commentEnds as string[]) : []
-    if (!starts.includes(id) && !ends.includes(id)) return
-    const remainingStarts = starts.filter((value) => value !== id)
-    const remainingEnds = ends.filter((value) => value !== id)
+    if (!starts.some(id => victims.has(id)) && !ends.some(id => victims.has(id))) return
+    const remainingStarts = starts.filter((value) => !victims.has(value))
+    const remainingEnds = ends.filter((value) => !victims.has(value))
     tr.setNodeMarkup(pos, undefined, {
       ...node.attrs,
       commentStarts: remainingStarts.length > 0 ? remainingStarts : null,
       commentEnds: remainingEnds.length > 0 ? remainingEnds : null,
     })
   })
-  if (tr.steps.length > 0) editor.view.dispatch(tr)
+  return tr
 }
 
 /** Append `newId` to every text range anchored by the `parentId` comment (Word: replies share the parent anchor) */
-export function addReplyToCommentRange(editor: Editor, parentId: string, newId: string): boolean {
+export function addReplyToCommentRange(editor: Editor, parentId: string, newId: string, pending?: Transaction): boolean {
   const { state } = editor
   const markType = state.schema.marks.comment
-  const tr = state.tr
+  const tr = pending ?? state.tr
   tr.setMeta(TRACK_IGNORE, true)
   let found = false
   state.doc.descendants((node, pos) => {
-    if (!node.isText) return
+    if (!node.isText) {
+      // Imported ranges can span paragraphs or live on a single empty paragraph.
+      // Copy only the endpoints that belong to this thread, in the same transaction.
+      const starts: string[] = Array.isArray(node.attrs.commentStarts) ? node.attrs.commentStarts : []
+      const ends: string[] = Array.isArray(node.attrs.commentEnds) ? node.attrs.commentEnds : []
+      const open = starts.includes(parentId)
+      const close = ends.includes(parentId)
+      if (!open && !close) return
+      found = true
+      tr.setNodeMarkup(pos, undefined, {
+        ...node.attrs,
+        ...(open ? { commentStarts: [...starts, newId] } : {}),
+        ...(close ? { commentEnds: [...ends, newId] } : {}),
+      })
+      return
+    }
     const existing = node.marks.find((m) => m.type === markType)
     if (!existing) return
     const ids = String(existing.attrs.ids ?? '')
@@ -154,8 +179,10 @@ export function addReplyToCommentRange(editor: Editor, parentId: string, newId: 
     const merged = [...new Set([...ids, newId])].sort()
     tr.addMark(pos, pos + node.nodeSize, markType.create({ ids: merged.join(' ') }))
   })
-  if (found && tr.steps.length > 0) editor.view.dispatch(tr)
-  return found
+  if (!found || !tr.docChanged) return false
+  if (pending) return true
+  editor.view.dispatch(tr)
+  return editor.state.doc !== state.doc
 }
 
 /** first..last doc position of every comment id, document order. Inline ranges
@@ -192,27 +219,24 @@ export function commentAnchors(doc: PmNode): Array<{ id: string; from: number; t
 
 /** Word CMT-09:Alt+R,N / Alt+R,V — move the caret to the next / previous
  *  comment anchor (wraps around, mirroring gotoRevision) and flash the anchor. */
-export function gotoComment(editor: Editor, dir: 1 | -1): boolean {
-  const anchors = commentAnchors(editor.state.doc)
+export function gotoComment(editor: Editor, dir: 1 | -1, comments?: CommentInfo[]): boolean {
+  const active = comments && new Set(comments.filter(c => !c.parentId && !c.done).map(c => c.id))
+  const anchors = commentAnchors(editor.state.doc).filter(a => !active || active.has(a.id))
   if (anchors.length === 0) return false
-  const head = editor.state.selection.head
-  // the anchor the caret currently sits in (±1: block boundaries): navigation
-  // references ITS from, otherwise a caret at an anchor's tail re-finds the
-  // same anchor when navigating backwards
-  const cur = anchors.find((a) => head >= a.from - 1 && head <= a.to + 1)
-  const ref = cur ? cur.from : head
+  const ref = editor.state.selection.from
   const target =
     dir === 1
       ? (anchors.find((a) => a.from > ref) ?? anchors[0])
-      : ([...anchors].reverse().find((a) => a.from < ref) ?? anchors[anchors.length - 1])
+      : ([...anchors].reverse().find((a) => a.to <= ref && a.from < ref) ?? anchors[anchors.length - 1])
   const tr = editor.state.tr
   tr.setSelection(TextSelection.between(tr.doc.resolve(target.from), tr.doc.resolve(target.to)))
   tr.scrollIntoView()
   tr.setMeta(TRACK_IGNORE, true)
   editor.view.dispatch(tr)
+  editor.view.focus()
   // flash the landed anchor like the comments panel jump does
   try {
-    for (const el of document.querySelectorAll<HTMLElement>('.ProseMirror .doc-comment')) {
+    for (const el of editor.view.dom.querySelectorAll<HTMLElement>('.doc-comment')) {
       if ((el.dataset.commentIds ?? '').split(' ').includes(target.id)) {
         el.classList.remove('doc-comment-flash')
         // restart the CSS animation when landing on the same comment twice

@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850 (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science: scope field remapping to this op, refresh references after their sources.
 import type { Mark, Node as PmNode } from '@tiptap/pm/model'
 import type { Transaction } from '@tiptap/pm/state'
 import type { Op, OpDef, OpResult, RunEnv, Target, TopBlock } from './ops'
@@ -12,6 +14,7 @@ import { posAfterText } from './after-text'
  */
 
 export interface FieldOpHelpers {
+  refreshToc(env: RunEnv): OpResult
   validateShape(op: Op, def: OpDef, where: string): string | null
   matchTarget(doc: PmNode, target: Target, sel: RunEnv['sel']): TopBlock[]
   markChanged(tr: Transaction, pos: number, ctx: RunEnv['ctx']): void
@@ -29,9 +32,41 @@ const BLOCKED: Record<string, string> = {
   FORMCHECKBOX: 'form fields are not supported',
   FORMTEXT: 'form fields are not supported',
   FORMDROPDOWN: 'form fields are not supported',
-  ADDIN: 'add-in fields are not supported',
+  ADDIN:
+    'the only add-in field accepted is a Zotero citation: args "ZOTERO_ITEM CSL_CITATION {json}" with result',
 }
-/** result defaults to "1" and Word recomputes on open */
+const ZOTERO_CITATION_ARGS = /^\s*ZOTERO_ITEM\s+CSL_CITATION\s+(\{[\s\S]*\})\s*$/
+
+/** null when args are a Zotero citation instruction the integration can refresh, else why not */
+function zoteroCitationProblem(args: unknown): string | null {
+  if (typeof args !== 'string') return BLOCKED.ADDIN!
+  const m = ZOTERO_CITATION_ARGS.exec(args)
+  if (!m) return BLOCKED.ADDIN!
+  let data: unknown
+  try {
+    data = JSON.parse(m[1]!)
+  } catch {
+    return 'the CSL_CITATION payload is not valid JSON'
+  }
+  const items = (data as { citationItems?: unknown } | null)?.citationItems
+  if (!Array.isArray(items) || items.length === 0)
+    return 'the CSL_CITATION payload needs a non-empty citationItems array'
+  // Zotero resolves an item by its uris, its id, or the embedded itemData
+  const resolvable = (item: unknown): boolean => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const { uris, uri, id, itemData } = item as Record<string, unknown>
+    return (
+      (Array.isArray(uris) && uris.length > 0) ||
+      (Array.isArray(uri) && uri.length > 0) ||
+      typeof id === 'string' ||
+      typeof id === 'number' ||
+      (!!itemData && typeof itemData === 'object')
+    )
+  }
+  if (!items.every(resolvable)) return 'every item in citationItems needs uris, id or itemData'
+  return null
+}
+/** result defaults to "1" until the save or Word computes it */
 const COUNTER_FIELDS = new Set([
   'PAGE',
   'NUMPAGES',
@@ -56,7 +91,7 @@ const NO_INHERIT = new Set([
   'rprChange',
 ])
 const BOOKMARK_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/
-const SCOPES = ['all', 'SEQ', 'REF', 'DATE'] as const
+const SCOPES = ['all', 'SEQ', 'REF', 'DATE', 'TOC'] as const
 
 const MONTHS = [
   'January',
@@ -314,6 +349,7 @@ function userBookmarks(doc: PmNode): string[] {
 
 /** bookmark text as shown, minus deleted runs and REF results that point back at `excludeRef` (a REF inside its own bookmark would otherwise grow on every refresh) */
 function liveTextOf(node: PmNode, excludeRef?: string): string {
+  if (node.type.name === 'docMathTypeField') return String(node.attrs.text ?? '')
   let out = ''
   node.descendants((child) => {
     if (!child.isText) return true
@@ -344,13 +380,28 @@ function argsOf(instr: string): string {
   return instr.replace(/^\s*[A-Za-z]+\s*/, '')
 }
 
-/** SEQ fields with this identifier the editor can see before `beforePos` */
-function seqCountBefore(doc: PmNode, id: string, beforePos: number): number {
-  return fieldRuns(doc).filter((run) => {
-    if (run.pos >= beforePos || !run.instr) return false
+/** Keep restart and repeat switches consistent between insertion and refresh. */
+function seqValue(args: string, previous?: number): number | undefined {
+  const restart = switchOf(args, 'r')
+  if (restart !== undefined) {
+    if (!/^\d{1,6}$/.test(restart) || Number(restart) < 1) return undefined
+    return Number(restart)
+  }
+  return hasSwitch(args, 'c') ? (previous ?? 1) : (previous ?? 0) + 1
+}
+
+function previousSeq(doc: PmNode, id: string, beforePos: number): number | undefined {
+  let previous: number | undefined
+  for (const run of fieldRuns(doc)) {
+    if (run.pos >= beforePos) break
+    if (!run.instr) continue
     const instr = String(run.instr.attrs.instr)
-    return keywordOf(instr) === 'SEQ' && seqIdentifier(argsOf(instr)) === id
-  }).length
+    const args = argsOf(instr)
+    if (keywordOf(instr) === 'SEQ' && seqIdentifier(args) === id) {
+      previous = seqValue(args, previous) ?? previous
+    }
+  }
+  return previous
 }
 
 function resolveField(op: Op, doc: PmNode, pos: number, now = new Date()): Resolved {
@@ -368,8 +419,8 @@ function resolveField(op: Op, doc: PmNode, pos: number, now = new Date()): Resol
     const id = seqIdentifier(args)
     if (!id)
       throw new Error('insertField: SEQ needs an identifier in args, e.g. "Figure \\* ARABIC"')
-    const restart = switchOf(args, 'r')
-    const number = restart !== undefined ? Number(restart) : seqCountBefore(doc, id, pos) + 1
+    const number = seqValue(args, previousSeq(doc, id, pos))
+    if (number === undefined) throw new Error('insertField: invalid SEQ restart')
     return {
       instr,
       result: given ?? formatSeqNumber(number, switchOf(args, '*')),
@@ -412,6 +463,8 @@ function resolveField(op: Op, doc: PmNode, pos: number, now = new Date()): Resol
     if (value !== undefined && given === undefined) return { instr, result: value, dirty: false }
     return { instr, result: needsResult(), dirty: true }
   }
+  // Zotero owns its citations: it rewrites the result on refresh, Word must not
+  if (type === 'ADDIN') return { instr, result: needsResult(), dirty: false }
   if (COUNTER_FIELDS.has(type)) return { instr, result: given ?? '1', dirty: true }
   return { instr, result: needsResult(), dirty: true }
 }
@@ -527,10 +580,13 @@ function fieldRuns(doc: PmNode): FieldRun[] {
 function runUpdateFields(op: Op, env: RunEnv, h: FieldOpHelpers, now = new Date()): OpResult {
   const { tr, schema } = env
   const scope = (op.scope as (typeof SCOPES)[number] | undefined) ?? 'all'
+  // Positions already include earlier ops in this transaction.
+  const mappingStart = tr.mapping.maps.length
   const runs = fieldRuns(tr.doc)
   const seq = new Map<string, number>()
+  let changed = 0
   let recomputed = 0
-  let dirtied = 0
+  let left = 0
   let missing = 0
   const retag = (marks: readonly Mark[], dirty: boolean | null) =>
     marks.map((m) =>
@@ -540,9 +596,15 @@ function runUpdateFields(op: Op, env: RunEnv, h: FieldOpHelpers, now = new Date(
     )
   const rewrite = (run: FieldRun, value: string, dirty: boolean | null) => {
     const text = value || ' '
-    const from = tr.mapping.map(run.pos)
-    const to = tr.mapping.map(run.end)
+    const mapping = tr.mapping.slice(mappingStart)
+    const from = mapping.map(run.pos, 1)
+    const to = mapping.map(run.end, -1)
     const wasDirty = (run.instr ?? run.ref)!.attrs.dirty === true
+    if (run.split && text !== run.text) {
+      left++
+      return
+    }
+    recomputed++
     if (text === run.text) {
       if (dirty === null || dirty === wasDirty) return
       // same result: flip the flag on every node so formatting applied to part of it stays put
@@ -555,19 +617,20 @@ function runUpdateFields(op: Op, env: RunEnv, h: FieldOpHelpers, now = new Date(
     } else {
       tr.replaceWith(from, to, schema.text(text, retag(run.marks, dirty)))
     }
+    changed++
     h.markChanged(tr, tr.doc.resolve(from).before(1), env.ctx)
   }
-  for (const run of runs) {
+  // An earlier REF must see the latest target when its SEQ occurs later.
+  const ordered =
+    scope === 'all' ? [...runs.filter((run) => !run.ref), ...runs.filter((run) => run.ref)] : runs
+  for (const run of ordered) {
     if (run.ref && !run.instr) {
       if (scope !== 'all' && scope !== 'REF') continue
       const name = String(run.ref.attrs.name)
       const instr = run.ref.attrs.instr as string | null
+      // \p / \n / \r … results are Word's: the field stays as it is
       if (instr && !plainRefSwitches(instr.replace(REF_HEAD_RE, ''))) {
-        // \p / \n / \r … results are Word's: keep the cached text, make sure Word refreshes it
-        if (run.ref.attrs.dirty !== true) {
-          rewrite(run, run.text, true)
-          dirtied++
-        }
+        left++
         continue
       }
       const target = findBookmark(tr.doc, name)
@@ -576,7 +639,6 @@ function runUpdateFields(op: Op, env: RunEnv, h: FieldOpHelpers, now = new Date(
         continue
       }
       rewrite(run, liveTextOf(target.node, name).trim() || run.text, false)
-      recomputed++
       continue
     }
     const instr = String(run.instr!.attrs.instr)
@@ -585,39 +647,28 @@ function runUpdateFields(op: Op, env: RunEnv, h: FieldOpHelpers, now = new Date(
     if (keyword === 'SEQ') {
       const id = seqIdentifier(args)
       if (!id) continue
-      const restart = switchOf(args, 'r')
-      const value =
-        restart !== undefined
-          ? Number(restart)
-          : hasSwitch(args, 'c')
-            ? (seq.get(id) ?? 1)
-            : (seq.get(id) ?? 0) + 1
+      const value = seqValue(args, seq.get(id))
+      if (value === undefined) {
+        left++
+        continue
+      }
       seq.set(id, value)
       if (scope !== 'all' && scope !== 'SEQ') continue
-      rewrite(run, formatSeqNumber(value, switchOf(args, '*')), true)
-      recomputed++
+      rewrite(run, formatSeqNumber(value, switchOf(args, '*')), null)
     } else if (keyword === 'DATE' || keyword === 'TIME') {
       if (scope !== 'all' && scope !== 'DATE') continue
       rewrite(run, dateResult(keyword, args, now), false)
-      recomputed++
-    } else if (
-      scope === 'all' &&
-      keyword !== 'MERGEFIELD' &&
-      !/^(?:ADDIN|FORMCHECKBOX)$/.test(keyword) &&
-      run.instr!.attrs.dirty !== true &&
-      !run.instr!.attrs.beginXml
-    ) {
-      rewrite(run, run.text, true)
-      dirtied++
+    } else if (scope === 'all' && keyword !== 'MERGEFIELD') {
+      left++
     }
   }
   const parts = [`${recomputed} recomputed`]
-  if (dirtied) parts.push(`${dirtied} marked for Word to recompute on open`)
+  if (left) parts.push(`${left} left with the result they have (not computed here)`)
   if (missing) parts.push(`${missing} REF field(s) point at a missing bookmark`)
   return {
     op: 'updateFields',
     matched: runs.length,
-    changed: recomputed + dirtied,
+    changed,
     skippedProtected: 0,
     detail: parts.join(', '),
   }
@@ -627,7 +678,7 @@ export function fieldOpDefs(h: FieldOpHelpers): OpDef[] {
   const insertField: OpDef = {
     name: 'insertField',
     signature:
-      '{ op: "insertField", target, type: "SEQ"|"REF"|"PAGEREF"|"DATE"|"TIME"|"MERGEFIELD"|"IF"|"PAGE"|"NUMPAGES"|"AUTHOR"|..., args?: string, result?: string, position?: "start"|"end", afterText?: string }  // insert a Word field into exactly one paragraph, at its end unless position or afterText says otherwise; args is the instruction after the keyword ({ SEQ Figure \\* ARABIC } = type "SEQ", args "Figure \\* ARABIC"). Computed here: SEQ (visible fields with that identifier so far + 1), REF/PAGEREF (the bookmarked paragraph; insertBookmark creates one), DATE/TIME (now, \\@ picture), MERGEFIELD («Name»), IF with literal operands; PAGE/NUMPAGES show "1"; anything else needs result, the text shown until Word updates it. Fields only Word can compute are marked dirty and refresh when the file opens in Word',
+      '{ op: "insertField", target, type: "SEQ"|"REF"|"PAGEREF"|"DATE"|"TIME"|"MERGEFIELD"|"IF"|"PAGE"|"NUMPAGES"|"AUTHOR"|..., args?: string, result?: string, position?: "start"|"end", afterText?: string }  // insert a Word field into exactly one paragraph, at its end unless position or afterText says otherwise; args is the instruction after the keyword ({ SEQ Figure \\* ARABIC } = type "SEQ", args "Figure \\* ARABIC"). Computed here: SEQ (visible fields with that identifier so far + 1), REF (the bookmarked paragraph; insertBookmark creates one), DATE/TIME (now, \\@ picture), MERGEFIELD («Name»), IF with literal operands; PAGE/NUMPAGES/PAGEREF show "1"; anything else needs result, the text shown until Word updates it. Call updateFields for simple caption and cross reference results. Page numbers require layout or a refresh in Word. A Zotero citation is type "ADDIN", args "ZOTERO_ITEM CSL_CITATION {json}" (the Zotero Word-plugin payload: citationItems with uris, itemData, locator/label for pages) and result the formatted citation; Zotero\'s Refresh keeps it and the bibliography in sync',
     keys: ['type', 'args', 'result', 'position', 'afterText'],
     target: 'required',
     validate(op, where) {
@@ -635,9 +686,15 @@ export function fieldOpDefs(h: FieldOpHelpers): OpDef[] {
       if (shape) return shape
       if (typeof op.type !== 'string' || !/^[A-Za-z]+$/.test(op.type))
         return `${where}: type must be a field keyword such as SEQ, REF or DATE`
-      const blocked = BLOCKED[op.type.toUpperCase()]
-      if (blocked)
-        return `${where}: ${op.type.toUpperCase()} fields cannot be inserted this way; ${blocked}`
+      const keyword = op.type.toUpperCase()
+      if (keyword === 'ADDIN') {
+        const problem = zoteroCitationProblem(op.args)
+        if (problem) return `${where}: ADDIN fields cannot be inserted this way; ${problem}`
+        if (typeof op.result !== 'string' || op.result === '')
+          return `${where}: a Zotero citation needs result, the formatted citation text, e.g. "(Smith, 2020, p. 4)"`
+      } else if (BLOCKED[keyword]) {
+        return `${where}: ${keyword} fields cannot be inserted this way; ${BLOCKED[keyword]}`
+      }
       if (op.args !== undefined && typeof op.args !== 'string')
         return `${where}: args must be a string`
       if (op.result !== undefined && (typeof op.result !== 'string' || op.result === ''))
@@ -670,7 +727,7 @@ export function fieldOpDefs(h: FieldOpHelpers): OpDef[] {
   const updateFields: OpDef = {
     name: 'updateFields',
     signature:
-      '{ op: "updateFields", scope?: "all"|"SEQ"|"REF"|"DATE" }  // recompute the inline fields the editor can: SEQ numbering in document order, REF results from their bookmarks, DATE/TIME to now; with scope "all" every other field (PAGE, NUMPAGES, AUTHOR...) is marked dirty so Word recomputes it on open. Table-of-contents blocks are untouched (insertToc rebuilds one)',
+      '{ op: "updateFields", scope?: "all"|"SEQ"|"REF"|"DATE"|"TOC" }  // all (default) recomputes inline SEQ, REF and DATE/TIME only. Use TOC alone in a separate batch in the open paginated editor to refresh cached pages of existing heading, figure and table lists. Requires unchanged entries and current layout.',
     keys: ['scope'],
     target: 'none',
     validate(op, where) {
@@ -680,7 +737,7 @@ export function fieldOpDefs(h: FieldOpHelpers): OpDef[] {
         return `${where}: scope must be one of ${SCOPES.join(', ')}`
       return null
     },
-    apply: (op, env) => runUpdateFields(op, env, h),
+    apply: (op, env) => op.scope === 'TOC' ? h.refreshToc(env) : runUpdateFields(op, env, h),
   }
   return [insertField, insertBookmark, updateFields]
 }

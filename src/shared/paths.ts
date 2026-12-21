@@ -7,30 +7,15 @@
  */
 
 const WSL_PREFIXES = ['//wsl$/', '//wsl.localhost/']
-const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:\/$/
 
-/**
- * 联动表/工作区身份 key 的统一规范形(语法形规范化,零 IO):
- * - 去首尾空白/引号,剥 file:// 或 file: 前缀;
- * - 反斜杠统一为 `/`,剥掉 `file:///D:/...` 盘符前的空 authority 斜杠;
- * - 去掉尾部的冗余斜杠(保留 `/` 与 `d:/` 根);
- * - 非 WSL 路径全小写;WSL UNC(对端 ext4 大小写敏感)仅统一分隔符、保留原大小写;
- * - 空输入或含 NUL 的非法输入返回空串,不抛错。
- * 本函数只做字符串规范,不解析 `.`/`..`;需要绝对化时由 main 侧 `pathKey` 先 resolve 再调用本函数。
- */
+/** 联动表 key 形态:正斜杠 + 全小写;WSL UNC(对端 ext4 大小写敏感)仅统一分隔符、保留原大小写 */
 export function normalizeKeyPath(p: string): string {
   let s = String(p ?? '').trim().replace(/^"|"$/g, '')
-  if (!s || s.includes('\0')) return ''
   if (s.toLowerCase().startsWith('file://')) s = s.slice(7)
-  else if (s.toLowerCase().startsWith('file:')) s = s.slice(5)
-  if (!s) return ''
+  if (s.startsWith('file:')) s = s.slice(5)
   s = s.replace(/\\/g, '/')
   // file:///D:/... 形态:剥掉盘符前的空 authority 斜杠
   s = s.replace(/^\/+(?=[A-Za-z]:\/)/, '')
-  while (s.length > 1 && s.endsWith('/') && !WINDOWS_DRIVE_ROOT.test(s)) {
-    s = s.slice(0, -1)
-  }
-  if (!s) return ''
   const lower = s.toLowerCase()
   for (const prefix of WSL_PREFIXES) {
     if (lower.startsWith(prefix)) return s // Linux 侧大小写敏感:保持原样

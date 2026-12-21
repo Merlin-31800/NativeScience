@@ -1,13 +1,9 @@
 /**
  * Cron Expression Helper
  * 5-field cron: minute (0-59), hour (0-23), day of month (1-31), month (1-12), day of week (0-6, Sun=0)
- * 解析/匹配/下次运行统一复用 src/shared/cronSchedule.ts（croner 驱动，DST 安全），
- * 与 host 调度器（cronTools.ts）及 Cats runner 同源。
+ * 解析/匹配/下次运行统一用 croner（DST 安全），与 host 调度器（cronTools.ts）同源。
  */
-import {
-  cronMatchesDate as sharedCronMatchesDate,
-  getNextCronOccurrence as sharedGetNextCronOccurrence,
-} from '../../../shared/cronSchedule'
+import { Cron } from 'croner'
 
 export interface RecurrenceConfig {
   frequency: 'daily' | 'weekly' | 'monthly' | 'hourly' | 'custom' | 'once'
@@ -20,14 +16,25 @@ export interface RecurrenceConfig {
 }
 
 export function cronMatchesDate(schedule: string, date: Date): boolean {
-  return sharedCronMatchesDate(schedule, date)
+  if (schedule.trim().split(/\s+/).length !== 5) return false
+  try {
+    const minute = new Date(date.getTime())
+    minute.setSeconds(0, 0) // croner 按 pattern 粒度精确匹配：5 字段要求秒=0
+    return new Cron(schedule.trim()).match(minute)
+  } catch {
+    return false
+  }
 }
 
 /**
  * Calculates the next occurrence date for a 5-field cron schedule.
  */
 export function getNextCronOccurrence(schedule: string, fromDate = new Date()): Date | null {
-  return sharedGetNextCronOccurrence(schedule, fromDate)
+  try {
+    return new Cron(schedule.trim()).nextRun(fromDate) ?? null
+  } catch {
+    return null
+  }
 }
 
 export const WEEKDAY_NAMES_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']

@@ -9,14 +9,26 @@
  * The two TYPES_SECTION_* exports below are intentionally duplicated rather
  * than generated from a shared spec — keeping them flat makes per-mode edits
  * trivial without reasoning through a helper's conditional rendering.
- *
- * Memory type taxonomy / parsing is owned by `./types` and re-exported here
- * only for backwards-compatible imports; do not reintroduce a second parser.
  */
-import { MEMORY_TYPES } from './types'
 
-export { MEMORY_TYPES, parseMemoryType } from './types'
-export type { MemoryType } from './types'
+export const MEMORY_TYPES = [
+  'user',
+  'feedback',
+  'project',
+  'reference',
+] as const
+
+export type MemoryType = (typeof MEMORY_TYPES)[number]
+
+/**
+ * Parse a raw frontmatter value into a MemoryType.
+ * Invalid or missing values return undefined — legacy files without a
+ * `type:` field keep working, files with unknown types degrade gracefully.
+ */
+export function parseMemoryType(raw: unknown): MemoryType | undefined {
+  if (typeof raw !== 'string') return undefined
+  return MEMORY_TYPES.find(t => t === raw)
+}
 
 /**
  * `## Types of memory` section for COMBINED mode (private + team directories).

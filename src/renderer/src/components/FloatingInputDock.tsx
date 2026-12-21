@@ -15,7 +15,6 @@ import { useArtifactStore } from '../stores/artifactStore'
 import { ComposerAttachment } from '../types/composerAttachments'
 import { fileToAttachment, textToSnippet } from '../utils/attachmentUtils'
 import { ComposerAttachmentTray } from './ComposerAttachmentTray'
-import { CatAvatarBadge } from './cats/CatAvatarBadge'
 
 interface FloatingInputDockProps {
   promptInput: string
@@ -47,19 +46,6 @@ interface FloatingInputDockProps {
   /** 外部托管的附件列表（图片、文件、折叠代码/长文本片段） */
   attachments?: ComposerAttachment[]
   onAttachmentsChange?: React.Dispatch<React.SetStateAction<ComposerAttachment[]>>
-  /** Optional pass-through props for external model catalogs (e.g. Cats). */
-  externalCatalog?: boolean
-  effortOptions?: Array<{ value?: ReasoningEffort | string; label: string }>
-  onEffortSelect?: (effort?: ReasoningEffort | string) => void
-  composerPlaceholder?: string
-  /** Increment to focus the textarea and place the caret at the end (composer prefill). */
-  focusSignal?: number
-  /** Hide the model selector capsule (group chats: each Cat uses its own model). */
-  hideModelSelector?: boolean
-  /** Hide the permission mode selector (group chats: permissions are per-Cat). */
-  hidePermissionMode?: boolean
-  /** Optional accessory rendered at the far-left of the composer actions row. */
-  leadingAccessory?: React.ReactNode
 }
 
 export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
@@ -85,33 +71,12 @@ export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
   active = true,
   historySearchStatus,
   attachments: propAttachments,
-  onAttachmentsChange: propOnAttachmentsChange,
-  externalCatalog,
-  effortOptions,
-  onEffortSelect,
-  composerPlaceholder,
-  focusSignal,
-  hideModelSelector = false,
-  hidePermissionMode = false,
-  leadingAccessory
+  onAttachmentsChange: propOnAttachmentsChange
 }) => {
   const { t } = useI18n()
   const text = useDesktopText()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (typeof focusSignal !== 'number') return
-    const el = textareaRef.current
-    if (!el) return
-    el.focus()
-    const end = el.value.length
-    try {
-      el.setSelectionRange(end, end)
-    } catch {
-      // ignore selection errors in test shims
-    }
-  }, [focusSignal])
   const [internalAttachments, setInternalAttachments] = useState<ComposerAttachment[]>([])
   const [isDragOver, setIsDragOver] = useState(false)
 
@@ -120,27 +85,11 @@ export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
 
   const mention = mentionCandidates ? extractMentionQuery(promptInput) : null
   const mentionList = mention && mentionCandidates ? filterMentionCandidates(mentionCandidates, mention.query).slice(0, 6) : []
-  const [mentionIndex, setMentionIndex] = useState(0)
-  const [mentionDismissed, setMentionDismissed] = useState(false)
-  const mentionOpen = Boolean(mention && mentionList.length > 0 && !mentionDismissed)
-
-  useEffect(() => {
-    setMentionIndex(0)
-    setMentionDismissed(false)
-  }, [promptInput])
-
-  useEffect(() => {
-    if (mentionIndex >= mentionList.length) setMentionIndex(0)
-  }, [mentionIndex, mentionList.length])
-
   const insertMention = (c: MentionCandidate) => {
     if (!mention) return
-    const prefix = promptInput.slice(0, mention.start)
-    const needsLeadingSpace = prefix.length > 0 && !/\s/.test(prefix[prefix.length - 1])
-    const next = prefix + (needsLeadingSpace ? ' ' : '') + '@' + c.name + ' '
+    const next = promptInput.slice(0, mention.start) + '@' + c.name + ' '
     // 复用受控 onChange 管道(父级读取 e.target.value)
     onChange({ target: { value: next } } as unknown as React.ChangeEvent<HTMLTextAreaElement>)
-    textareaRef.current?.focus()
   }
 
   // ===== 斜杠命令菜单（/slides /design /doc /artifacts）=====
@@ -174,29 +123,6 @@ export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || (e.key === 'Enter' && e.repeat)) return
-    if (mentionOpen) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        setMentionIndex((i) => (i + 1) % mentionList.length)
-        return
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        setMentionIndex((i) => (i - 1 + mentionList.length) % mentionList.length)
-        return
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault()
-        const selected = mentionList[mentionIndex] ?? mentionList[0]
-        if (selected) insertMention(selected)
-        return
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        setMentionDismissed(true)
-        return
-      }
-    }
     if (slashOpen) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -360,50 +286,19 @@ export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
           </div>
         )}
 
-        {mentionOpen && (
-          <div
-            data-testid="mention-popup"
-            role="listbox"
-            aria-label="提及候选"
-            className="absolute bottom-full left-0 right-0 mb-2.5 rounded-xl border border-[var(--nn-hairline)] bg-[var(--nn-surface-1)] shadow-[var(--nn-shadow-composer)] py-1.5 z-40"
-          >
-            {mentionList.map((c, i) => (
+        {mention && mentionList.length > 0 && (
+          <div data-testid="mention-popup" className="absolute bottom-full left-0 right-0 mb-2.5 rounded-xl border border-[var(--nn-hairline)] bg-[var(--nn-surface-1)] shadow-[var(--nn-shadow-composer)] py-1.5 z-40">
+            {mentionList.map((c) => (
               <button
                 key={c.type + c.id}
                 type="button"
-                role="option"
-                aria-selected={i === mentionIndex}
                 data-testid={`mention-${c.type}`}
-                data-active={i === mentionIndex ? 'true' : 'false'}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setMentionIndex(i)}
                 onClick={() => insertMention(c)}
-                className={`w-full text-left px-3 py-1.5 text-xs flex items-center gap-2 ${
-                  i === mentionIndex
-                    ? 'bg-neutral-100 dark:bg-neutral-800'
-                    : 'hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
+                className="w-full text-left px-3 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs flex items-center gap-2 transition-colors"
               >
-                {c.kind === 'cat' ? (
-                  c.avatar ? (
-                    <img
-                      data-testid={`mention-avatar-${c.id}`}
-                      src={c.avatar}
-                      alt={c.name}
-                      className="h-[18px] w-[18px] shrink-0 rounded-full object-cover"
-                    />
-                  ) : (
-                    <span data-testid={`mention-avatar-${c.id}`} className="inline-flex shrink-0">
-                      <CatAvatarBadge avatarHash={c.avatarHash} displayName={c.name} size={18} />
-                    </span>
-                  )
-                ) : (
-                  <span className="text-neutral-400">{c.type === 'session' ? '💬' : '📄'}</span>
-                )}
+                <span className="text-neutral-400">{c.type === 'session' ? '💬' : '📄'}</span>
                 <span className="truncate text-neutral-700 dark:text-neutral-200">{c.name}</span>
-                <span className="ml-auto text-[10px] text-neutral-400">
-                  {c.kind === 'cat' ? 'Cat' : c.type === 'session' ? t.mentionDelegate : t.mentionContext}
-                </span>
+                <span className="ml-auto text-[10px] text-neutral-400">{c.type === 'session' ? t.mentionDelegate : t.mentionContext}</span>
               </button>
             ))}
           </div>
@@ -440,14 +335,13 @@ export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
           onFocus={adjustHeight}
           rows={2}
           style={{ minHeight: '50px' }}
-          placeholder={composerPlaceholder ?? text('Work with Native Science')}
+          placeholder={text('Work with Native Science')}
           className="w-full bg-transparent px-1 py-1 text-[15px] font-[450] text-[#141413] dark:text-neutral-100 placeholder-[#8c8a84] dark:placeholder-neutral-500 placeholder:text-[15px] placeholder:font-normal focus:outline-none resize-none max-h-56 min-h-[50px] leading-6 font-sans caret-[#141413] dark:caret-[#f8f6f0] cursor-text overflow-y-auto"
         />
 
         <div className="ns-actions">
           {/* Left Action Buttons: + Attachment, Model Capsule & Permission Capsule */}
           <div className="flex items-center gap-1.5">
-            {leadingAccessory}
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -464,9 +358,7 @@ export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
               onChange={handleFileInputChange}
             />
 
-            {!hidePermissionMode && (
-              <PermissionModeSelector permissionMode={permissionMode} onChange={onPermissionModeChange} />
-            )}
+            <PermissionModeSelector permissionMode={permissionMode} onChange={onPermissionModeChange} />
 
             {/* 最近产物胶囊：点击开/合画布（同 Ctrl+]） */}
             {artifactsEnabled && lastArtifact && (
@@ -489,24 +381,19 @@ export const FloatingInputDock: React.FC<FloatingInputDockProps> = ({
 
           {/* Right Action Buttons: Scroll to bottom & Send / Abort */}
           <div className="flex items-center gap-2 min-w-0">
-            {/* Inlined Model Selector Capsule with Dropup (hidden for group chats) */}
-            {!hideModelSelector && (
-              <ModelSelector className="ns-model"
-                currentModelId={currentModelId}
-                currentProviderId={currentProviderId}
-                onModelChange={onModelChange}
-                reasoningEffort={reasoningEffort}
-                onReasoningEffortChange={onReasoningEffortChange}
-                effortOptions={effortOptions}
-                onEffortSelect={onEffortSelect}
-                externalCatalog={externalCatalog}
-                dropDirection="up"
-                onOpenSettings={onOpenSettings}
-                providers={providers}
-                sessionId={sessionId}
-                contextUsage={contextUsage}
-              />
-            )}
+            {/* Inlined Model Selector Capsule with Dropup */}
+            <ModelSelector className="ns-model"
+              currentModelId={currentModelId}
+              currentProviderId={currentProviderId}
+              onModelChange={onModelChange}
+              reasoningEffort={reasoningEffort}
+              onReasoningEffortChange={onReasoningEffortChange}
+              dropDirection="up"
+              onOpenSettings={onOpenSettings}
+              providers={providers}
+              sessionId={sessionId}
+              contextUsage={contextUsage}
+            />
 
             <button
               type="button"

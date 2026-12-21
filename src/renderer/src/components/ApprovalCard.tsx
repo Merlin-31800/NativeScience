@@ -128,7 +128,19 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
   onRespond,
   lang: langProp
 }) => {
-  const { lang, t } = useApprovalCardI18n(langProp)
+  const { t, lang } = useApprovalCardI18n(langProp)
+  const isImageSearch = request.toolName === 'docx_image_search'
+  const proposedKeywords = isImageSearch ? asString(request.arguments?.query).trim().slice(0, 500) : ''
+  const [keywords, setKeywords] = useState(() => proposedKeywords)
+  const [limit, setLimit] = useState(() =>
+    isImageSearch && typeof request.arguments?.maxResults === 'number' ? String(request.arguments.maxResults) : '8'
+  )
+  const imageReady =
+    !!keywords.trim() &&
+    keywords.trim() !== proposedKeywords &&
+    keywords.trim().length <= 500 &&
+    Number.isInteger(Number(limit)) && Number(limit) >= 1 && Number(limit) <= 20
+  const chinese = lang === 'zh' || lang === 'zh-TW'
 
   const [showArgsEditor, setShowArgsEditor] = useState(false)
   const [argsText, setArgsText] = useState(() => JSON.stringify(request.arguments ?? {}, null, 2))
@@ -137,6 +149,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
   const [showRejectInput, setShowRejectInput] = useState(false)
   const [selections, setSelections] = useState<Record<string, string[]>>({})
   const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({})
+  const [expandedQuestion, setExpandedQuestion] = useState<string | null>(null)
   const [page, setPage] = useState(0)
   const [activeIndex, setActiveIndex] = useState(-1)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -183,7 +196,13 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
     customAnswers[question]?.trim() ? customAnswers[question].trim() : selectedFor(question).join(', ')
 
   const currentAnswer = currentQuestion ? answerFor(currentQuestion.question) : undefined
-  const isQuestionCollapsed = false
+  const isQuestionCollapsed = Boolean(
+    isAskUserQuestion &&
+      currentQuestion &&
+      !currentQuestion.multiSelect &&
+      currentAnswer &&
+      expandedQuestion !== currentQuestion.question
+  )
 
   const allAnswered = isAskUserQuestion && questions.every((q) => Boolean(answerFor(q.question)))
 
@@ -217,17 +236,21 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
       onRespond(true, undefined, { ...(request.arguments ?? {}), answers })
       return
     }
+    if (isImageSearch) {
+      if (imageReady) onRespond(true, undefined, { query: keywords.trim(), maxResults: Number(limit) })
+      return
+    }
     const updatedInput = buildUpdatedInput()
     if (updatedInput === null) return
     onRespond(true, undefined, updatedInput)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAskUserQuestion, allAnswered, questions, selections, customAnswers, showArgsEditor, argsText, request.arguments])
+  }, [isAskUserQuestion, allAnswered, questions, selections, customAnswers, showArgsEditor, argsText, request.arguments, isImageSearch, imageReady, keywords, limit])
 
   const handleAllowOnce = handleApprove
 
   /** 此操作会更改电脑全局权限，手机指定权限的请求只处理当前审批。 */
   const canUseFullAccess =
-    !request.skipDesktopAutoApproval &&
+    !isImageSearch && !request.skipDesktopAutoApproval &&
     typeof window !== 'undefined' && typeof (window as any).electronAPI?.setPermissionMode === 'function'
 
   const handleFullAccess = useCallback(() => {
@@ -290,6 +313,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
             delete next[currentQuestion.question]
             return next
           })
+          setExpandedQuestion(currentQuestion.multiSelect ? currentQuestion.question : null)
           return
         }
       }
@@ -354,50 +378,15 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
   useEffect(() => {
     // 问题卡默认不预选，避免首项看起来已被选中；权限卡保留默认高亮
     setActiveIndex(isAskUserQuestion ? -1 : 0)
+    setExpandedQuestion(null)
   }, [page, isAskUserQuestion])
 
-  const questionPrimaryDisabled = page < totalPages - 1 ? !currentAnswer : !allAnswered
-  const questionPrimaryLabel = page < totalPages - 1 ? t.next : t.submit
-  const handleQuestionPrimary = useCallback(() => {
-    if (!currentQuestion || !currentAnswer) return
-    if (page < totalPages - 1) {
-      setPage((p) => Math.min(totalPages - 1, p + 1))
-      return
-    }
-    handleApprove()
-  }, [currentQuestion, currentAnswer, page, totalPages, handleApprove])
-
-  // 键盘导航：↑↓/Tab 移动、Enter 确认、1-9 快选、Cmd/Ctrl+Enter 提交、Esc 忽略
+  // 键盘导航：↑↓/Tab 移动、Enter 确认、Esc 忽略
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       const inInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA'
-
-      if (isAskUserQuestion && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        event.preventDefault()
-        handleQuestionPrimary()
-        return
-      }
-
       if (inInput && event.key !== 'Escape') return
-
-      if (
-        isAskUserQuestion &&
-        !inInput &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        /^[1-9]$/.test(event.key)
-      ) {
-        const idx = Number(event.key) - 1
-        const option = options[idx]
-        if (option) {
-          event.preventDefault()
-          setActiveIndex(idx)
-          chooseOption(option)
-        }
-        return
-      }
 
       if (event.key === 'ArrowDown' || (event.key === 'Tab' && !event.shiftKey && cardRef.current?.contains(target))) {
         if (!cardRef.current?.contains(target) && event.key === 'Tab') return
@@ -417,7 +406,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [options, activeIndex, chooseOption, handleIgnore, isAskUserQuestion, handleQuestionPrimary])
+  }, [options, activeIndex, chooseOption, handleIgnore])
 
   const typeLabel = isAskUserQuestion ? t.answerRequired : isPlan ? t.implementationPlan : t.permissionRequired
   // 宿主下发的提示文案：默认英文模板已由上方意图行覆盖，仅展示宿主自定义文案，避免重复
@@ -427,7 +416,8 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
     request.promptMessage.endsWith('requires your authorization.')
   const displayPromptMessage = request.promptMessage && !isDefaultPromptMessage ? request.promptMessage : null
   const primaryLabel = isAskUserQuestion ? t.submit : t.confirm
-  const primaryDisabled = isAskUserQuestion && !allAnswered
+  const waitingForKeywords = isImageSearch && !imageReady && !showRejectInput && options[activeIndex]?.kind === 'allow'
+  const primaryDisabled = (isAskUserQuestion && !allAnswered) || waitingForKeywords
   // 提问卡：提交全部答案；权限/计划卡：执行当前选中项（默认第 1 项，即允许）；
   // 已展开“告诉模型”输入框时，确认即提交该理由
   const primaryAction = isAskUserQuestion
@@ -439,72 +429,106 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
           if (option) chooseOption(option)
         }
 
-  const isCompactAnswerCard = false
+  const isCompactAnswerCard = isAskUserQuestion && isQuestionCollapsed
+
+  const questionPrimaryDisabled = !currentAnswer
+  const questionPrimaryLabel = page < totalPages - 1 ? t.next : t.submit
+  const handleQuestionPrimary = () => {
+    if (!currentQuestion || !currentAnswer) return
+    if (page < totalPages - 1) {
+      setPage((p) => Math.min(totalPages - 1, p + 1))
+      return
+    }
+    handleApprove()
+  }
+
+  if (isAskUserQuestion && currentQuestion && isQuestionCollapsed && currentAnswer) {
+    return (
+      <div className="flex w-full items-start font-sans select-text">
+        <div className="flex w-full max-w-[597px] items-start gap-3">
+          <button
+            type="button"
+            data-testid="approval-selected-summary"
+            onClick={() => setExpandedQuestion(currentQuestion.question)}
+            className="flex min-h-[84px] w-full flex-col justify-center rounded-xl border border-[#e7e7e7] bg-white px-5 py-3 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-colors hover:border-[#d8d8d8]"
+          >
+            <div className="text-[15px] font-medium leading-6 text-[#202124]">{currentQuestion.question}</div>
+            <div className="text-[15px] leading-6 text-[#7d7d7d]">{currentAnswer}</div>
+          </button>
+          {totalPages > 1 && (
+            <span className="flex shrink-0 items-center gap-0.5 pt-1 text-[12px] text-[#8e8c86]">
+              <button
+                type="button"
+                aria-label="previous question"
+                data-testid="approval-prev-page"
+                disabled={page === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                className="rounded p-0.5 hover:bg-[#f0ede6] disabled:opacity-30"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="whitespace-nowrap tabular-nums px-0.5">{t.pageOf(page + 1, totalPages)}</span>
+              <button
+                type="button"
+                aria-label="next question"
+                data-testid="approval-next-page"
+                disabled={page >= totalPages - 1}
+                onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                className="rounded p-0.5 hover:bg-[#f0ede6] disabled:opacity-30"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   if (isAskUserQuestion && currentQuestion) {
-    const multiSelectLabel = lang.startsWith('zh') ? '多选' : 'Multi-select'
     return (
-      <div className="flex w-full justify-center font-sans select-text">
+      <div className="flex w-full flex-col items-start font-sans select-text">
         <div
           ref={cardRef}
           data-testid="agent-permission-card"
-          className="w-full max-w-[640px] mx-auto rounded-2xl border border-neutral-200 dark:border-neutral-700/80 bg-white dark:bg-neutral-900 shadow-sm overflow-hidden"
+          className="w-full max-w-[600px] overflow-hidden rounded-[14px] border border-[#e7e7e7] bg-white text-[#202124]"
         >
-          <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-neutral-100 dark:border-neutral-800">
-            <div className="min-w-0 flex-1 space-y-1.5">
-              {(currentQuestion.header || currentQuestion.multiSelect) && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {currentQuestion.header && (
-                    <span className="inline-flex items-center rounded-md bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:text-neutral-300">
-                      {currentQuestion.header}
-                    </span>
-                  )}
-                  {currentQuestion.multiSelect && (
-                    <span className="inline-flex items-center rounded-md bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
-                      {multiSelectLabel}
-                    </span>
-                  )}
-                </div>
-              )}
-              <div className="text-[15px] font-semibold leading-snug text-neutral-900 dark:text-neutral-100">
-                {currentQuestion.question}
-              </div>
+          <div className="flex min-h-[205px] items-center justify-between gap-6 bg-[#f4f4f4] px-5 py-5">
+            <div className="max-w-[390px] text-[16px] leading-[1.45] text-[#2d2d2d]">
+              {currentQuestion.question}
             </div>
-            {totalPages > 1 && (
-              <div className="flex shrink-0 items-center gap-1 text-[12px] text-neutral-500 dark:text-neutral-400 pt-0.5">
-                <button
-                  type="button"
-                  aria-label="previous question"
-                  data-testid="approval-prev-page"
-                  disabled={page === 0}
-                  onClick={() => setPage((p) => Math.max(0, p - 1))}
-                  className="rounded-lg p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default"
-                >
-                  <ChevronLeft className="h-4 w-4" strokeWidth={1.8} />
-                </button>
-                <span className="whitespace-nowrap tabular-nums px-1">{t.pageOf(page + 1, totalPages)}</span>
-                <button
-                  type="button"
-                  aria-label="next question"
-                  data-testid="approval-next-page"
-                  disabled={page >= totalPages - 1}
-                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                  className="rounded-lg p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-30 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default"
-                >
-                  <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
-                </button>
-              </div>
-            )}
+            <div className="flex shrink-0 items-center gap-5 text-[15px] text-[#777]">
+              <button
+                type="button"
+                aria-label="previous question"
+                data-testid="approval-prev-page"
+                disabled={page === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                className="text-[25px] leading-none text-[#999] disabled:opacity-30"
+              >
+                <ChevronLeft className="h-4 w-4" strokeWidth={1.8} />
+              </button>
+              <span className="whitespace-nowrap tabular-nums">{t.pageOf(page + 1, totalPages)}</span>
+              <button
+                type="button"
+                aria-label="next question"
+                data-testid="approval-next-page"
+                disabled={page >= totalPages - 1}
+                onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                className="text-[25px] leading-none text-[#555] disabled:opacity-30"
+              >
+                <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            </div>
           </div>
 
-          <div role="listbox" aria-label={typeLabel} className="p-2 space-y-1 max-h-[280px] overflow-y-auto">
-            {options.map((option, index) => {
+          <div role="listbox" aria-label={typeLabel} className="bg-white">
+            {options.map((option) => {
               const isChosen =
                 option.kind === 'choice'
                   ? selectedFor(currentQuestion.question).includes(option.label)
                   : Boolean(customAnswers[currentQuestion.question]?.trim())
               const isMulti = Boolean(currentQuestion.multiSelect)
-              const isActive = index === activeIndex
               return (
                 <div
                   key={option.key}
@@ -512,12 +536,8 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                   aria-selected={isChosen}
                   data-testid={`approval-option-${option.kind}`}
                   onClick={() => chooseOption(option)}
-                  className={`flex items-start gap-3 rounded-xl px-3.5 py-2.5 cursor-pointer transition-colors ${
-                    isChosen
-                      ? 'bg-neutral-100 dark:bg-neutral-800 ring-1 ring-neutral-900/15 dark:ring-white/20'
-                      : isActive
-                        ? 'bg-neutral-50 dark:bg-neutral-800/60'
-                        : 'hover:bg-neutral-50 dark:hover:bg-neutral-800/60'
+                  className={`flex items-start gap-5 border-b border-[#ededed] px-5 py-5 last:border-b-0 ${
+                    option.description ? 'min-h-[150px]' : 'min-h-[66px]'
                   }`}
                 >
                   <span
@@ -525,19 +545,15 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                     data-testid={isMulti ? 'approval-multi-checkbox' : 'approval-single-radio'}
                     className={
                       isMulti
-                        ? `mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[11px] leading-none transition-colors ${
-                            isChosen
-                              ? 'border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900'
-                              : 'border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-900 text-transparent'
+                        ? `mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] border text-[13px] leading-none ${
+                            isChosen ? 'border-[#2d86d8] bg-[#2d86d8] text-white' : 'border-[#d7d7d7] bg-white text-transparent'
                           }`
-                        : `mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                            isChosen
-                              ? 'border-neutral-900 dark:border-white'
-                              : 'border-neutral-300 dark:border-neutral-600'
+                        : `mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${
+                            isChosen ? 'border-[#2d86d8]' : 'border-[#dedede]'
                           }`
                     }
                   >
-                    {isMulti ? '✓' : isChosen ? <span className="h-2 w-2 rounded-full bg-neutral-900 dark:bg-white" /> : null}
+                    {isMulti ? '✓' : isChosen ? <span className="h-3 w-3 rounded-full bg-[#2d86d8]" /> : null}
                   </span>
 
                   <div className="min-w-0 flex-1">
@@ -548,6 +564,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                         value={customAnswers[currentQuestion.question] ?? ''}
                         onChange={(e) => {
                           const value = e.target.value
+                          setExpandedQuestion(currentQuestion.question)
                           setCustomAnswers((prev) => ({ ...prev, [currentQuestion.question]: value }))
                           if (value.trim()) {
                             setSelections((prev) => {
@@ -558,19 +575,15 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                           }
                         }}
                         onClick={(e) => e.stopPropagation()}
-                        onFocus={() => setActiveIndex(index)}
+                        onFocus={() => setExpandedQuestion(currentQuestion.question)}
                         placeholder={t.customAnswerPlaceholder}
-                        className="w-full bg-transparent text-[14px] font-medium leading-snug text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 dark:placeholder-neutral-500 focus:outline-none"
+                        className="w-full bg-transparent text-[16px] leading-6 text-[#333] placeholder-[#8e8e8e] focus:outline-none"
                       />
                     ) : (
                       <>
-                        <div className="text-[14px] font-medium leading-snug text-neutral-900 dark:text-neutral-100">
-                          {option.label}
-                        </div>
+                        <div className="text-[16px] leading-6 text-[#282828]">{option.label}</div>
                         {option.description && (
-                          <div className="mt-0.5 text-[12.5px] leading-snug text-neutral-500 dark:text-neutral-400">
-                            {option.description}
-                          </div>
+                          <div className="mt-1 text-[16px] leading-6 text-[#858585]">{option.description}</div>
                         )}
                       </>
                     )}
@@ -580,48 +593,28 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
             })}
           </div>
 
-          <div className="px-4 py-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              {totalPages > 1 &&
-                questions.map((q, idx) => {
-                  const answered = Boolean(answerFor(q.question))
-                  const isCurrent = idx === page
-                  return (
-                    <button
-                      key={`${q.question}-${idx}`}
-                      type="button"
-                      aria-label={`Question ${idx + 1}`}
-                      onClick={() => setPage(idx)}
-                      className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                        isCurrent
-                          ? 'w-4 bg-neutral-900 dark:bg-neutral-100'
-                          : answered
-                            ? 'w-1.5 bg-neutral-500 dark:bg-neutral-400'
-                            : 'w-1.5 bg-neutral-200 dark:bg-neutral-700'
-                      }`}
-                    />
-                  )
-                })}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleIgnore}
-                className="rounded-xl px-3.5 py-1.5 text-[13px] font-medium text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-              >
-                {t.skip}
-              </button>
-              <button
-                type="button"
-                data-testid="approval-confirm"
-                disabled={questionPrimaryDisabled}
-                onClick={handleQuestionPrimary}
-                className="rounded-xl bg-neutral-900 dark:bg-neutral-100 px-4 py-1.5 text-[13px] font-medium text-white dark:text-neutral-900 hover:bg-neutral-800 dark:hover:bg-neutral-200 transition-colors disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-              >
-                {questionPrimaryLabel}
-              </button>
-            </div>
+          <div className="flex items-center justify-end gap-4 border-t border-[#ededed] px-5 py-4">
+            <button type="button" onClick={handleIgnore} className="rounded-[10px] bg-[#f3f3f3] px-4 py-2 text-[15px] text-[#555]">
+              {t.skip}
+            </button>
+            <button
+              type="button"
+              data-testid="approval-confirm"
+              disabled={questionPrimaryDisabled}
+              onClick={handleQuestionPrimary}
+              className="rounded-[10px] bg-[#1f1f1f] px-4 py-2 text-[15px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {questionPrimaryLabel}
+              <span className="ml-1.5 rounded-[4px] bg-[#333] px-1.5 py-0.5 text-[11px] font-normal leading-none text-[#cfcfcf]">
+                ⌘↵
+              </span>
+            </button>
           </div>
+        </div>
+
+        <div className="mt-7 ml-2 flex items-center gap-2 rounded-full bg-[#fff1cf] px-2 py-1 text-[14px] font-medium text-[#b8862b]">
+          <span className="flex h-4 w-4 items-center justify-center rounded-full border-2 border-[#efb84f] bg-white text-[10px]">•</span>
+          {t.needsInput}
         </div>
       </div>
     )
@@ -696,14 +689,14 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
         ) : (
           <span className="font-mono text-[11.5px] truncate">{request.toolName}</span>
         )}
-        <button
+        {!isImageSearch && <button
           type="button"
           onClick={() => setShowArgsEditor((v) => !v)}
           className="ml-auto shrink-0 flex items-center gap-1 text-[11.5px] text-[#8e8c86] hover:text-[#1a1a1a] dark:hover:text-[#f0ede6] transition-colors cursor-pointer"
         >
           <FileJson className="w-3 h-3" />
           {showArgsEditor ? t.editingParameters : t.editParameters}
-        </button>
+        </button>}
       </div>
         </>
       )}
@@ -774,7 +767,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
             <button
               type="button"
               data-testid="approval-selected-summary"
-              onClick={() => {}}
+              onClick={() => setExpandedQuestion(currentQuestion.question)}
               className="w-full min-h-[84px] rounded-xl border border-[#e7e7e7] bg-white px-5 py-4 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-colors hover:border-[#d8d8d8] dark:border-[#3a3936] dark:bg-[#262523] dark:hover:border-[#4b4945]"
             >
               <div className="text-[15px] font-medium leading-6 text-[#202124] dark:text-[#f3f1ec]">
@@ -813,7 +806,38 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
         )}
 
         {/* 内容预览：计划 / 命令 / 文件差异 / 通用参数 */}
-        {!isAskUserQuestion && !showArgsEditor && (
+        {isImageSearch && (
+          <div className="flex flex-col gap-2 text-[13px]">
+            <p>{chinese
+              ? '请修改搜索词后再允许。搜索词将发送至 DuckDuckGo 或 Serper，请勿包含敏感信息。'
+              : 'Edit the keywords before approving. They will be sent to DuckDuckGo or Serper. Omit sensitive details.'}</p>
+            <label className="flex flex-col gap-1">
+              {chinese ? '图片搜索词' : 'Image search keywords'}
+              <input
+                data-testid="image-search-query"
+                className="rounded-lg border px-3 py-2 bg-transparent"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={keywords}
+                maxLength={500}
+                onChange={event => setKeywords(event.target.value)}
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              {chinese ? '结果数（1–20）' : 'Results (1–20)'}
+              <input
+                className="w-20 rounded-lg border px-2 py-1 bg-transparent"
+                type="number"
+                min={1}
+                max={20}
+                value={limit}
+                onChange={event => setLimit(event.target.value)}
+              />
+            </label>
+          </div>
+        )}
+        {!isImageSearch && !isAskUserQuestion && !showArgsEditor && (
           <div className="rounded-lg bg-[#faf9f6] dark:bg-[#262523] border border-[#f0ede6] dark:border-[#2d2c29] px-3 py-2 max-h-44 overflow-auto">
             {isPlan ? (
               <pre className="whitespace-pre-wrap break-words font-sans text-[12.5px] leading-relaxed text-[#2e2a24] dark:text-[#d5d3ce]">
@@ -901,6 +925,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                   key={option.key}
                   role="option"
                   aria-selected={isActive}
+                  aria-disabled={isImageSearch && option.kind === 'allow' ? !imageReady : undefined}
                   data-testid={`approval-option-${option.kind}`}
                   tabIndex={-1}
                   onMouseEnter={() => setActiveIndex(index)}
@@ -956,6 +981,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                         const value = e.target.value
                         const question = currentQuestion?.question
                         if (!question) return
+                        setExpandedQuestion(question)
                         setCustomAnswers((prev) => ({ ...prev, [question]: value }))
                         if (value.trim()) {
                           setSelections((prev) => {
@@ -969,6 +995,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
                       onClick={(e) => e.stopPropagation()}
                       onFocus={() => {
                         setActiveIndex(index)
+                        setExpandedQuestion(currentQuestion?.question ?? null)
                       }}
                       placeholder={t.customAnswerPlaceholder}
                       className="w-full bg-transparent text-[13px] px-0 py-0.5 placeholder-[#8e8c86] dark:placeholder-[#6f6d68] focus:outline-none"
@@ -1026,7 +1053,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({
       <div className="chat-card-footer chat-card-pad flex items-center justify-between gap-3 px-4 py-2.5 border-t border-[#f0ede6] dark:border-[#2d2c29]">
         <div className="flex items-center gap-1.5 text-[11.5px] text-[#8e8c86] dark:text-[#8a8882] min-w-0">
           <Info className="w-3.5 h-3.5 shrink-0" />
-          <span className="chat-card-hint truncate">{primaryDisabled ? t.answerAllFirst : t.keyHint}</span>
+          <span className="chat-card-hint truncate">{isAskUserQuestion && !allAnswered ? t.answerAllFirst : t.keyHint}</span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {isAskUserQuestion && (

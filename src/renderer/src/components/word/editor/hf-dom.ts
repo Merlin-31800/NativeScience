@@ -1,3 +1,10 @@
+import { paraBorderCss, paraBorderPadding } from './para-border-css'
+export {
+  paraBorderCss,
+  paraBorderPadding,
+  paraBorderPaddingDecls,
+  type ParaBorderPadding,
+} from './para-border-css'
 import {
   PAGE_MARK,
   STYLEREF_MARK,
@@ -37,6 +44,7 @@ import { applyHfRich, enableHfRichEditing } from './hf-rich'
 // exitAllHfEditing();会话 DOM 被分页重建摘离时(不触发 blur)也能正确复位
 // nexus-word-edit-hf 状态,避免 doc-mode-hf-active 永久残留、正文永久禁选中。
 export interface HfEditSession {
+  reattachAfterDistanceChange?: (dom: Element) => boolean
   /** 结束编辑并提交(blur 由会话内部处理,含 250ms 保护窗的 closing 豁免) */
   close: () => void
   /** 会话宿主元素是否仍在文档中;摘离的会话无法走 blur,只能事件兜底 */
@@ -49,6 +57,12 @@ let activeHfSession: HfEditSession | null = null
 export function registerHfEditSession(session: HfEditSession): void {
   if (activeHfSession && activeHfSession !== session) activeHfSession.close()
   activeHfSession = session
+}
+
+/** A distance change can rebuild the widget holding a still-open header.
+ * Move only that editor to its matching page, or close it if the page vanished. */
+export function onHfGapRemoved(dom: Element): void {
+  if (!activeHfSession?.reattachAfterDistanceChange?.(dom)) exitAllHfEditing()
 }
 
 export function unregisterHfEditSession(session: HfEditSession): void {
@@ -76,51 +90,6 @@ export function exitAllHfEditing(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('nexus-word-edit-hf', { detail: { active: false } }))
   }
-}
-
-/** w:pBdr line CSS: declared color/width when present, legacy 1px #444 otherwise (document content color) */
-export function paraBorderCss(line?: { color?: string; szPt?: number }): string {
-  const widthPx = line?.szPt ? Math.max(1, Math.round((line.szPt * 96) / 72)) : 1
-  return `${widthPx}px solid #${line?.color ?? '444'}`
-}
-
-export type ParaBorderPadding = Partial<
-  Record<'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft', string>
->
-
-/**
- * Padding for the drawn w:pBdr sides only, as longhands so a direct side and a
- * style-level side on different edges layer per side (Word merges pBdr per
- * side). Top/bottom: the line sits w:space pt from the text and the gap is
- * part of the paragraph height; left/right keep the legacy 4px text inset.
- */
-export function paraBorderPadding(
-  drawn: string,
-  lines?: Partial<Record<'t' | 'b' | 'l' | 'r', { spacePt?: number } | null>>,
-): ParaBorderPadding {
-  const out: ParaBorderPadding = {}
-  const v = (ch: 't' | 'b') => {
-    const space = lines?.[ch]?.spacePt
-    return space ? `${space}pt` : '0'
-  }
-  if (drawn.includes('t')) out.paddingTop = v('t')
-  if (drawn.includes('r')) out.paddingRight = '4px'
-  if (drawn.includes('b')) out.paddingBottom = v('b')
-  if (drawn.includes('l')) out.paddingLeft = '4px'
-  return out
-}
-
-const PADDING_PROP = {
-  paddingTop: 'padding-top',
-  paddingRight: 'padding-right',
-  paddingBottom: 'padding-bottom',
-  paddingLeft: 'padding-left',
-} as const
-
-export function paraBorderPaddingDecls(padding: ParaBorderPadding): string[] {
-  return (Object.keys(PADDING_PROP) as Array<keyof typeof PADDING_PROP>)
-    .filter((k) => padding[k] !== undefined)
-    .map((k) => `${PADDING_PROP[k]}:${padding[k]}`)
 }
 
 /** One OOXML border → CSS border value; 'none' means explicitly borderless */
@@ -707,7 +676,7 @@ function hfProbeHost(): HTMLElement | null {
     // In document.head because the probe host replaces its children per measure
     const neutralize = document.createElement('style')
     neutralize.textContent =
-      '#hf-strip-probe .page-hf { padding: 0; border: none; }' +
+      '#hf-strip-probe .page-hf { padding: 0; border: none; min-height: 0; }' +
       '#hf-strip-probe .page-hf-para { min-height: 0; }' +
       // floating-box content draws at its anchor, not in the strip flow
       '#hf-strip-probe .page-hf-box-anchored { display: none; }'
@@ -753,7 +722,9 @@ export function hfReservedHeightPx(
 ): number {
   const est = estimateHfHeight(value, contentWidthPx, images, geom)
   const inline = (images ?? []).filter((img) => !img.floating)
-  if (!hfHasVisibleContent(value, inline) || contentWidthPx <= 0) return est
+  // Empty paragraphs still reserve line height, including page-color-only strips.
+  const blankParas = !!value?.paras?.some((p) => !p.boxAnchored && !p.cells)
+  if ((!hfHasVisibleContent(value, inline) && !blankParas) || contentWidthPx <= 0) return est
   if (typeof document === 'undefined' || !document.body) return est
   // cell-run images can carry megabytes of base64: key on the dataUrl length only
   const noDataUrl = (k: string, v: unknown) => (k === 'dataUrl' ? String(v).length : v)
@@ -1168,6 +1139,7 @@ export function makeGapHfEl(opts: {
     wrap.dataset.sectionIndex = String(sectionIndex)
   }
   if (!readOnly && onCommit) {
+    if (pageNoNum !== undefined) wrap.dataset.hfPage = String(pageNoNum)
     let lastClick = 0
 
     const startEdit = (e: Event) => {
@@ -1189,7 +1161,9 @@ export function makeGapHfEl(opts: {
       sectionTag.textContent = `${kind === 'header' ? '页眉' : '页脚'} -第 ${secNo} 节-`
       sectionTag.contentEditable = 'false'
 
-      const originalChildren = Array.from(wrap.childNodes)
+      let host = wrap
+      let inDistanceControl = false
+      let originalChildren = Array.from(wrap.childNodes)
       wrap.replaceChildren(sectionTag, editSurface)
 
       // Prevent ProseMirror or parent listeners from stealing focus during editing
@@ -1209,8 +1183,8 @@ export function makeGapHfEl(opts: {
         finished = true
         unregisterHfEditSession(session)
         const text = editSurface.innerText
-        wrap.classList.remove('page-hf-editing')
-        wrap.replaceChildren(...originalChildren)
+        host.classList.remove('page-hf-editing')
+        host.replaceChildren(...originalChildren)
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('nexus-word-edit-hf', {
@@ -1247,7 +1221,33 @@ export function makeGapHfEl(opts: {
             finishEdit()
           }
         },
-        isConnected: () => wrap.isConnected,
+        isConnected: () => host.isConnected,
+        reattachAfterDistanceChange: (dom) => {
+          if (!inDistanceControl || finished || !dom.contains(host) || !host.dataset.hfPage) return false
+          const root = host.closest('.page-wrap') ?? document
+          const page = host.dataset.hfPage
+          queueMicrotask(() => {
+            if (finished || activeHfSession !== session) return
+            const next = root.querySelector<HTMLDivElement>(
+              `div.page-gap-hf.page-hf-${kind}[data-section-index="${sectionIndex}"][data-hf-page="${page}"]`,
+            )
+            if (!next || !next.isConnected) {
+              finishEdit()
+              return
+            }
+            if (next === host) return
+            host = next
+            originalChildren = Array.from(host.childNodes)
+            host.classList.add('page-hf-editing')
+            host.replaceChildren(sectionTag, editSurface)
+            requestAnimationFrame(() => {
+              if (!finished && host.isConnected && document.activeElement === document.body) {
+                editSurface.focus({ preventScroll: true })
+              }
+            })
+          })
+          return true
+        },
       }
       // 先登记(顶掉并关闭其它会话,其间派发 active:false)再派发自己的
       // active:true,最终全局状态始终属于当前会话
@@ -1273,7 +1273,12 @@ export function makeGapHfEl(opts: {
         }
       })
 
-      editSurface.addEventListener('blur', () => {
+      editSurface.addEventListener('blur', (event) => {
+        if (!closing && event.relatedTarget instanceof HTMLElement &&
+          event.relatedTarget.closest('.hf-distance')) {
+          inDistanceControl = true
+          return
+        }
         // Shield against transient blur right after double click focus
         if (!closing && !finished && Date.now() - mountedAt < 250) {
           setTimeout(() => {

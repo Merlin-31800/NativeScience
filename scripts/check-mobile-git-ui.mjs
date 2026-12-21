@@ -26,6 +26,24 @@ export async function checkMobileGitUi(page, fixture, evidence, report) {
     .getByTestId("git-diff-lines")
     .getByText("+staged example", { exact: true })
     .waitFor();
+  await click("切换变更文件");
+  const target = page.getByRole("button", { name: "切换到工作区：changes/tracked.txt", exact: true });
+  await target.waitFor();
+  await click("changes");
+  await target.waitFor({ state: "hidden" });
+  await click("查找变更文件");
+  await page.getByLabel("搜索变更文件", { exact: true }).fill("tracked");
+  await target.waitFor();
+  await click("清除变更文件搜索");
+  await target.waitFor({ state: "hidden" });
+  await click("changes");
+  await target.waitFor();
+  await click("查找变更文件");
+  await page.waitForTimeout(280);
+  await page.screenshot({path: path.join(evidence,"git-tree-390.png")});
+  await click("切换到暂存区：changes/tracked.txt");
+  await target.waitFor({ state: "hidden" });
+  report.checks.gitFolderCollapseAndSearch = true;
   assert.equal(
     await page
       .getByTestId("git-diff-lines")

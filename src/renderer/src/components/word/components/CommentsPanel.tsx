@@ -1,3 +1,7 @@
+// GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc. Apache-2.0.
+// Native Science DW-001 2026-12-20: document-local excerpts and navigation.
+import type { Editor } from '@tiptap/core'
+import { commentAnchors } from '../editor/comments'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import type { CommentInfo } from '@genoffice/docx-engine'
@@ -17,20 +21,19 @@ function formatDate(iso?: string): string {
   })
 }
 
-/** anchor text quoted from the document, to orient comments whose range spans paragraphs (one DOM pass for all threads) */
-function collectAnchorTexts(): Map<string, string> {
-  const out = new Map<string, string>()
-  for (const span of document.querySelectorAll<HTMLElement>('.ProseMirror .doc-comment')) {
-    const text = span.textContent ?? ''
-    for (const id of (span.dataset.commentIds ?? '').split(' ')) {
-      if (id) out.set(id, (out.get(id) ?? '') + text)
-    }
-  }
-  return out
+function CommentMeta({ comment, fallback }: { comment: CommentInfo; fallback: string }) {
+  const date = formatDate(comment.date)
+  return (
+    <span className="comment-meta">
+      <span className="comment-author">{comment.author || fallback}</span>
+      {date && <span className="comment-date">{date}</span>}
+    </span>
+  )
 }
 
-function jumpTo(id: string) {
-  const spans = document.querySelectorAll<HTMLElement>('.ProseMirror .doc-comment')
+function jumpTo(id: string, root?: Element | null) {
+  if (!root) return
+  const spans = root.querySelectorAll<HTMLElement>('.doc-comment')
   const targets = [...spans].filter((s) => (s.dataset.commentIds ?? '').split(' ').includes(id))
   if (targets.length === 0) return
   targets[0].scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -47,6 +50,7 @@ function jumpTo(id: string) {
  * clicked (composing), and per-comment delete.
  */
 export const CommentsPanel = memo(function CommentsPanel({
+  editor,
   comments,
   docNode,
   composing,
@@ -58,6 +62,7 @@ export const CommentsPanel = memo(function CommentsPanel({
   onDelete,
   onClose,
 }: {
+  editor?: Editor | null
   comments: CommentInfo[]
   /** current PM doc, used only as the anchor-scan cache key (doc unchanged ⇒ anchors unchanged) */
   docNode: PmNode
@@ -85,7 +90,9 @@ export const CommentsPanel = memo(function CommentsPanel({
   // Word: resolved comments are collapsed/hidden by default
   const [showResolved, setShowResolved] = useState(false)
 
-  const anchorTexts = useMemo(collectAnchorTexts, [docNode, comments])
+  const pane = useRef<HTMLElement>(null)
+  const anchorTexts = useMemo(() => new Map(commentAnchors(docNode).map(a =>
+    [a.id, docNode.textBetween(a.from, a.to, ' ')])), [docNode])
 
   const topLevel = comments.filter((c) => !c.parentId)
   const openThreads = topLevel.filter((c) => !c.done)
@@ -148,8 +155,7 @@ export const CommentsPanel = memo(function CommentsPanel({
     const head = (
       <div className="comment-card-head">
         <span className="comment-avatar">{(c.initials || c.author || '?').slice(0, 2)}</span>
-        <span className="comment-author">{c.author || t('appUnknownAuthor')}</span>
-        <span className="comment-date">{formatDate(c.date)}</span>
+        <CommentMeta comment={c} fallback={t('appUnknownAuthor')} />
         {c.done && <span className="comment-resolved-badge">{t('appResolved')}</span>}
         <span
           className="comment-card-edit"
@@ -223,7 +229,7 @@ export const CommentsPanel = memo(function CommentsPanel({
             className={`comment-card ${activeId === c.id ? 'active' : ''}`}
             onClick={() => {
               setActiveId(c.id)
-              jumpTo(c.id)
+              jumpTo(c.id, editor?.view.dom ?? pane.current?.closest('.app')?.querySelector('.ProseMirror'))
             }}
           >
             {head}
@@ -235,8 +241,7 @@ export const CommentsPanel = memo(function CommentsPanel({
           <div key={r.id} className="comment-reply">
             <div className="comment-card-head">
               <span className="comment-avatar">{(r.initials || r.author || '?').slice(0, 2)}</span>
-              <span className="comment-author">{r.author || t('appUnknownAuthor')}</span>
-              <span className="comment-date">{formatDate(r.date)}</span>
+              <CommentMeta comment={r} fallback={t('appUnknownAuthor')} />
               <span
                 className="comment-card-edit"
                 data-tip={t('appEditComment')}
@@ -328,10 +333,10 @@ export const CommentsPanel = memo(function CommentsPanel({
   }
 
   return (
-    <aside className="comments-pane">
+    <aside ref={pane} className="comments-pane">
       <div className="comments-pane-head">
         <span className="comments-pane-title">
-          <IconComment size={14} /> {t('appCommentsTitle', { n: comments.length })}
+          <IconComment size={14} /> {t('appCommentsTitle', { n: openThreads.length })}
         </span>
         <button
           className="comments-pane-close"
@@ -350,8 +355,9 @@ export const CommentsPanel = memo(function CommentsPanel({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit()
-              if (e.key === 'Escape') onCancelNew()
+              if (e.key === 'Escape') { setDraft(''); onCancelNew() }
             }}
           />
           <div className="comment-compose-actions">

@@ -29,7 +29,7 @@ export function GlassModal({
   testID,
   children,
 }: {
-  placement: "sessions" | "more" | "tools" | "models";
+  placement: "sessions" | "more" | "tools" | "models" | "edge";
   onClose(): void;
   closeLabel: string;
   testID: string;
@@ -39,6 +39,7 @@ export function GlassModal({
   const viewport = usePhoneViewport();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
+  const edge = placement === "edge";
   const drawer = placement === "sessions";
   const popover = placement === "more";
   const reduced = useReducedMotion();
@@ -143,10 +144,10 @@ export function GlassModal({
           style={[
             s.layout,
             !drawer && {
-              paddingTop: insets.top + (popover ? 60 : 12),
-              paddingBottom: Math.max(24, insets.bottom),
-              paddingLeft: insets.left + 12,
-              paddingRight: insets.right + 12,
+              paddingTop: edge ? 0 : insets.top + (popover ? 60 : 12),
+              paddingBottom: edge ? 0 : Math.max(24, insets.bottom),
+              paddingLeft: edge ? 0 : insets.left + 12,
+              paddingRight: edge ? 0 : insets.right + 12,
               justifyContent: popover ? "flex-start" : "flex-end",
             },
           ]}
@@ -161,6 +162,7 @@ export function GlassModal({
             }
             style={[
               drawer ? s.drawer : popover ? s.popover : s.sheet,
+              edge && { height: "65%", maxWidth: undefined },
               {
                 transform: drawer
                   ? [{ translateX: offset }]
@@ -169,10 +171,19 @@ export function GlassModal({
             ]}
           >
             <Glass
+              edge={edge}
               variant={drawer ? "drawer" : "panel"}
               testID={testID}
               style={[
                 s.glass,
+                edge && {
+                  flex: 1,
+                  paddingBottom: Math.max(8, insets.bottom),
+                  paddingHorizontal: Math.max(10, insets.left, insets.right),
+                  borderRadius: 0,
+                  borderTopLeftRadius: 18,
+                  borderTopRightRadius: 18,
+                },
                 drawer && {
                   flex: 1,
                   paddingTop: insets.top + 12,
@@ -185,7 +196,7 @@ export function GlassModal({
               {!drawer && !popover && (
                 <View
                   testID={`${testID}-handle`}
-                  style={s.handleArea}
+                  style={[s.handleArea, edge && { height: 29 }]}
                   onStartShouldSetResponder={({ nativeEvent }) =>
                     phase.current === "open" && nativeEvent.touches.length === 1
                   }
@@ -202,7 +213,7 @@ export function GlassModal({
                   onResponderTerminate={cancelDrag}
                   onTouchCancel={cancelDrag}
                 >
-                  <View style={s.handle} />
+                  <View style={[s.handle, edge && s.edgeHandle]} />
                 </View>
               )}
               {children(dismiss)}
@@ -243,6 +254,7 @@ const useStyles = themedStyles((c) => ({
     alignItems: "center",
     touchAction: "none",
   },
+  edgeHandle: { width: 29, opacity: 1, backgroundColor: c.dark ? "#52525B" : "#bbbbbf" },
   handle: {
     width: 36,
     height: 4,

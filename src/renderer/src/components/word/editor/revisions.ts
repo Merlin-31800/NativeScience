@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc. Apache-2.0.
+// Native Science DW-001 2026-12-20: filtered navigation and isolated history.
 /**
  * Word revisions (track changes) support for the TipTap editor.
  *
@@ -10,6 +12,11 @@
  * so both accepting and rejecting remove it.
  */
 import { Extension, type Editor } from '@tiptap/core'
+import {
+  readSections, type HfParagraph, type NoteInfo, type NoteRun, type ParsedDoc,
+  type RevisionInfo, type Run, type TextboxDisplay,
+} from '@genoffice/docx-engine'
+import { closeHistory } from '@tiptap/pm/history'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import {
@@ -44,6 +51,145 @@ export interface RevisionRange {
 
 /** transactions carrying this meta are never recorded as revisions */
 export const TRACK_IGNORE = 'trackIgnore'
+
+// Adapted from GenOffice 0688a850 editor/story-revisions.ts (Apache-2.0).
+// DW-001 WR5: read the available display models. Locations are never body offsets
+// for applying a change. Side-part decisions require a host transaction.
+type StoryKind = 'header' | 'footer' | 'textbox' | 'footnote' | 'endnote'
+type StoryType = 'ins' | 'del' | 'rPrChange' | 'pPrChange'
+type StorySite = {
+  kind: StoryKind
+  /** DW-001 WR8. Original parser token. Missing provenance permits display only. */
+  reviewSource?: string
+  hf?: { section: number; kind: 'header' | 'footer'; variant: 'default' | 'first' | 'even' }
+  noteId?: string
+  textbox?: { pos: number; box: number }
+  para: number
+  cell?: [number, number]
+}
+export type StoryRevision = RevisionRange & {
+  story: StorySite & {
+    id: string
+    partKey: string
+    text: string
+    record: RevisionInfo
+    type: StoryType
+    runs: [number, number]
+  }
+}
+
+export function sameStoryRevision(a: StoryRevision, b: StoryRevision) {
+  const x = a.story, y = b.story
+  return !!x.reviewSource && x.reviewSource === y.reviewSource &&
+    x.id === y.id && x.partKey === y.partKey && x.text === y.text &&
+    x.record.id === y.record.id && x.runs[0] === y.runs[0] && x.runs[1] === y.runs[1] &&
+    a.kind === b.kind && a.author === b.author && a.date === b.date &&
+    a.from === b.from && a.to === b.to && x.hf?.section === y.hf?.section &&
+    x.hf?.variant === y.hf?.variant
+}
+
+export function storyName(kind: StoryKind, zh: boolean) {
+  return zh ? { header: '页眉', footer: '页脚', footnote: '脚注', endnote: '尾注', textbox: '文本框' }[kind] : kind
+}
+
+export function collectStoryRevisions(
+  doc: PmNode, parsed: ParsedDoc, footnotes = parsed.footnotes, endnotes = parsed.endnotes,
+): StoryRevision[] {
+  const out: StoryRevision[] = []
+  function scan(
+    site: StorySite, part: string, at: number, runs: readonly (Run | NoteRun)[],
+    properties?: RevisionInfo,
+  ) {
+    function add(type: StoryType, record: RevisionInfo, start: number, end: number) {
+      const text = runs.slice(start, end).map(r => r.text).join('').replace(/\s+/g, ' ').trim()
+      const id = [site.kind, part, site.para, site.cell?.join('.') ?? '-', start, type].join(':')
+      out.push({
+        from: at, to: at,
+        kind: 'move' in record && record.move && (type === 'ins' || type === 'del')
+          ? (type === 'ins' ? 'moveTo' : 'moveFrom') : type,
+        author: record.author, date: record.date,
+        story: { ...site, id, partKey: part, text, record, type, runs: [start, end] },
+      })
+    }
+    for (const type of ['ins', 'del', 'rPrChange'] as const) {
+      let previous: RevisionInfo | undefined
+      let start = 0
+      for (let i = 0; i < runs.length; i++) {
+        // NoteRun in older packages may not expose revision metadata.
+        const current = (runs[i] as Run)[type]
+        if (previous && current && previous.author === current.author &&
+            previous.date === current.date && previous.id === current.id &&
+            ('move' in previous ? previous.move : undefined) === ('move' in current ? current.move : undefined)) continue
+        if (previous) add(type, previous, start, i)
+        previous = current
+        start = i
+      }
+      if (previous) add(type, previous, start, runs.length)
+    }
+    if (properties) add('pPrChange', properties, 0, runs.length)
+  }
+  function paragraphs(
+    site: Omit<StorySite, 'para'>, part: string, at: number,
+    paras: readonly (Pick<HfParagraph, 'runs' | 'cells' | 'reviewSource'> & { pPrChangeInfo?: Partial<RevisionInfo> })[],
+  ) {
+    paras.forEach((p, para) => {
+      const rec = p.pPrChangeInfo
+      const location = { ...site, para, reviewSource: site.kind === 'textbox' ? site.reviewSource : p.reviewSource }
+      scan(location, part, at, p.runs, rec && { ...rec, author: rec.author ?? '' })
+      p.cells?.forEach((cell, ci) => cell.paras.forEach((runs, pi) =>
+        scan({ ...location, cell: [ci, pi] }, part, at, runs)))
+    })
+  }
+
+  // Repeated section references point to a single part. Count its changes once.
+  const seen = new Set<string>()
+  const found = new Set<string>()
+  const sections = readSections(parsed)
+  sections.forEach((sec, section) => {
+    for (const kind of ['header', 'footer'] as const) {
+      for (const variant of ['default', 'first', 'even'] as const) {
+        const id = (kind === 'header' ? sec.headerRefs : sec.footerRefs)[variant]
+        const part = id && parsed.hfParts?.[id]
+        if (!id || !part) continue
+        found.add(kind + variant)
+        if (seen.has(id)) continue
+        seen.add(id)
+        paragraphs({ kind, hf: { section, kind, variant } }, id, -1, part.paras)
+      }
+    }
+  })
+  for (const kind of ['header', 'footer'] as const) {
+    for (const variant of ['default', 'first', 'even'] as const) {
+      if (found.has(kind + variant)) continue
+      const paras = variant === 'default' ? (kind === 'header' ? parsed.headerParas : parsed.footerParas) :
+        variant === 'first' ? (kind === 'header' ? parsed.headerFirst : parsed.footerFirst)?.paras :
+          (kind === 'header' ? parsed.headerEven : parsed.footerEven)?.paras
+      if (paras) paragraphs({ kind, hf: { section: 0, kind, variant } }, variant, -1, paras)
+    }
+  }
+
+  const refs = new Map<string, number>()
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'docNoteRef') {
+      const key = node.attrs.kind + ':' + node.attrs.id
+      if (!refs.has(key)) refs.set(key, pos)
+    }
+    const boxes = node.attrs.textboxes as TextboxDisplay[] | undefined
+    boxes?.forEach((b, box) => {
+      paragraphs({ kind: 'textbox', textbox: { pos, box }, reviewSource: b.reviewSource }, pos + ':' + box, pos + 1, b.paras)
+    })
+  })
+  function notes(kind: 'footnote' | 'endnote', list: readonly NoteInfo[]) {
+    const at = (note: NoteInfo) => refs.get(kind + ':' + note.id) ?? doc.content.size
+    for (const note of [...list].sort((a, b) => at(a) - at(b))) {
+      note.richParas?.forEach((runs, para) =>
+        scan({ kind, noteId: note.id, para, reviewSource: note.reviewSource }, note.id, at(note), runs))
+    }
+  }
+  notes('footnote', footnotes)
+  notes('endnote', endnotes)
+  return out
+}
 
 const TRACKED_FORMAT_MARKS = new Set(['bold', 'italic', 'underline', 'strike', 'docTextStyle'])
 
@@ -266,14 +412,14 @@ function stripTrackMarker(raw: string | null, tag: string, container: string): s
   return out
 }
 
-export function applyRevisions(
+export function planBodyRevisions(
   editor: Editor,
   ranges: RevisionRange[],
   mode: 'accept' | 'reject',
-): void {
-  if (ranges.length === 0) return
+) {
+  if (ranges.some(r => 'story' in r)) throw new Error('STORY_REVIEW_UNAVAILABLE')
   const { state } = editor
-  const tr = state.tr
+  const tr = closeHistory(state.tr)
   tr.setMeta(TRACK_IGNORE, true)
   // reverse order keeps earlier positions valid while later ranges mutate
   for (const r of [...ranges].sort((a, b) => b.from - a.from)) {
@@ -489,7 +635,17 @@ export function applyRevisions(
       tr.removeMark(r.from, r.to, state.schema.marks.del)
     }
   }
-  editor.view.dispatch(tr)
+  return tr
+}
+
+export function applyRevisions(
+  editor: Editor, ranges: RevisionRange[], mode: 'accept' | 'reject',
+): void {
+  const tr = planBodyRevisions(editor, ranges, mode)
+  if (tr.docChanged) {
+    editor.view.dispatch(tr)
+    editor.view.dispatch(closeHistory(editor.state.tr).setMeta('addToHistory', false))
+  }
 }
 
 export function acceptAllRevisions(editor: Editor): void {
@@ -574,8 +730,23 @@ export function rejectCurrentRevision(editor: Editor, advance = true): boolean {
 }
 
 /** move the selection to the next / previous revision (wraps around) */
-export function gotoRevision(editor: Editor, dir: 1 | -1): boolean {
-  const ranges = collectRevisions(editor.state.doc)
+export interface RevisionFilter {
+  insDel: boolean
+  format: boolean
+  hiddenAuthors: string[]
+}
+
+export function revisionShown(r: RevisionRange, filter?: RevisionFilter) {
+  return !filter || (!filter.hiddenAuthors.includes(r.author) &&
+    (r.kind === 'rPrChange' || r.kind === 'pPrChange' ? filter.format : filter.insDel))
+}
+
+export function visibleRevisions(doc: PmNode, filter?: RevisionFilter) {
+  return collectRevisions(doc).filter(r => revisionShown(r, filter))
+}
+
+export function gotoRevision(editor: Editor, dir: 1 | -1, filter?: RevisionFilter): boolean {
+  const ranges = visibleRevisions(editor.state.doc, filter)
   if (ranges.length === 0) return false
   // compare range starts so adjacent revisions (shared boundary) still advance
   const anchor = editor.state.selection.from
@@ -583,8 +754,12 @@ export function gotoRevision(editor: Editor, dir: 1 | -1): boolean {
     dir === 1
       ? (ranges.find((r) => r.from > anchor) ?? ranges[0])
       : ([...ranges].reverse().find((r) => r.from < anchor) ?? ranges[ranges.length - 1])
+  return showBodyRevision(editor, target)
+}
+
+export function showBodyRevision(editor: Editor, target: RevisionRange): boolean {
   const tr = editor.state.tr
-  // between: row/cell-level revision range endpoints are not text positions; snap to the nearest selectable text position
+  // Row/cell endpoints are not necessarily text positions.
   tr.setSelection(TextSelection.between(tr.doc.resolve(target.from), tr.doc.resolve(target.to)))
   tr.scrollIntoView()
   tr.setMeta(TRACK_IGNORE, true)

@@ -1,42 +1,26 @@
-import fs from 'fs/promises'
-import path from 'path'
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science, 2026-12-19 DW-001: scoped authorization and atomic editing.
+import path from 'node:path'
 import { z } from 'zod'
+import { requestsWordSelection } from '../../../shared/docxWriting'
+import { parseDraftFormatting } from '../../../shared/nativeDraftFormat'
 import type { AgentTool, ToolContext } from './ToolRegistry'
+import {
+  collectStoryRevisions,
+  collectRevisions,
+} from '../../../renderer/src/components/word/editor/revisions'
 import { AGENT_TOOLS } from '../../../renderer/src/components/word/ai/tools'
+import { isDocsEditorReady, runDocsCommandForPath } from '../runtime/desktopCapabilities'
 import {
-  isDocsEditorReady,
-  runDocsCommandForPath,
-  notifyWordFileChanged,
-  withDocumentExecution,
-  canFallbackToHeadless,
-} from '../runtime/desktopCapabilities'
-import {
-  blankDocument,
-  closeDocument,
-  isSideDirty,
   openDocument,
-  runTool as runHeadlessTool,
+  closeDocument,
   saveDocument,
-  type OpenDocument,
+  runTool,
+  isSideDirty,
 } from '../../docx/headless/headlessDocument'
-import { atomicWriteFile } from '../../docx/atomic-write'
-import { canonicalizePath } from '../../../shared/paths'
-
-/**
- * R8-C: the GenOffice Word tool catalog as first-class Agent runtime
- * tools. Schemas, descriptions, error texts and semantics are the renderer's
- * AGENT_TOOLS verbatim (single source of truth — the catalog is imported, not
- * copied), with one structural addition: a required `filePath` first parameter,
- * because this agent addresses documents on disk while the in-app catalog
- * binds to the currently open document.
- *
- * Execution routing per call:
- * - live: the file is open in the Word canvas → the MCP bridge drives the
- *   visible editor (same executors, user can watch); a mutated live call is
- *   flushed to disk immediately via save_document so reads stay consistent;
- * - headless: otherwise the file opens in the jsdom engine (R8-B), the same
- *   executeTool runs against it, and a mutated call saves back byte-preserving.
- */
+import { assertRequest, beginWord, clearWordRequests, once } from './wordStorage'
+import { workspaceImageDataUrl } from './wordImage'
+import { clearWordDrafts, draftStructure, matchesDraft, ownedDraftRoute, recordDraftCommit, savedDraftStructure, updateDraftVersion } from './wordDraft'
 
 interface WordToolSpec {
   /** AGENT_TOOLS name (single source of schema + description + semantics) */
@@ -49,7 +33,12 @@ interface WordToolSpec {
 }
 
 const SPECS: WordToolSpec[] = [
-  { genoffice: 'get_document_context', ours: 'docx_get_context', bridge: 'read_document', readOnly: true },
+  {
+    genoffice: 'get_document_context',
+    ours: 'docx_get_context',
+    bridge: 'read_document',
+    readOnly: true,
+  },
   { genoffice: 'read_blocks', ours: 'docx_read_blocks', readOnly: true },
   { genoffice: 'insert_content', ours: 'docx_insert_content' },
   { genoffice: 'replace_blocks', ours: 'docx_replace_blocks' },
@@ -66,6 +55,7 @@ const SPECS: WordToolSpec[] = [
   { genoffice: 'insert_footnote', ours: 'docx_insert_footnote' },
   { genoffice: 'insert_endnote', ours: 'docx_insert_endnote' },
   { genoffice: 'delete_note', ours: 'docx_delete_note' },
+  { genoffice: 'edit_note', ours: 'docx_edit_note' },
   { genoffice: 'read_notes', ours: 'docx_read_notes', readOnly: true },
   { genoffice: 'insert_chart', ours: 'docx_insert_chart' },
   { genoffice: 'edit_chart', ours: 'docx_edit_chart' },
@@ -84,8 +74,7 @@ const SPECS: WordToolSpec[] = [
   // web_search maps to the existing WebSearch tool (no duplicate registration).
 ]
 
-const FILE_PATH_DESC =
-  'Relative or absolute path to the Word (.docx) document this tool operates on'
+const FILE_PATH_DESC = 'Relative or absolute path to the Word (.docx) document this tool operates on'
 const TRACK_FIELDS_DESC = {
   trackChanges:
     'record this edit as a Word tracked change (revision), so the user can accept/reject it in the Review tab',
@@ -127,7 +116,9 @@ export function schemaWithFilePath(
       ...extra,
       ...(src.properties ?? {}),
     },
-    ...(src.required && src.required.length > 0 ? { required: ['filePath', ...src.required] } : { required: ['filePath'] }),
+    ...(src.required && src.required.length > 0
+      ? { required: ['filePath', ...src.required] }
+      : { required: ['filePath'] }),
   }
 }
 
@@ -147,137 +138,345 @@ export function resolveDocxPath(filePath: string, workspaceRoot: string): string
     : path.normalize(path.join(workspaceRoot, filePath))
 }
 
-// ---- headless session cache: one editor per file, reused across calls ----
-
-interface HeadlessSession {
-  doc: OpenDocument
-  mtimeMs: number
-  size: number
+// Storage decides whether a lease may be issued. Never let a stale adapter
+// authorize an editor that actually opened a restricted package. A recommended
+// read-only flag is advisory, and alone does not indicate a modify password.
+function checkClosedWrite(doc: Awaited<ReturnType<typeof openDocument>>) {
+  if (doc.parsed.protection?.enforced || doc.parsed.writeProtection?.hash) throw new Error('PROTECTED')
 }
-const sessions = new Map<string, HeadlessSession>()
-
-async function headlessSession(fullPath: string, workspaceRoot: string): Promise<HeadlessSession> {
-  // canonical key: case / 8.3 short-name / symlink variants of one file must
-  // share one session, or two editors cross-save over each other (R8-G fix)
-  const key = await canonicalizePath(fullPath, workspaceRoot, {
-    realpath: (p) => fs.realpath(p),
-    join: (...s) => path.join(...s),
-    isAbsolute: (p) => path.isAbsolute(p),
-  })
-  const stat = await fs.stat(fullPath)
-  const existing = sessions.get(key)
-  // mtime + size: a same-instant external write or a timestamp-preserving copy
-  // must not silently reuse a stale editor
-  if (existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) return existing
-  if (existing) closeDocument(existing.doc)
-  const bytes = await fs.readFile(fullPath)
-  const doc = bytes.byteLength === 0 ? await blankDocument() : await openDocument(new Uint8Array(bytes))
-  // a fresh blank document's "file" is born now: mark it as of this open
-  const session: HeadlessSession = {
-    doc,
-    mtimeMs: bytes.byteLength === 0 ? Date.now() : stat.mtimeMs,
-    size: bytes.byteLength,
-  }
-  sessions.set(key, session)
-  return session
+export function closeHeadlessSessions() {
+  clearWordRequests()
+  clearWordDrafts()
 }
-
-async function headlessSave(fullPath: string, session: HeadlessSession): Promise<void> {
-  const bytes = await saveDocument(session.doc)
-  await atomicWriteFile(fullPath, Buffer.from(bytes))
-  const stat = await fs.stat(fullPath)
-  session.mtimeMs = stat.mtimeMs
-  session.size = stat.size
-  notifyWordFileChanged(fullPath)
-}
-
-// ---- routing ----
-
-interface BridgeResult {
-  summary?: string
-  output?: string
-  text?: string
-  mutated?: boolean
-}
-
-async function runWordTool(spec: WordToolSpec, args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
-  const filePath = typeof args.filePath === 'string' ? args.filePath : ''
-  if (!filePath) throw new Error(`${spec.ours}: filePath is required`)
-  const fullPath = resolveDocxPath(filePath, ctx.workspaceRoot)
-  return withDocumentExecution(fullPath, () => runWordToolUnlocked(spec, args, ctx, fullPath), ctx.signal)
-}
-
-async function runWordToolUnlocked(spec: WordToolSpec, args: Record<string, unknown>, ctx: ToolContext, fullPath: string): Promise<string> {
-
-  const nativeAuthor = NATIVE_AUTHOR_TOOLS.has(spec.genoffice)
-  const payload: Record<string, unknown> = { ...args }
-  delete payload.filePath
-  // per-call revision recording (this repo's extension; see schemaWithFilePath)
-  const track = payload.trackChanges === true
-  const trackAuthor =
-    typeof payload.author === 'string' && payload.author && !nativeAuthor
-      ? payload.author
-      : 'Nexus Agent'
-
-  // live: drive the visible editor when this file is open in the canvas
-  // (trackChanges/author stay in the payload — the bridge fork consumes them)
-  if (isDocsEditorReady()) {
-    try {
-      const res = (await runDocsCommandForPath(spec.bridge ?? spec.genoffice, fullPath, payload, ctx)) as BridgeResult
-      // durability: a live mutation flushes to disk at once, so a following
-      // read (live or headless) sees the same bytes the user sees. Side-state
-      // tools (header/footer, watermark, styles…) report mutated:false by
-      // in-app semantics, but still require an explicit save here.
-      if (res?.mutated || spec.readOnly !== true) {
-        try {
-          await runDocsCommandForPath('save_document', fullPath, { path: fullPath, overwrite: true })
-        } catch (error) {
-          throw new Error(`Document was modified but saving could not be confirmed: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      }
-      const text = res?.output ?? res?.text ?? res?.summary ?? ''
-      return typeof text === 'string' && text.length > 0 ? text : JSON.stringify(res)
-    } catch (error) {
-      // not open in the canvas (or the instance just switched documents and
-      // its path registration is catching up) → headless; anything else is the
-      // tool's own error (validation, stale index…) and must surface as-is
-      if (!canFallbackToHeadless(error)) {
-        throw error
-      }
-    }
-  }
-
-  // headless: same executors under jsdom, then save back byte-preserving.
-  // trackChanges moves into the run options; `author` is stripped only where
-  // it is not the tool's own native field (comment author / revision filter).
-  const session = await headlessSession(fullPath, ctx.workspaceRoot)
-  delete payload.trackChanges
-  if (!nativeAuthor) delete payload.author
-  const result = await runHeadlessTool(session.doc, spec.genoffice, payload, {
-    baseDir: path.dirname(fullPath),
-    ...(track ? { trackAuthor } : {}),
-    commentAuthor: trackAuthor,
-  })
-  if (result.isError) throw new Error(result.output)
-  // five executors report mutated:false for side-state edits ("written on
-  // save" in-app); headless has no autosave, so dirty side state saves too
-  if (result.mutated || isSideDirty(session.doc)) await headlessSave(fullPath, session)
-  return result.output
-}
-
-/** Drop-in teardown for tests / app shutdown. */
-export function closeHeadlessSessions(): void {
-  for (const session of sessions.values()) closeDocument(session.doc)
-  sessions.clear()
-}
-
-/** Headless session plumbing for the cloud tools (write_document), sharing this module's cache. */
+// Compatibility for existing constructors. No unbound two-argument lease.
 export async function openHeadlessSessionForTool(
   fullPath: string,
-  workspaceRoot = '',
-): Promise<{ doc: OpenDocument; save: () => Promise<void> }> {
-  const session = await headlessSession(fullPath, workspaceRoot)
-  return { doc: session.doc, save: () => headlessSave(fullPath, session) }
+  _workspaceRoot: string,
+  ctx?: ToolContext,
+) {
+  if (!ctx) throw new Error('GRANT_DENIED')
+  const lease = await beginWord(ctx, fullPath, 'write')
+  const doc = await openDocument(lease.data!)
+  try {
+    checkClosedWrite(doc)
+  } catch (err) {
+    closeDocument(doc)
+    throw err
+  }
+  return {
+    doc,
+    save: async () => {
+      try {
+        await lease.commit(await saveDocument(doc))
+      } finally {
+        closeDocument(doc)
+      }
+    },
+  }
+}
+
+// Closed reads never expose text. In particular, running a character
+// offset against the serialized range would reveal its length through errors.
+function validateClosedRead(name: string, args: Record<string, unknown>) {
+  if (name !== 'read_blocks') {
+    if (Object.keys(args).length) throw new Error('INVALID_INPUT')
+    return
+  }
+  const { startBlockIndex, endBlockIndex, offset = 0 } = args
+  if (
+    Object.keys(args).some(
+      (k) => !['startBlockIndex', 'endBlockIndex', 'includeFormatting', 'offset'].includes(k),
+    ) ||
+    !Number.isSafeInteger(startBlockIndex) ||
+    !Number.isSafeInteger(endBlockIndex) ||
+    Number(startBlockIndex) < 0 ||
+    Number(endBlockIndex) < Number(startBlockIndex) ||
+    !Number.isSafeInteger(offset) ||
+    Number(offset) < 0
+  )
+    throw new Error('INVALID_INPUT')
+  if (offset !== 0) throw new Error('NO_ANCHOR')
+}
+
+// executeOps reports zero-based validation positions, but its diagnostics can
+// quote private values (including embedded newlines). Only inspect the leading
+// failure. Runtime errors without a validated position keep the generic code.
+function draftBatchFailure(ops: unknown, output: string): string | undefined {
+  if (!Array.isArray(ops)) return
+  let index: number
+  let kind: string
+  if (output === 'updateFields TOC must be the only op in its batch') {
+    index = ops.findIndex(op => op?.op === 'updateFields' && op.scope === 'TOC')
+    if (index < 0) return
+    kind = 'TOC_REQUIRES_SEPARATE_BATCH'
+  } else {
+    if (!output.endsWith('\nNothing was applied (atomic): fix the op(s) and resend the whole batch.')) return
+    const match = /^op #(\d{1,10})(?: ([A-Za-z]+))?: /.exec(output)
+    if (!match) return
+    index = Number(match[1])
+    if (index >= ops.length || (match[2] && match[2] !== ops[index]?.op)) return
+    const reason = output.slice(match[0].length, match[0].length + 64)
+    if (reason.startsWith('unknown op "')) kind = 'UNKNOWN_OP'
+    else if (reason.startsWith('must be an object')) kind = 'INVALID_OP_SHAPE'
+    else if (reason.startsWith('unknown field(s)')) kind = 'UNKNOWN_FIELD'
+    else if (/^(missing target|does not take a target|target requires|unknown nodeType|headingLevel |blockIndexes |range |only selection)/.test(reason))
+      kind = 'INVALID_TARGET'
+    else if (reason.startsWith('lineSpacing ')) kind = 'INVALID_LINE_SPACING'
+    else if (reason.startsWith('fontSize ')) kind = 'INVALID_FONT_SIZE'
+    else if (reason.startsWith('baseline ')) kind = 'INVALID_BASELINE'
+    else kind = 'INVALID_ARGUMENT'
+  }
+  return `INVALID_OP_BATCH (op ${index + 1} of ${ops.length}, ${kind}). Nothing was applied.`
+}
+
+// Draft responses describe structure and requested formatting. Keep the Host's disk hash and any
+// additional editor fields out of model history, including idempotent replays.
+const liveReceipt = z.object({
+  status: z.enum(['applied', 'read', 'planned', 'unchanged']),
+  blocks: z.number().int().nonnegative().safe(),
+  structure: z.array(z.tuple([
+    z.number().int().nonnegative().safe(),
+    z.string().regex(/^(?:P|H[1-9]|heading|list|table|image|protected)$/),
+  ])).max(256),
+  nextBlockIndex: z.number().int().nonnegative().safe().nullable().optional(),
+  deltaBlocks: z.number().int().safe().optional(),
+})
+
+function draftReceipt(output: unknown, mutated: boolean, read: boolean, dry: boolean, formats: boolean) {
+  const fail = () => new Error('OUTCOME_UNKNOWN')
+  if (typeof output !== 'string' || Buffer.byteLength(output) > (formats ? 131072 : 16384)) throw fail()
+  let value: unknown
+  try { value = JSON.parse(output) } catch { throw fail() }
+  const parsed = liveReceipt.safeParse(value)
+  if (!parsed.success) throw fail()
+  const { status, blocks, structure } = parsed.data
+  if ((status === 'applied') !== mutated || (status === 'read') !== read ||
+      (status === 'planned') !== dry || structure.some(([i]) => i >= blocks)) throw fail()
+  if (formats) {
+    try {
+      const formatting = parseDraftFormatting((value as { formatting: unknown }).formatting, blocks)
+      return { ...parsed.data, formatting }
+    } catch { throw fail() }
+  }
+  return parsed.data
+}
+
+export function runRegistered(name: string, raw: Record<string, unknown>, ctx: ToolContext) {
+  const spec = SPECS.find((t) => t.genoffice === name)
+  const { filePath, ...args } = raw
+  if (typeof filePath !== 'string' || !filePath) throw new Error('INVALID_INPUT')
+  const fullPath = resolveDocxPath(filePath, ctx.workspaceRoot)
+  // Leave the idempotency cache with only the generic error. A replay does not
+  // acquire a new storage lease or verify that the bytes still match the draft.
+  let batchFailure: string | undefined
+  return once(ctx, fullPath, [name, args], async (setReplayReceipt) => {
+    if (
+      [
+        'approvalId',
+        'grantId',
+        'sendGrantId',
+        'requestId',
+        'sessionId',
+        'gestureId',
+        'mode',
+        'ref',
+        'target',
+      ].some((k) => k in args)
+    )
+      throw new Error('GRANT_DENIED')
+    if (
+      [
+        'password',
+        'modifyUnlocked',
+        'protection',
+        'writeProtection',
+        'editRestriction',
+        'commentsAllowed',
+        'trackChangesForced',
+        'removePersonalInfo',
+        'unlock',
+        'readOnly',
+      ].some((k) => k in args)
+    )
+      throw new Error('PROTECTED')
+    if (args.dryRun !== undefined && (name !== 'apply_ops' || typeof args.dryRun !== 'boolean'))
+      throw new Error('INVALID_INPUT')
+    if (
+      name === 'write_document' &&
+      args.afterBlockIndex === undefined &&
+      args.replaceDocument !== true
+    )
+      throw new Error('NO_ANCHOR')
+    if (
+      name === 'write_document' &&
+      args.afterBlockIndex !== undefined &&
+      (!Number.isSafeInteger(args.afterBlockIndex) || Number(args.afterBlockIndex) < -1)
+    )
+      throw new Error('NO_ANCHOR')
+    if (args.trackChanges === true && !TRACK_CONSUMING_TOOLS.has(name) && name !== 'write_document')
+      throw new Error('UNSUPPORTED_RANGE')
+    if (
+      name === 'write_document' &&
+      (typeof args.plan !== 'string' ||
+        !args.plan.trim() ||
+        'context' in args ||
+        'html' in args ||
+        'instruction' in args)
+    )
+      throw new Error('INVALID_INPUT')
+    const dry = args.dryRun === true
+    const read = spec?.readOnly === true
+    // Validate the exact field consumed by the executor before either route.
+    if (
+      name === 'insert_image' ||
+      name === 'insert_picture' ||
+      (name === 'set_watermark' && args.image != null)
+    ) {
+      if (name !== 'set_watermark' && typeof args.url === 'string' && !/^data:/i.test(args.url)) {
+        args.url = await workspaceImageDataUrl(args.url, ctx)
+        assertRequest(ctx, fullPath)
+      }
+      const source = name === 'set_watermark' ? args.image : args.url
+      if (
+        typeof source !== 'string' ||
+        !/^data:image\/(png|jpeg|gif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(source)
+      )
+        throw new Error('GRANT_DENIED')
+    }
+    if (
+      name === 'read_blocks' &&
+      args.includeFormatting !== undefined &&
+      typeof args.includeFormatting !== 'boolean'
+    )
+      throw new Error('INVALID_INPUT')
+    const draftRoute = spec && ownedDraftRoute(ctx, fullPath)
+    const formats = name === 'read_blocks' && args.includeFormatting === true
+    const needsAnchor =
+      (formats && draftRoute !== 'openingOrOpen') ||
+      ['replace_selection', 'write_document'].includes(name) ||
+      (name === 'insert_content' && args.afterBlockIndex === undefined) ||
+      requestsWordSelection(args)
+    // The path-specific follow acknowledgement precedes the global ready
+    // snapshot. Let main wait for the owner instead of racing its open lease.
+    const route = !needsAnchor ? draftRoute : undefined
+    if (route === 'openingOrOpen' || isDocsEditorReady()) {
+      const native = !!route
+      const payload = { sessionId: ctx.sessionId, requestId: ctx.toolCallId, args }
+      try {
+        const res = (await runDocsCommandForPath(
+          native ? 'draft_tool' : spec?.bridge ?? name,
+          fullPath,
+          native ? { ...payload, tool: name } : payload,
+          ctx,
+        )) as { output?: string; mutated?: boolean; diskHash?: string }
+        assertRequest(ctx, fullPath)
+        if (!res || (res.mutated && (read || dry))) throw new Error('OUTCOME_UNKNOWN')
+        if (!native) return res.output ?? (res.mutated ? 'applied' : 'planned')
+        if (typeof res.mutated !== 'boolean') throw new Error('OUTCOME_UNKNOWN')
+        const receipt = draftReceipt(res.output, res.mutated, read, dry, formats)
+        if (res.mutated) updateDraftVersion(ctx, fullPath, res.diskHash)
+        setReplayReceipt(receipt.status)
+        return JSON.stringify(receipt)
+      } catch (error) {
+        // A different tab (including a blank document) may be ready. Only
+        // main's explicit pre-dispatch NO_EDITOR permits a fresh disk lease.
+        // Never retry a selection, denial, timeout or unknown write outcome.
+        if (needsAnchor || formats || !(error instanceof Error) || !('code' in error) ||
+            error.code !== 'NO_EDITOR' ||
+            (error.message !== 'NO_EDITOR' && error.message !== 'NO_LIVE_EDITOR_FOR_PATH')) throw error
+        assertRequest(ctx, fullPath)
+      }
+    }
+    if (needsAnchor) throw new Error('NO_ANCHOR')
+    if (!spec) throw new Error('INVALID_INPUT')
+    if (read) validateClosedRead(name, args)
+    const lease = await beginWord(ctx, fullPath, read || dry ? 'read' : 'write')
+    const draft = matchesDraft(ctx, fullPath, lease.data!)
+    const doc = await openDocument(lease.data!)
+    try {
+      assertRequest(ctx, fullPath)
+      if (!dry && !read) checkClosedWrite(doc)
+      // A disk lease is not a live selection or a grant to disclose an author's identity.
+      // Return counts only. Never reinterpret a live ID or an area as a body ordinal.
+      if (name === 'read_revisions' || name === 'accept_changes' || name === 'reject_changes') {
+        const stories = collectStoryRevisions(doc.editor.state.doc, doc.parsed)
+        if (read)
+          return JSON.stringify({
+            body: collectRevisions(doc.editor.state.doc).length,
+            stories: stories.length,
+          })
+        if ('ids' in args || ('area' in args && args.area !== 'body')) throw new Error('STALE_RANGE')
+        if (stories.length && args.area !== 'body' && !('blockIndex' in args || 'blockRange' in args))
+          throw new Error('UNSUPPORTED_RANGE')
+        if (
+          Object.keys(args).some(
+            (k) => !['area', 'all', 'author', 'type', 'before', 'blockIndex', 'blockRange'].includes(k),
+          ) ||
+          (args.all === true && Object.keys(args).some((k) => k !== 'all' && k !== 'area'))
+        )
+          throw new Error('INVALID_INPUT')
+      }
+      const { trackChanges, ...payload } = args
+      const author =
+        !NATIVE_AUTHOR_TOOLS.has(name) && typeof payload.author === 'string'
+          ? payload.author
+          : 'Nexus Agent'
+      if (!NATIVE_AUTHOR_TOOLS.has(name)) delete payload.author
+      let deletedPictures = 0
+      const originalBlocks = doc.editor.state.doc.childCount
+      const result = await runTool(doc, name, payload, {
+        onPicturesRemoved: count => { deletedPictures = count },
+        trackAuthor: trackChanges === true ? author : undefined,
+        commentAuthor: author,
+      })
+      if (result.isError) {
+        if (draft && name === 'read_blocks') throw new Error('INVALID_BLOCK_RANGE')
+        if (draft && name === 'apply_ops') {
+          batchFailure = draftBatchFailure(payload.ops, result.output)
+          throw new Error('INVALID_OP_BATCH')
+        }
+        if (draft && name === 'insert_content') throw new Error('INVALID_INSERT')
+        if (draft && name === 'replace_blocks') throw new Error('INVALID_REPLACEMENT')
+        throw new Error('INVALID_INPUT')
+      }
+      assertRequest(ctx, fullPath)
+      const changed = result.mutated || isSideDirty(doc)
+      if (read && changed) throw new Error('OUTCOME_UNKNOWN')
+      if (!read && !dry && changed) {
+        const saved = await saveDocument(doc)
+        const structure = draft ? await savedDraftStructure(saved) : undefined
+        const followed = await lease.commit(saved, draft)
+        recordDraftCommit(ctx, fullPath, saved, draft, followed)
+        if (structure) {
+          const removed = deletedPictures > 0 ? { deletedPictures } : {}
+          setReplayReceipt(deletedPictures > 0 ? JSON.stringify({ status: 'applied', ...removed }) : 'applied')
+          return JSON.stringify({
+            status: 'applied',
+            ...removed,
+            ...structure,
+            deltaBlocks: structure.blocks - originalBlocks,
+          })
+        }
+      }
+      // Disk access alone does not authorize sending paragraph text to a model.
+      if (draft && read && (name === 'get_document_context' || name === 'read_blocks')) {
+        const range = name === 'read_blocks'
+          ? draftStructure(doc, Number(args.startBlockIndex), Number(args.endBlockIndex))
+          : draftStructure(doc)
+        return JSON.stringify({ status: 'read', ...range })
+      }
+      if (read) return JSON.stringify({ blocks: doc.editor.state.doc.childCount, status: 'read' })
+      if (!dry && changed && deletedPictures > 0)
+        return JSON.stringify({ status: 'applied', deletedPictures })
+      return dry ? 'planned' : changed ? 'applied' : 'unchanged'
+    } finally {
+      closeDocument(doc)
+    }
+  }).catch((error: unknown) => {
+    if (batchFailure && error instanceof Error && error.message === 'INVALID_OP_BATCH')
+      throw new Error(batchFailure)
+    throw error
+  })
 }
 
 // ---- tool construction (schema/description from the AGENT_TOOLS catalog) ----
@@ -285,21 +484,42 @@ export async function openHeadlessSessionForTool(
 function makeWordTool(spec: WordToolSpec): AgentTool {
   const def = AGENT_TOOLS.find((t) => t.name === spec.genoffice)
   if (!def) throw new Error(`wordTools: no AGENT_TOOLS entry named ${spec.genoffice}`)
+  const schema = schemaWithFilePath(def.inputSchema, TRACK_CONSUMING_TOOLS.has(spec.genoffice))
+  let description = def.description
+  if (spec.genoffice === 'read_blocks') {
+    description = 'For a draft created and opened in this turn, read an indexed range directly. includeFormatting=true returns formatting.rows by block without document text or a manual selection. For other files: ' + description
+    const properties = schema.properties as Record<string, unknown>
+    properties.includeFormatting = { type: 'boolean', description: 'Read formatting in this turn’s open draft or in an approved live selection.' }
+    properties.limit = { type: 'integer', minimum: 1, maximum: 64, description: 'Optional page size. In this turn’s draft the default is up to 256 blocks. In a selected range the default is 32 fragments.' }
+  }
+  if (spec.genoffice === 'insert_picture' || spec.genoffice === 'insert_image') {
+    const source = 'Use a PNG or JPEG file (up to 5 MiB and 40 MP) with a workspace-relative path (e.g. figures/chart.png) or a canonical absolute path inside the workspace. A base64 PNG/JPEG/GIF data URL is also supported. No web links.'
+    const properties = schema.properties as Record<string, unknown>
+    properties.url = { type: 'string', description: source }
+    description = (spec.genoffice === 'insert_picture'
+      ? 'Insert a picture at a block position. Omit float for inline. For floating pictures supply float.x/y, anchor and wrap. '
+      : 'Insert an image at the cursor or end of the document. ') + source
+  }
   return {
     name: spec.ours,
     description:
-      `${def.description} ` +
-      '[Routes to the live Word canvas when this file is open in it (edits are visible and flushed to disk), ' +
-      'otherwise runs headless against the file and saves it back.]',
+      description +
+      (spec.readOnly
+        ? ' [Requires explicit document authorization. Closed files return counts only, without text or IDs.' +
+          (spec.genoffice === 'get_document_context' || spec.genoffice === 'read_blocks'
+            ? ' For unchanged same-session drafts created with draft:true, also returns up to 256 [index, type] pairs. Use docx_read_blocks with inclusive indices for more.'
+            : '') + ']'
+        : ' [Requires explicit document authorization. Edits to the current multi-step draft are saved on success. Other live edits remain unsaved.]'),
+    maxResultSizeChars: Infinity,
     parameters: z.object({ filePath: z.string() }).passthrough(),
-    parametersJsonSchema: schemaWithFilePath(def.inputSchema, spec.readOnly !== true),
+    parametersJsonSchema: schema,
     isReadOnly: () => spec.readOnly === true,
     isConcurrencySafe: () => spec.readOnly === true,
-    execute: (args, context) => runWordTool(spec, args as Record<string, unknown>, context),
+    execute: (args, context) => runRegistered(spec.genoffice, args as Record<string, unknown>, context),
   } as AgentTool
 }
 
-/** The R8-C catalog: 29 sync tools generated from the renderer's AGENT_TOOLS. */
+/** The R8-C catalog: sync tools generated from the renderer's AGENT_TOOLS. */
 export const wordTools: AgentTool[] = SPECS.map(makeWordTool)
 
 /** read-only names, for the permission engine's allow list */

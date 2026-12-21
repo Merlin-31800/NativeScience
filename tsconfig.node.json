@@ -42,9 +42,11 @@
     "src/packages/**/*",
     "test/**/*",
     "src/renderer/src/components/word/ai/**/*.ts",
-    "src/renderer/src/utils/format.ts",
     "src/renderer/src/components/word/env.d.ts",
     "src/renderer/src/components/word/editor/**/*.ts",
+    "src/renderer/src/components/word/text-layout/**/*.ts",
+    "src/renderer/src/components/word/components/ruler-measurement.ts",
+    "src/renderer/src/components/word/components/MultipageGrid.tsx",
     "src/renderer/src/components/word/i18n/**/*",
     "src/renderer/src/components/word/*.ts",
     "src/renderer/src/components/shared/**/*"
@@ -52,6 +54,8 @@
   "exclude": [
     "src/renderer/src/components/word/editor/image-drop.ts",
     "src/renderer/src/components/word/file-actions.ts",
+    "src/renderer/src/components/word/native-draft.ts",
+    "src/renderer/src/components/word/native-draft-save.ts",
     "src/renderer/src/components/word/mcp-bridge.ts"
   ]
 }

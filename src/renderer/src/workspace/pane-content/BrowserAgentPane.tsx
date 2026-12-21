@@ -15,7 +15,6 @@ import { pointerToFrame } from '@shared/browserCoords'
 import { getBrowserHomepage, getBrowserModel, onBrowserSettingsChanged } from '../../stores/browserSettings'
 import { useLayoutStore } from '../layout-store'
 import { browserSiteLabel, resolveBrowserAddress } from './browserAddress'
-import { formatBytes } from '../../utils/format'
 
 const STATUS_LABEL: Record<BrowserHostState['status'], string> = {
   idle: '就绪',
@@ -47,6 +46,12 @@ const SPECIAL_KEYS = new Set([
 
 function modifierMask(event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
   return (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0)
+}
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
 export function BrowserAgentPane({ tabId }: TabContentProps<Extract<TabTarget, { kind: 'browser_agent' }>>) {

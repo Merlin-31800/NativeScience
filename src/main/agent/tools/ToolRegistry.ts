@@ -10,10 +10,6 @@ import { DEFAULT_MAX_RESULT_SIZE_CHARS, processToolResult, truncateToolContentBl
 export interface ToolContext {
   workspaceRoot: string
   sessionId?: string
-  /** Current Cat id (executionScopeId) for Cats host executions. */
-  catId?: string
-  /** Current Cats sidecar run id for Cat Mail provenance. */
-  runId?: string
   /** Current subagent id for persistent V2 spawn graph edges. */
   agentId?: string
   /** Canonical Codex V2 task path for recursive subagent spawns. */
@@ -35,8 +31,6 @@ export interface ToolContext {
   sandboxGuard?: SandboxGuard
   /** Session approval cache shared with spawned subagents. */
   approvalStore?: ApprovalStore
-  /** G3 (T5): optional exact-literal skill allowlist injected into tool context (closure is preferred). */
-  allowedSkills?: ReadonlySet<string>
   onApprovalRequired?: (request: ApprovalRequest) => Promise<boolean | ApprovalVerdict>
   /** Surfaces AgentEvents from nested execution (e.g. subagent approvals) into the host loop. */
   emitAgentEvent?: (event: import('@shared/types').AgentEvent) => void
@@ -107,13 +101,6 @@ export interface AgentTool<TArgs = any> {
   // MCP protocol metadata
   isMcp?: boolean
   mcpInfo?: { serverName: string; toolName: string }
-  /** Raw MCP annotations from tools/list (risk/policy hints, e.g. readOnlyHint/destructiveHint). */
-  mcpAnnotations?: {
-    readOnlyHint?: boolean
-    destructiveHint?: boolean
-    idempotentHint?: boolean
-    openWorldHint?: boolean
-  }
   
   execute: (args: TArgs, context: ToolContext) => Promise<ToolExecutionResult>
 }

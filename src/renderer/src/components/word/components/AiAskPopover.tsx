@@ -1,3 +1,6 @@
+// Derived from GenOffice Docs 0688a850 (Copyright 2026 Mainfunc, Inc., Apache-2.0).
+// Modified for Native Science DW-001. 2026-12-20: restore focus and stage
+// selection questions through document-bound consent only. Includes C1 Esc handling.
 /**
  * Floating "Ask AI" entry on a text selection, plus the anchored popover that
  * captures one instruction — sent immediately (a normal selection-scoped run)
@@ -10,6 +13,10 @@
  * editable there) instead of discarding it.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useImeEnterGuard } from './ime-enter'
+import {
+  captureDocumentSelection, documentSelection, selectionMatchesDOM, stageQuestion, writingAvailability,
+} from './DocumentWriting'
 import type { Editor } from '@tiptap/core'
 import { NodeSelection } from '@tiptap/pm/state'
 import { CellSelection } from '@tiptap/pm/tables'
@@ -30,23 +37,14 @@ interface AnchorRect {
   bottom: number
 }
 
-export interface SelectionContext {
-  excerpt: string
-  from: number
-  to: number
-  kind: SelectionKind
-}
-
 interface Props {
   editor: Editor
-  queueFull?: boolean
-  getItem?: (qid: string) => DocsEditQueueItem | undefined
-  /** run the instruction right away as a normal selection-scoped request */
-  onSendNow: (text: string, context?: SelectionContext) => void
+  queueFull: boolean
+  getItem: (qid: string) => DocsEditQueueItem | undefined
   /** anchor the current selection and append to the queue */
-  onQueueAdd?: (text: string) => void
-  onQueueUpdate?: (qid: string, text: string) => void
-  onQueueRemove?: (qid: string) => void
+  onQueueAdd: (text: string) => void
+  onQueueUpdate: (qid: string, text: string) => void
+  onQueueRemove: (qid: string) => void
 }
 
 type OpenState = { mode: 'new' } | { mode: 'edit'; qid: string }
@@ -71,6 +69,7 @@ function selectionKind(editor: Editor): SelectionKind {
   if (sel instanceof CellSelection) return 'table'
   if (sel instanceof NodeSelection) {
     if (sel.node.type.name === 'docTable') return 'table'
+    if (sel.node.type.name === 'docInlineImage' && !sel.node.attrs.rule) return 'image'
     if (sel.node.type.name === 'docProtected') {
       // native docx charts are passthrough blocks + chartDisplay; AI/UI-created ones are blockType 'chart'
       if (sel.node.attrs.chartDisplay) return 'chart'
@@ -103,12 +102,12 @@ export function AiAskPopover({
   editor,
   queueFull,
   getItem,
-  onSendNow,
   onQueueAdd,
   onQueueUpdate,
   onQueueRemove,
 }: Props): React.JSX.Element | null {
   const { t } = useI18n()
+  const showAskTrigger = true // shell has no showAiAskTrigger preference yet
   const [trigger, setTrigger] = useState<{ left: number; top: number } | null>(null)
   const [open, setOpen] = useState<OpenState | null>(null)
   const [kind, setKind] = useState<SelectionKind>('text')
@@ -117,6 +116,17 @@ export function AiAskPopover({
   const boxRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const ime = useImeEnterGuard()
+  const origin = useRef<{
+    doc: typeof editor.state.doc; from: number; to: number; anchor: number; selectionId?: string
+  } | null>(null)
+  const matchesSelection = () => {
+    const state = editor.state
+    return !!origin.current && origin.current.doc === state.doc &&
+      origin.current.from === state.selection.from && origin.current.to === state.selection.to &&
+      origin.current.anchor === state.selection.anchor && !editor.isDestroyed &&
+      !editor.view.composing && editor.isEditable && editor.view.dom.isConnected
+  }
 
   const openRef = useRef(open)
   openRef.current = open
@@ -132,8 +142,8 @@ export function AiAskPopover({
       const range = queueAnchorRange(editor.state, state.qid)
       return range ? rangeRect(editor, range.from, range.to) : null
     }
-    const { from, to, empty } = editor.state.selection
-    return empty ? null : rangeRect(editor, from, to)
+    const range = origin.current
+    return range && matchesSelection() ? rangeRect(editor, range.from, range.to) : null
   }, [editor])
 
   // floating trigger follows the live selection while the editor is focused
@@ -143,8 +153,12 @@ export function AiAskPopover({
         setTrigger(null)
         return
       }
+      if (!showAskTrigger) {
+        setTrigger(null)
+        return
+      }
       const { empty, to } = editor.state.selection
-      if (empty || !editor.isFocused) {
+      if (empty || !editor.isFocused || editor.view.composing) {
         setTrigger(null)
         return
       }
@@ -159,9 +173,13 @@ export function AiAskPopover({
     editor.on('selectionUpdate', update)
     editor.on('focus', update)
     editor.on('blur', hide)
-    const scroller = document.querySelector('.editor-scroll')
+    const scroller = editor.view.dom.closest('.editor-scroll')
     scroller?.addEventListener('scroll', update, { passive: true })
     window.addEventListener('resize', update)
+    // Recompute on every re-subscribe, in particular when the setting is
+    // toggled: turning it off clears a stale position, and turning it back on
+    // must not resurrect that position without a fresh selection event.
+    update()
     return () => {
       editor.off('selectionUpdate', update)
       editor.off('focus', update)
@@ -169,59 +187,91 @@ export function AiAskPopover({
       scroller?.removeEventListener('scroll', update)
       window.removeEventListener('resize', update)
     }
-  }, [editor])
+  }, [editor, showAskTrigger, open])
 
   // clicking a queued anchor in the document re-opens the popover on that item
   useEffect(() => {
     const onAnchorClick = (e: Event) => {
       const qid = (e as CustomEvent<{ qid: string }>).detail?.qid
-      const item = qid ? getItem?.(qid) : undefined
-      if (!item) return
+      const item = qid ? getItem(qid) : undefined
+      if (!item || !editor.view.hasFocus() || !queueAnchorRange(editor.state, item.qid)) return
       setText(item.instruction)
       setOpen({ mode: 'edit', qid: item.qid })
       setTrigger(null)
     }
     window.addEventListener(AI_QUEUE_ANCHOR_CLICK, onAnchorClick)
     return () => window.removeEventListener(AI_QUEUE_ANCHOR_CLICK, onAnchorClick)
-  }, [getItem])
+  }, [editor, getItem])
 
   // popover position follows scroll/resize; a vanished anchor closes it
   useLayoutEffect(() => {
     if (!open) return
     const update = () => setRect(anchorRect())
     update()
-    const scroller = document.querySelector('.editor-scroll')
+    const scroller = editor.view.dom.closest('.editor-scroll')
     scroller?.addEventListener('scroll', update, { passive: true })
     window.addEventListener('resize', update)
     return () => {
       scroller?.removeEventListener('scroll', update)
       window.removeEventListener('resize', update)
     }
-  }, [open, anchorRect])
+  }, [open, anchorRect, editor])
 
-  useEffect(() => {
-    if (open) {
-      inputRef.current?.focus()
-      inputRef.current?.select()
-    }
-  }, [open])
+  // First open needs a layout pass to obtain rect before the input mounts.
+  // Key by the opening, not the coordinates: scroll and resize must not
+  // select a draft again or steal focus from a chip or keyboard control.
+  const focusedOpening = useRef<OpenState | null>(null)
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!open || !rect || !input?.isConnected || focusedOpening.current === open) return
+    focusedOpening.current = open
+    input.focus({ preventScroll: true })
+    input.select()
+  }, [open, rect])
 
   const close = useCallback(() => {
+    openRef.current = null
+    setRect(null)
     setOpen(null)
     setText('')
     setInactiveSelectionShown(editor, false)
   }, [editor])
+
+  const dismiss = () => {
+    const restore = open?.mode === 'edit' || matchesSelection()
+    close()
+    if (restore) queueMicrotask(() => {
+      if (!editor.isDestroyed && editor.view.dom.isConnected && !openRef.current)
+        editor.view.focus()
+    })
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const invalidate = () => {
+      if (open.mode === 'new' ? !matchesSelection() : !queueAnchorRange(editor.state, open.qid)) close()
+    }
+    editor.on('transaction', invalidate)
+    return () => { editor.off('transaction', invalidate) }
+  }, [editor, open, close])
 
   /** outside click keeps whatever was typed: a new note lands in the queue, an edit is saved */
   const commitOrClose = useCallback(() => {
     const state = openRef.current
     const value = textRef.current.trim()
     if (state && value) {
-      if (state.mode === 'edit') onQueueUpdate?.(state.qid, value)
-      else if (!queueFullRef.current) onQueueAdd?.(value)
+      if (state.mode === 'edit') onQueueUpdate(state.qid, value)
+      else if (!queueFullRef.current && matchesSelection()) onQueueAdd(value)
     }
     close()
   }, [onQueueAdd, onQueueUpdate, close])
+
+  // Turning the switch off also dismisses a popover opened from the chip, but
+  // keeps whatever was typed (same as an outside click). Editing an existing
+  // queue anchor is a separate, explicit action and stays open.
+  useEffect(() => {
+    if (!showAskTrigger && openRef.current?.mode === 'new') commitOrClose()
+  }, [showAskTrigger, commitOrClose])
 
   useEffect(() => {
     if (!open) return
@@ -235,6 +285,12 @@ export function AiAskPopover({
 
   // the input takes the DOM selection with it: keep the targeted range visible while the popover is open
   const openFromSelection = () => {
+    const { from, to, empty } = editor.state.selection
+    if (editor.view.composing || !editor.isEditable || empty) return
+    if (selectionKind(editor) === 'text' && !selectionMatchesDOM(editor)) return
+    const item = documentSelection(editor) ?? captureDocumentSelection(editor)
+    origin.current = { doc: editor.state.doc, from, to, anchor: editor.state.selection.anchor,
+      selectionId: item?.anchor.selectionId }
     setText('')
     setKind(selectionKind(editor))
     setOpen({ mode: 'new' })
@@ -242,8 +298,9 @@ export function AiAskPopover({
     setInactiveSelectionShown(editor, true)
   }
 
-  const canSubmit = text.trim().length > 0
-  const editItem = open?.mode === 'edit' ? getItem?.(open.qid) : undefined
+  const canSubmit = text.trim().length > 0 && (open?.mode === 'edit' || matchesSelection())
+  const editItem = open?.mode === 'edit' ? getItem(open.qid) : undefined
+  const ready = writingAvailability(editor) === 'READY' && !!origin.current?.selectionId
 
   const excerpt = (() => {
     if (!open) return ''
@@ -281,10 +338,10 @@ export function AiAskPopover({
         style={{ left, top, width: WIDTH }}
         role="dialog"
         onKeyDown={(e) => {
-          if (e.key === 'Escape') {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
             e.preventDefault()
             e.stopPropagation()
-            close()
+            dismiss()
           }
         }}
       >
@@ -293,7 +350,7 @@ export function AiAskPopover({
           className="ai-ask-pop-close"
           data-tip={t('appClose')}
           aria-label={t('appClose')}
-          onClick={close}
+          onClick={dismiss}
         >
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" aria-hidden>
             <path
@@ -315,20 +372,19 @@ export function AiAskPopover({
           maxLength={EDIT_INSTRUCTION_MAX}
           placeholder={t('aiAskPlaceholder')}
           onChange={(e) => setText(e.target.value)}
+          onCompositionStart={ime.handleCompositionStart}
+          onCompositionEnd={ime.handleCompositionEnd}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !ime.isImeConfirm(e.nativeEvent)) {
               e.preventDefault()
               if (!canSubmit) return
-              if (open.mode === 'edit' && onQueueUpdate) {
+              if (open.mode === 'edit') {
                 onQueueUpdate(open.qid, text.trim())
                 close()
-              } else {
-                onSendNow(text.trim(), {
-                  excerpt,
-                  from: editor.state.selection.from,
-                  to: editor.state.selection.to,
-                  kind
-                })
+              } else if (ready && stageQuestion(editor, text.trim(), origin.current?.selectionId)) {
+                close()
+              } else if (!ready && !queueFull && matchesSelection()) {
+                onQueueAdd(text.trim())
                 close()
               }
             }
@@ -340,20 +396,11 @@ export function AiAskPopover({
               <button
                 key={key}
                 className="ai-ask-chip"
+                // filling rather than submitting: the shorthand almost always wants a qualifier
                 onClick={() => {
                   setText(t(key))
                   inputRef.current?.focus()
                 }}
-                onDoubleClick={() => {
-                  onSendNow(t(key), {
-                    excerpt,
-                    from: editor.state.selection.from,
-                    to: editor.state.selection.to,
-                    kind
-                  })
-                  close()
-                }}
-                title="单击填入，双击直接发送"
               >
                 {t(key)}
               </button>
@@ -366,7 +413,7 @@ export function AiAskPopover({
               <button
                 className="ai-ask-cancel"
                 onClick={() => {
-                  onQueueRemove?.(open.qid)
+                  onQueueRemove(open.qid)
                   close()
                 }}
               >
@@ -376,26 +423,20 @@ export function AiAskPopover({
                 className="ai-ask-confirm"
                 disabled={!canSubmit}
                 onClick={() => {
-                  onQueueUpdate?.(open.qid, text.trim())
+                  onQueueUpdate(open.qid, text.trim())
                   close()
                 }}
               >
                 {t('aiAskUpdate')}
               </button>
             </>
-          ) : onQueueAdd ? (
+          ) : (
             <>
               <button
                 className="ai-ask-cancel"
-                disabled={!canSubmit}
+                disabled={!canSubmit || !ready}
                 onClick={() => {
-                  onSendNow(text.trim(), {
-                    excerpt,
-                    from: editor.state.selection.from,
-                    to: editor.state.selection.to,
-                    kind
-                  })
-                  close()
+                  if (stageQuestion(editor, text.trim(), origin.current?.selectionId)) close()
                 }}
               >
                 {t('aiAskSendNow')}
@@ -405,30 +446,13 @@ export function AiAskPopover({
                 disabled={!canSubmit || queueFull}
                 data-tip={queueFull ? t('aiQueueFullNotice', { max: EDIT_QUEUE_MAX }) : undefined}
                 onClick={() => {
-                  onQueueAdd(text.trim())
+                  if (matchesSelection()) onQueueAdd(text.trim())
                   close()
                 }}
               >
                 {t('aiAskQueue')}
               </button>
             </>
-          ) : (
-            <button
-              className="ai-ask-confirm"
-              style={{ width: '100%' }}
-              disabled={!canSubmit}
-              onClick={() => {
-                onSendNow(text.trim(), {
-                  excerpt,
-                  from: editor.state.selection.from,
-                  to: editor.state.selection.to,
-                  kind
-                })
-                close()
-              }}
-            >
-              {t('aiAskSendNow')}
-            </button>
           )}
         </div>
       </div>
@@ -437,7 +461,7 @@ export function AiAskPopover({
 
   return (
     <>
-      {trigger && !open && (
+      {trigger && !open && showAskTrigger && (
         <button
           ref={triggerRef}
           className="ai-ask-trigger"

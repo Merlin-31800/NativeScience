@@ -1,3 +1,4 @@
+// Native Science DW-001 · 2026-12-19. Only a complete save permits closing.
 /// Convergence wrapper for the close guard. A save that raced with typing writes
 /// a snapshot that is already one step behind, and reporting that as success lets
 /// the window close over unpersisted edits — so keep saving until the file caught
@@ -60,9 +61,9 @@ export function createSaveSerializer(): (
 export async function saveUntilPersisted(deps: SaveUntilPersistedDeps): Promise<boolean> {
   const { save, wasIncomplete, hasPath, maxPasses = 3 } = deps
   for (let pass = 0; pass < maxPasses; pass++) {
-    if (!(await save())) return false
-    if (!wasIncomplete()) return true
-    if (!hasPath()) return true
+    const ok = await save()
+    if (!wasIncomplete()) return ok
+    if (!hasPath()) return false
   }
   return false
 }

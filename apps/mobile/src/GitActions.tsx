@@ -14,6 +14,7 @@ import { describeGitFailure, t } from "./gitActionText";
 
 type Client = Pick<RemoteClient, "request">;
 type Props = {
+  footer?: boolean;
   workspace: string;
   workspaceId?: string;
   writable: boolean;
@@ -109,6 +110,7 @@ export function GitActions(props: Props) {
 }
 
 function Actions({
+  footer,
   workspace,
   workspaceId,
   selected,
@@ -268,13 +270,21 @@ function Actions({
         accessibilityRole="button"
         accessibilityLabel={t("Git actions")}
         disabled={busy}
-        style={({ pressed }) => [s.touch, (busy || pressed) && s.dim]}
+        style={({ pressed }) => [
+          s.touch,
+          footer && s.footer,
+          (busy || pressed) && s.dim,
+        ]}
         onPress={() => {
           Keyboard.dismiss();
           setSheet({ remote, status, file: selected });
         }}
       >
-        <Text style={s.link}>{t("Actions")}</Text>
+        {footer ? (
+          <Text style={s.label}>›　提交与操作　{staged.length} 项已暂存</Text>
+        ) : (
+          <Text style={s.link}>{t("Actions")}</Text>
+        )}
       </Pressable>
       {sheet && (
         <GlassModal
@@ -466,6 +476,13 @@ const useStyles = themedStyles((c) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
+  },
+  footer: {
+    alignItems: "flex-start",
+    borderTopWidth: 1,
+    borderColor: c.line,
+    backgroundColor: c.card,
+    paddingHorizontal: 14,
   },
   touch: {
     minHeight: 44,

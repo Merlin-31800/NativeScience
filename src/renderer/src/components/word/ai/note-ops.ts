@@ -1,8 +1,12 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science: guard empty searches and count repeated references only once.
 import type { Editor } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import type { Transaction } from '@tiptap/pm/state'
-import type { NoteInfo } from '@genoffice/docx-engine'
+import type { NoteInfo, NoteRun } from '@genoffice/docx-engine'
 import { posAfterText } from './after-text'
+import { assignNoteNumbers, noteRule, type NoteSection, type NoteNumbering } from '../note-format'
+import { topBlockSections } from '../editor/section-endnotes'
 
 export type NoteKind = 'footnote' | 'endnote'
 
@@ -12,13 +16,100 @@ export type NoteKind = 'footnote' | 'endnote'
  * places and removes the in-text reference marks itself.
  */
 export interface AiNotesAccess {
+  numbering?(): NoteNumbering
   list(kind: NoteKind): NoteInfo[]
   /** appends a note and returns its id */
   add(kind: NoteKind, text: string): string
   /** false when no note has that id */
   remove(kind: NoteKind, id: string): boolean
+  /** The live host must still own the editor and the exact note that the tool read. */
+  replace(kind: NoteKind, id: string, next: NoteInfo, editor: Editor, previous: NoteInfo): boolean
   /** block index of a protected block whose XML still holds the reference mark (nothing here can remove it) */
   protectedMarkBlock?(kind: NoteKind, id: string): number | null
+}
+
+/** every occurrence of `find` in `text`, honouring matchCase */
+function occurrences(text: string, find: string, matchCase: boolean): number[] {
+  if (!find) return []
+  const hay = matchCase ? text : text.toLowerCase()
+  const needle = matchCase ? find : find.toLowerCase()
+  const out: number[] = []
+  let at = hay.indexOf(needle)
+  while (at !== -1) {
+    out.push(at)
+    at = hay.indexOf(needle, at + needle.length)
+  }
+  return out
+}
+
+function replaceAll(text: string, find: string, replace: string, matchCase: boolean): string {
+  const hits = occurrences(text, find, matchCase)
+  let out = ''
+  let cursor = 0
+  for (const at of hits) {
+    out += text.slice(cursor, at) + replace
+    cursor = at + find.length
+  }
+  return out + text.slice(cursor)
+}
+
+/**
+ * findReplace inside one paragraph's display runs: a match that spans several runs lands in the
+ * first run's formatting, the covered tail of the later runs goes. Returns how many matched.
+ */
+function replaceInRuns(runs: NoteRun[], find: string, replace: string, matchCase: boolean): number {
+  const joined = runs.map((r) => r.text).join('')
+  const hits = occurrences(joined, find, matchCase)
+  for (const at of [...hits].reverse()) {
+    const end = at + find.length
+    let offset = 0
+    let first = -1
+    for (let i = 0; i < runs.length; i++) {
+      const run = runs[i]!
+      const runStart = offset
+      const runEnd = offset + run.text.length
+      offset = runEnd
+      if (runEnd <= at || runStart >= end) continue
+      const head = run.text.slice(0, Math.max(0, at - runStart))
+      const tail = run.text.slice(Math.min(run.text.length, end - runStart))
+      if (first === -1) {
+        first = i
+        run.text = head + replace + tail
+      } else {
+        run.text = head + tail
+      }
+    }
+  }
+  return hits.length
+}
+
+/**
+ * The note with `find` swapped for `replace` throughout (findReplace semantics). Display runs are
+ * patched in place when they agree with the text; otherwise the plain text alone carries the
+ * change and the saved part is re-patched from it at the w:t level.
+ */
+export function editNoteText(
+  note: NoteInfo,
+  find: string,
+  replace: string,
+  matchCase = true,
+): { note: NoteInfo; count: number } {
+  const count = occurrences(note.text, find, matchCase).length
+  if (count === 0) return { note, count }
+  const next: NoteInfo = { ...note, text: replaceAll(note.text, find, replace, matchCase) }
+  // runs are per paragraph: a match or replacement crossing a paragraph break cannot be patched in them
+  if (note.richParas && !find.includes('\n') && !replace.includes('\n')) {
+    const richParas = note.richParas.map((runs) => runs.map((r) => ({ ...r })))
+    const patched = richParas.reduce(
+      (n, runs) => n + replaceInRuns(runs, find, replace, matchCase),
+      0,
+    )
+    if (patched === count) next.richParas = richParas
+    else delete next.richParas
+  } else {
+    delete next.richParas
+  }
+  return { note: next, count }
 }
 
 export interface NoteAnchor {
@@ -82,26 +173,78 @@ export function noteInsertPos(
   return posAfterText(block, start + 1, afterText, `block ${blockIndex}`)
 }
 
-function renumber(tr: Transaction, kind: NoteKind): void {
-  let num = 0
-  tr.doc.descendants((node, pos) => {
-    if (node.type.name !== 'docNoteRef' || node.attrs.kind !== kind) return true
-    num++
-    if (node.attrs.num !== num) tr.setNodeMarkup(pos, undefined, { ...node.attrs, num })
-    return false
+/**
+ * The section each top-level block's notes are numbered in. A block that is
+ * not in the file yet and follows a saved section-break paragraph is in the
+ * section that break opens: that is where a save puts it.
+ */
+export function noteBlockSections(doc: PmNode, sections: readonly NoteSection[]): number[] {
+  const { sectionOf } = topBlockSections(doc, sections)
+  const last = Math.max(sections.length - 1, 0)
+  let afterBreak = false
+  doc.forEach((block, _offset, index) => {
+    const docxIndex = block.attrs.docxIndex
+    if (typeof docxIndex === 'number') {
+      const sec = sections[sectionOf[index]!]
+      afterBreak = !!sec && sec.lastBlockIndex === docxIndex && !sec.pendingBreak
+    } else if (afterBreak) sectionOf[index] = Math.min(sectionOf[index]! + 1, last)
   })
+  return sectionOf
+}
+
+/**
+ * Rewrite every reference mark of `kind` in `tr` to its number under its
+ * section's note properties (assignNoteNumbers); custom marks are skipped.
+ * `fmt` rides on the mark: the section's number format, which also redraws it.
+ */
+export function renumber(tr: Transaction, kind: NoteKind, settings?: NoteNumbering): void {
+  const sections = settings?.sections ?? []
+  const sectionOf = settings?.liveIndexes ? null : noteBlockSections(tr.doc, sections)
+  let liveSection = 0
+  const marks: Array<{ pos: number; node: PmNode; id: string; section: number }> = []
+  tr.doc.forEach((block, offset, index) => {
+    while (liveSection + 1 < sections.length && index > sections[liveSection]!.lastBlockIndex)
+      liveSection++
+    const section = sectionOf?.[index] ?? liveSection
+    block.descendants((node, pos) => {
+      if (node.type.name !== 'docNoteRef' || node.attrs.kind !== kind) return true
+      if (node.attrs.mark == null)
+        marks.push({ pos: offset + 1 + pos, node, id: String(node.attrs.id), section })
+      return false
+    })
+  })
+  const shown = assignNoteNumbers(
+    marks.map(({ id, section }) => ({ id, section })),
+    (i) => noteRule(kind, settings, i),
+  )
+  for (const { pos, node, id } of marks) {
+    const mark = shown.get(id)!
+    if (node.attrs.num !== mark.num || node.attrs.fmt !== mark.fmt)
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...mark })
+  }
 }
 
 /** insert the reference mark and renumber the marks of that kind in document order */
-export function insertNoteRef(editor: Editor, kind: NoteKind, id: string, pos: number): void {
+export function insertNoteRef(
+  editor: Editor,
+  kind: NoteKind,
+  id: string,
+  pos: number,
+  settings?: NoteNumbering,
+): void {
   const type = editor.schema.nodes.docNoteRef!
   const tr = editor.state.tr.insert(pos, type.create({ kind, id, num: 1 }))
-  renumber(tr, kind)
+  renumber(tr, kind, settings)
   editor.view.dispatch(tr)
 }
 
 /** remove every reference mark of that note; returns how many were removed */
-export function removeNoteRefs(editor: Editor, kind: NoteKind, id: string): number {
+export function removeNoteRefs(
+  editor: Editor,
+  kind: NoteKind,
+  id: string,
+  settings?: NoteNumbering,
+): number {
   const tr = editor.state.tr
   const hits: Array<{ pos: number; size: number }> = []
   editor.state.doc.descendants((node, pos) => {
@@ -111,7 +254,7 @@ export function removeNoteRefs(editor: Editor, kind: NoteKind, id: string): numb
     return false
   })
   for (const hit of hits.reverse()) tr.delete(hit.pos, hit.pos + hit.size)
-  renumber(tr, kind)
+  renumber(tr, kind, settings)
   if (tr.steps.length > 0) editor.view.dispatch(tr)
   return hits.length
 }

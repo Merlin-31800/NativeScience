@@ -331,7 +331,7 @@ for (const task of TASKS.filter((item) => !ONLY || ONLY.has(item.id))) {
 
   // If a phase never committed, stop the turn so it cannot hold the browser slot.
   if (entry.phases.some((p) => p.t_answer_ms === null)) {
-    await page.evaluate(() => window.electronAPI.abort()).catch(() => undefined)
+    await page.evaluate(() => window.electronAPI.abortAgent()).catch(() => undefined)
     await page.evaluate(() => window.electronAPI.browser.cancel()).catch(() => undefined)
     await sleep(1500)
   }

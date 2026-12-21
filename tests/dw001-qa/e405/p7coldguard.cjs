@@ -1,0 +1,76 @@
+'use strict'
+const fs=require('node:fs'), path=require('node:path'),cp=require('node:child_process'),os=require('node:os')
+const root=process.env.PR_ROOT
+const role=process.env.NEXUS_HOST_EPOCH?'agent':process.env.ELECTRON_RUN_AS_NODE?'worker':'main'
+if(!root||path.resolve(__dirname,'..')!==root||path.join(root,'workspace')!==process.cwd())throw Error('isolation')
+const proj=path.resolve(root,'../..'), mods=path.join(proj,'node_modules')
+const append=fs.appendFileSync
+function log(event,props={}){append(path.join(root,role+'.jsonl'),JSON.stringify({time:new Date().toISOString(),pid:process.pid,event,...props})+'\n')}
+module.exports={root,role,log}
+os.homedir=()=>path.join(root,'home')
+os.tmpdir=()=>path.join(root,'tmp')
+const deny=what=>(first)=>{log('blocked',{what,program:what.startsWith('child.')&&typeof first==='string'&&/^(git|where|where.exe|powershell|powershell.exe|cmd|cmd.exe|git.exe)$/i.test(path.basename(first))?path.basename(first):undefined});throw Error('blocked '+what)}
+const net=require('net'),connect=net.Socket.prototype.connect,fetch=globalThis.fetch
+for(const [lib,methods] of [
+ [require('node:net').Socket.prototype,['connect']],
+ [require('node:net').Server.prototype,['listen']],
+ [require('node:dgram'),['createSocket']],
+ [require('node:tls'),['connect']],
+ [require('node:http'),['get','request']],
+ [require('node:https'),['get','request']],
+ [require('node:http2'),['connect']],
+ [globalThis,['fetch','WebSocket']]
+]) for(const k of methods)lib[k]=deny('network.'+k)
+for(const d of [require('node:dns'),require('node:dns/promises')]) for(const k of Object.keys(d))if(/^(resolve|lookup|reverse)/.test(k))d[k]=deny('dns.'+k)
+const port=+process.env.QA_PORT
+if(port!==0)throw Error("missing port")
+const fork=cp.fork
+for(const k of ['exec','execSync','execFile','execFileSync','spawn','spawnSync','fork'])cp[k]=deny('child.'+k)
+if(false){
+ net.Socket.prototype.connect=function(...args){
+  const q=Array.isArray(args[0])?args[0][0]:args[0]
+  if(q.host!=='127.0.0.1'||Number(q.port)!==port||q.path)return deny('net.connect')()
+  log('localTCP',{port})
+  return connect.apply(this,args)
+ }
+ globalThis.fetch=(x,init)=>{
+   const u=new URL(x.url||x)
+   if(u.origin!=='http://127.0.0.1:'+port||!['/v1/chat/completions','/v1/models'].includes(u.pathname))return deny('net.fetch')()
+   log('localFetch',{port,path:u.pathname})
+   return fetch(x,{...init,redirect:'error'})
+ }
+}
+const inside=(f,dir)=>f===dir||f.startsWith(dir+path.sep)
+function check(file,write,op){
+ if(typeof file==='number'||file==null)return
+ if(file instanceof URL)file=require('node:url').fileURLToPath(file)
+ if(Buffer.isBuffer(file))file=file.toString()
+ if(typeof file!=='string')return
+ const f=path.resolve(file.replace(/^\\\\\?\\/,''))
+ if(inside(f,root)){
+  if(write&&(/docx/i.test(f)||op.startsWith('rename')))log('fs-write',{op,file:path.relative(root,f)})
+  if(write&&process.env.MODE==='fail'&&op.startsWith('rename')&&f.includes('case.docx'))throw Object.assign(Error('QA disk full'),{code:'ENOSPC'})
+  return
+ }
+ if(!write&&(inside(f,mods)||f===path.join(proj,'package.json')))return
+ log('fsDenied',{op,write,ancestor:inside(root,f),ext:path.extname(f).slice(0,8)})
+ throw Object.assign(Error('outside isolated root'),{code:'ENOENT'})
+}
+for(const lib of [fs,fs.promises]){
+ for(const k of Object.keys(lib)){
+  const name=k.replace(/Sync$/,'')
+  if(!/^(open|opendir|readFile|createReadStream|readdir|watch|watchFile|readlink|stat|lstat|access|exists|realpath|writeFile|appendFile|createWriteStream|truncate|rename|copyFile|unlink|rm|rmdir|mkdir|mkdtemp|chmod|link|symlink|utimes)$/.test(name))continue
+  const fn=lib[k]; if(typeof fn!=='function')continue
+  lib[k]=function(file,...args){
+   const write=name==='open'? (typeof args[0]==='number'?(args[0]&3)!==0:/[aw+]/.test(String(args[0]||''))):/^(write|append|createWrite|truncate|rename|unlink|rm|mkdir|mkdtemp|chmod|link|symlink|utimes)/.test(name)
+   try{check(file,write,k);if(['rename','copyFile','link','symlink'].includes(name))check(args[0],true,k)}
+   catch(e){if(name==='exists')return false;if(lib===fs.promises)return Promise.reject(e);if(typeof args.at(-1)==='function')return queueMicrotask(()=>args.at(-1)(e));throw e}
+   const val=fn.call(this,file,...args)
+   if(k==='existsSync'&&file===path.join(__dirname,'preload','index.mjs'))log('preloadSelected',{found:val})
+   return val
+  }
+  if(fn.native)lib[k].native=lib[k]
+ }
+}
+require('node:module').syncBuiltinESMExports()
+log('guard',{role,cwd:path.basename(process.cwd()),isolated:os.homedir()===process.env.USERPROFILE&&os.tmpdir()===process.env.TEMP})

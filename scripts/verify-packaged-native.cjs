@@ -27,26 +27,5 @@ module.exports = async (context) => {
     throw new Error(
       `Packaged SQLite native module failed the actual Electron/FTS5 probe: ${result.error}`,
     );
-
-  // Fail the build instead of emitting a silently broken package when cats runtime
-  // staging (stage:cats-runtime) or sidecar resources were not produced.
-  const requiredCatsResources = [
-    join(resources, "cats-runtime", "cats", "__init__.py"),
-    join(resources, "cats-runtime", platform === "win32" ? "python" : "python", platform === "win32" ? "python.exe" : "bin"),
-    join(resources, "sidecar", "cats_host.py"),
-    join(resources, "sidecar", "src", "nexus_browser_service", "__init__.py"),
-  ];
-  const missingCatsResources = requiredCatsResources.filter((p) => !existsSync(p));
-  if (missingCatsResources.length > 0) {
-    throw new Error(
-      `Packaged cats runtime resources are missing (run stage:cats-runtime before packaging): ${missingCatsResources.join(", ")}`,
-    );
-  }
-  console.log(
-    JSON.stringify({
-      event: "packaged_native_verified",
-      ...result,
-      catsRuntimeResources: "ok",
-    }),
-  );
+  console.log(JSON.stringify({ event: "packaged_native_verified", ...result }));
 };

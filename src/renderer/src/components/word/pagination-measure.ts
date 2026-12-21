@@ -18,7 +18,10 @@ import type {
  */
 /** anchor offset painted as a wrapper translate (px): display-only, the flow slot is unshifted */
 export function anchorShiftPx(el: HTMLElement): number {
-  return parseFloat(el.dataset.anchorDy ?? '') || 0
+  const anchor = parseFloat(el.dataset.anchorDy ?? '') || 0
+  // Both script spacing and exact baselines move ink, not the pagination slot.
+  if (!el.classList.contains('doc-ea-strut') && !el.classList.contains('doc-latin-exact')) return anchor
+  return anchor + (parseFloat(getComputedStyle(el).top) || 0)
 }
 
 export function measureBlocks(
@@ -45,6 +48,24 @@ export function measureBlocks(
       carryApplied += rect.height / zoomFactor
       continue
     }
+    // an endnote row at a section's end (section-endnotes.ts): one whole line, so
+    // the page turns between entries as it does in the end-of-document area
+    if (el.classList.contains('page-sect-note')) {
+      if (rect.height <= 0) continue
+      const top = (rect.top - origin - gapAccum) / zoomFactor
+      const height = rect.height / zoomFactor
+      blocks.push({
+        top,
+        height,
+        lineBoxes: [{ offsetInBlock: 0, height }],
+        widowControl: false,
+        isEndnotes: true,
+        widthPx: rect.width / zoomFactor,
+        el,
+      })
+      totalHeight = Math.max(totalHeight, top + height)
+      continue
+    }
     // floating-anchor boxes: absolute children of a zero-height wrapper; record
     // shift-neutral virtual positions so pages can be extended to contain them
     let wrapFloatBottom: number | undefined
@@ -52,16 +73,20 @@ export function measureBlocks(
       const anchorTop = (rect.top - origin - gapAccum) / zoomFactor
       const pinned = el.classList.contains('doc-protected-pagepinned')
       for (const box of Array.from(
-        el.querySelectorAll(':scope > .doc-textbox, :scope > .doc-img-wrap'),
+        el.querySelectorAll(
+          ':scope > .doc-textbox, :scope > .box-rotator > .doc-textbox, :scope > .doc-img-wrap',
+        ),
       )) {
-        const b = (box as HTMLElement).getBoundingClientRect()
+        // Shift the editor chrome with its box, without rotating the page delta.
+        const float = box.closest<HTMLElement>('.box-rotator') ?? (box as HTMLElement)
+        const b = float.getBoundingClientRect()
         if (b.height <= 0) continue
-        const applied = parseFloat((box as HTMLElement).dataset.pageFloatDy ?? '0') || 0
+        const applied = parseFloat(float.dataset.pageFloatDy ?? '0') || 0
         const top = (b.top - origin - (pinned ? 0 : gapAccum)) / zoomFactor - applied
         const height = b.height / zoomFactor
         if (!pinned) wrapFloatBottom = Math.max(wrapFloatBottom ?? 0, top + height)
         floats.push({
-          el: box as HTMLElement,
+          el: float,
           // pinned boxes position against the page box: gaps never move them
           top,
           height,

@@ -18,33 +18,9 @@ import { isDocsEditorReady as probeDocsEditorReady } from './runtimeContext'
 import type { AgentTool } from '../tools/ToolRegistry'
 import { estimateTokens } from '../memory/ContextCompactor'
 
-/**
- * Command-class tool names (cc Bash semantics), incl. every registered alias and
- * background-shell task creation. J2AM-01: must stay a superset of
- * commandTool.ts aliases (`run_command`, `bash`, `powershell`, `exec`, `sh`) and
- * taskTools.ts (`BackgroundTaskCreate` / legacy `TaskCreate`, `task_create`,
- * `run_in_background`) so the sandbox/Permission gates cannot be bypassed by
- * calling an alias or BackgroundTaskCreate.
- */
-const COMMAND_TOOL_NAMES: ReadonlySet<string> = new Set(
-  [
-    'Bash',
-    'run_command',
-    'bash',
-    'PowerShell',
-    'powershell',
-    'exec',
-    'sh',
-    'BackgroundTaskCreate',
-    'TaskCreate',
-    'task_create',
-    'run_in_background',
-  ].map(n => n.toLowerCase())
-)
-
+/** Command-class tool names (cc Bash semantics), incl. legacy aliases during migration. */
 export function isCommandToolName(name: string): boolean {
-  if (typeof name !== 'string' || name.length === 0) return false
-  return COMMAND_TOOL_NAMES.has(name.toLowerCase())
+  return name === 'Bash' || name === 'run_command' || name === 'PowerShell' || name === 'bash'
 }
 
 export interface ToolJSONSchema {

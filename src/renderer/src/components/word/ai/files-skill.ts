@@ -2,7 +2,6 @@ import type { AgentSkill } from '@genoffice/agent-core'
 import type { AttachmentMeta } from '../../shared/ipc'
 import { ATTACHMENT_IMAGE_EXTS } from '../../shared/ipc'
 import { t } from '../i18n/locale'
-import { formatBytes } from '../../../utils/format'
 
 /**
  * Chat-attachment capability as an AgentSkill: the per-turn context lists the
@@ -19,7 +18,11 @@ The user may attach local files to the conversation (see the "attachment list" i
 - Image attachments (png/jpg/gif/webp) are already sent as images with the user message — just look at them; read_attachment is only for text-like attachments.
 - Do not call read_attachment when there are no attachments or they are unrelated to the request.`
 
-const SKILL_SIZE_OPTIONS = { unitPrecision: { KB: 0 }, separator: '' } as const
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)}KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`
+}
 
 export function createFilesSkill(getAttachments: () => AttachmentMeta[]): AgentSkill {
   return {
@@ -46,7 +49,7 @@ export function createFilesSkill(getAttachments: () => AttachmentMeta[]): AgentS
     buildContext: () => {
       const list = getAttachments()
       if (list.length === 0) return ''
-      const lines = list.map((a, i) => `${i} | ${a.name} | .${a.ext} | ${formatBytes(a.sizeBytes, SKILL_SIZE_OPTIONS)}`)
+      const lines = list.map((a, i) => `${i} | ${a.name} | .${a.ext} | ${formatSize(a.sizeBytes)}`)
       return `Attachment list (index | file name | type | size):\n${lines.join('\n')}`
     },
     executeTool: async (call) => {

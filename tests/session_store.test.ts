@@ -119,14 +119,9 @@ describe('SessionStore & Title Derivation — TDD Test Suite', () => {
 
       const raw = readFileSync(filePath, 'utf-8')
       const lines = raw.split('\n').filter((l) => l.trim().length > 0)
-      expect(lines.length).toBe(3) // journal-meta header + native custom title + durable metadata for an empty session.
+      expect(lines.length).toBe(2) // Native custom title plus durable metadata for an empty session.
 
-      const header = JSON.parse(lines[0])
-      expect(header.type).toBe('journal-meta')
-      expect(header.journalVersion).toBe(2)
-      expect(header.sessionId).toBe(session.id)
-
-      const entry = JSON.parse(lines[1])
+      const entry = JSON.parse(lines[0])
       expect(entry.type).toBe('custom-title')
       expect(entry.sessionId).toBe(session.id)
       expect(entry.customTitle).toBe('Initial Title')
@@ -180,16 +175,15 @@ describe('SessionStore & Title Derivation — TDD Test Suite', () => {
       const raw = readFileSync(filePath, 'utf-8')
       const lines = raw.split('\n').filter((l) => l.trim().length > 0)
       // 2 messages + 1 summary (active_leaf)
-      expect(lines.length).toBeGreaterThanOrEqual(3)
+      expect(lines.length).toBeGreaterThanOrEqual(2)
 
-      expect(JSON.parse(lines[0]).type).toBe('journal-meta')
-      const userEntry = JSON.parse(lines[1])
+      const userEntry = JSON.parse(lines[0])
       expect(userEntry.type).toBe('user')
       expect(userEntry.uuid).toBe('u1')
       expect(userEntry.message.role).toBe('user')
       expect(userEntry.message.content).toBe('Implement OAuth2 login flow')
 
-      const assistantEntry = JSON.parse(lines[2])
+      const assistantEntry = JSON.parse(lines[1])
       expect(assistantEntry.type).toBe('assistant')
       expect(assistantEntry.uuid).toBe('a1')
       expect(assistantEntry.message.role).toBe('assistant')
@@ -209,7 +203,7 @@ describe('SessionStore & Title Derivation — TDD Test Suite', () => {
       let raw = readFileSync(filePath, 'utf-8')
       const initialRaw = raw
       let lines = raw.split('\n').filter((l) => l.trim().length > 0)
-      expect(lines.length).toBe(3)
+      expect(lines.length).toBe(2)
 
       // Zero-trust Spy: intercept fs.writeFile to mathematically prove NO session file rewrite happens
       const writeFileSpy = spyOn(fs, 'writeFile')
@@ -229,7 +223,7 @@ describe('SessionStore & Title Derivation — TDD Test Suite', () => {
 
       raw = readFileSync(filePath, 'utf-8')
       lines = raw.split('\n').filter((l) => l.trim().length > 0)
-      expect(lines.length).toBe(5) // journal-meta + custom-title + session metadata + 1 msg + rolling last-prompt
+      expect(lines.length).toBe(4) // custom-title + session metadata + 1 msg + rolling last-prompt
       expect(raw.startsWith(initialRaw)).toBe(true)
       expect(lines.some((l) => l.includes('"type":"last-prompt"'))).toBe(true)
 
@@ -249,7 +243,7 @@ describe('SessionStore & Title Derivation — TDD Test Suite', () => {
 
       raw = readFileSync(filePath, 'utf-8')
       lines = raw.split('\n').filter((l) => l.trim().length > 0)
-      expect(lines.length).toBe(6) // previous entries plus one assistant message
+      expect(lines.length).toBe(5) // previous entries plus one assistant message
       expect(raw.startsWith(initialRaw)).toBe(true)
 
       const reloaded = await store.getSession(session.id)

@@ -9,6 +9,9 @@ import { ATTACHMENT_IMAGE_EXTS } from '../../shared/ipc'
 import type { PmNode } from '../editor/convert'
 import { TABLE_TRAILING_SKIP } from '../editor/extensions'
 import { countWords, findNumId, type NumIds } from './protocol'
+import type { MindMapTreeNode } from '@genoffice/agent-core'
+import { MindMapCard } from './MindMapCard'
+import { mindMapText } from '../i18n/mind-map'
 import { DOC_NAV_SCHEME, navigateToBlock, parseDocNavHref } from './doc-nav'
 import {
   markDocSeen,
@@ -91,6 +94,7 @@ function safeJsonInput(input: unknown): string | undefined {
 }
 
 interface ChatEntry {
+  mindmap?: MindMapTreeNode
   role: 'user' | 'assistant'
   text: string
   error?: string
@@ -788,6 +792,7 @@ export function AiPanel({
             // tracking on: revisions stay pending, handled in the Review tab
             if (!trackChangesRef.current) clearAiHighlights(true)
           }
+          const mindmap = execution.display?.kind === 'mindmap' ? execution.display.tree : undefined
           runToolsRef.current.push({
             name: call.name,
             summary: execution.summary,
@@ -802,6 +807,7 @@ export function AiPanel({
             const tools = [...(last.tools ?? [])]
             if (tools.at(-1)?.running) tools.pop()
             return {
+              ...(mindmap ? { mindmap } : {}),
               tools: [
                 ...tools,
                 {
@@ -1365,6 +1371,7 @@ export function AiPanel({
             !entry.text &&
             !entry.streaming &&
             !entry.error &&
+            !entry.mindmap &&
             !entry.tools?.length
           ) {
             return null
@@ -1403,6 +1410,16 @@ export function AiPanel({
                 <span dir="auto">{entry.text}</span>
               )}
               {entry.tools && entry.tools.length > 0 && <ToolChipList tools={entry.tools} />}
+              {entry.mindmap && (
+                <MindMapCard
+                  tree={entry.mindmap}
+                  onAsk={(label) => {
+                    setInput(mindMapText(lang, 'aiMindMapAskPrompt', { label }))
+                    inputRef.current?.focus()
+                  }}
+                  onJumpBlock={(index) => navigateToBlock(editorRef.current, index)}
+                />
+              )}
               {entry.error && (
                 <div className="ai-msg-error">{t('aiErrorPrefix', { error: entry.error })}</div>
               )}

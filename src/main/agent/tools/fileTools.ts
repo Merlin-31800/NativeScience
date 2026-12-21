@@ -1,5 +1,5 @@
 import fs from 'fs/promises'
-import { createReadStream, realpathSync } from 'fs'
+import { createReadStream } from 'fs'
 import path from 'path'
 import { z } from 'zod'
 import { AgentTool } from './ToolRegistry'
@@ -267,66 +267,6 @@ function resolvePath(filePath: string, workspaceRoot: string): string {
   return path.normalize(path.join(workspaceRoot, filePath))
 }
 
-function resolveRealPathBestEffortSync(targetPath: string): string {
-  let current = path.resolve(targetPath)
-  const suffix: string[] = []
-  for (let i = 0; i < 128; i++) {
-    try {
-      const real = realpathSync.native ? realpathSync.native(current) : realpathSync(current)
-      return suffix.length ? path.join(real, ...suffix.reverse()) : real
-    } catch {
-      const parent = path.dirname(current)
-      if (parent === current) return path.resolve(targetPath)
-      suffix.push(path.basename(current))
-      current = parent
-    }
-  }
-  return path.resolve(targetPath)
-}
-
-function isPathWithinBoundWorkspace(targetPath: string, workspaceRoot: string): boolean {
-  if (!targetPath || !workspaceRoot) return false
-  if (targetPath.includes('\0') || workspaceRoot.includes('\0')) return false
-  const realRoot = resolveRealPathBestEffortSync(workspaceRoot)
-  const realTarget = resolveRealPathBestEffortSync(targetPath)
-  const normalize = (value: string): string => {
-    const resolved = path.resolve(value)
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
-  }
-  const rel = path.relative(normalize(realRoot), normalize(realTarget))
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
-}
-
-export function isCatsBoundToolContext(context?: {
-  catId?: string
-  sessionId?: string
-} | null): boolean {
-  if (!context) return false
-  return Boolean(context.catId) || /^cats:/.test(String(context.sessionId || ''))
-}
-
-/** CATS-005 defense-in-depth: reject a resolved path escaping the Cats workspace. */
-export function assertPathWithinCatsWorkspace(
-  resolvedPath: string,
-  workspaceRoot: string,
-  context?: { catId?: string; sessionId?: string } | null
-): void {
-  if (!workspaceRoot || !isCatsBoundToolContext(context)) return
-  if (!isPathWithinBoundWorkspace(resolvedPath, workspaceRoot)) {
-    throw new Error('Path is outside the bound workspace')
-  }
-}
-
-export function resolvePathWithCatsBoundary(
-  filePath: string,
-  workspaceRoot: string,
-  context?: { catId?: string; sessionId?: string } | null
-): string {
-  const resolved = resolvePath(filePath, workspaceRoot)
-  assertPathWithinCatsWorkspace(resolved, workspaceRoot, context)
-  return resolved
-}
-
 /** 旧参数名 → cc 参数名归一（R7 参数名对齐的兼容层） */
 function normalizeLegacyFields(args: Record<string, any>): Record<string, any> {
   const out = { ...args }
@@ -452,7 +392,7 @@ export const viewFileTool: AgentTool = {
     const filePath = String(args.file_path)
     const offset = args.offset ? Math.max(1, Number(args.offset)) : 1
     const limit = args.limit ? Number(args.limit) : undefined
-    const fullPath = resolvePathWithCatsBoundary(filePath, context.workspaceRoot, context)
+    const fullPath = resolvePath(filePath, context.workspaceRoot)
     try {
       const stats = await fs.stat(fullPath)
       if (stats.isDirectory()) {
@@ -822,7 +762,7 @@ export const listDirectoryTool: AgentTool = {
     dirPath: z.string().default('.').describe('Relative or absolute path to the directory to inspect')
   }),
   execute: async ({ dirPath }, context) => {
-    const fullPath = resolvePathWithCatsBoundary(dirPath, context.workspaceRoot, context)
+    const fullPath = resolvePath(dirPath, context.workspaceRoot)
     try {
       const entries = await fs.readdir(fullPath, { withFileTypes: true })
       const results: string[] = []

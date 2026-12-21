@@ -9,9 +9,6 @@ export const CRON_TIMEOUT_MS_BOUNDS: Readonly<[number, number]> = [10_000, 7_200
 /** 一次性/有限次任务（AUTO-001）：maxRuns 执行次数上限；上限 1000 与历史裁剪（每任务 100 条 run）量级匹配 */
 export const CRON_MAX_RUNS_BOUNDS: Readonly<[number, number]> = [1, 1000]
 
-/** 连续失败计数与自动暂停(OpenClaw 语义):ok 归零,失败 +1,达阈值置 paused。 */
-export const FAIL_STREAK_PAUSE_THRESHOLD = 5
-
 /** 非法/缺省 → undefined（回落引擎默认 25）；越界 → 钳入界内 */
 export function clampMaxTurns(v: unknown): number | undefined {
   const n = typeof v === 'string' ? Number(v) : v

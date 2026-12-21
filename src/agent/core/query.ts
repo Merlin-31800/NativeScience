@@ -14,7 +14,6 @@ import { sanitizeConversationHistory } from '../../main/agent/utils/messageSanit
 import { AiTimeoutError, providerIdleTimeoutMs } from '../../main/agent/utils/providerHttp'
 import { resolveToolDescription } from '../../main/agent/utils/toolSchemas'
 import type { PermissionEngine } from '../../main/agent/permissions/PermissionEngine'
-import type { CatsMcpPolicyMeta } from '../../shared/catsMcpPolicy'
 import { ApprovalStore, appendAllowPrefixRule, canProposeExecpolicyAmendment, shellSplitLight } from '../../main/agent/permissions/codexPolicy'
 import type { SandboxGuard } from '../../main/agent/sandbox/SandboxGuard'
 import type { DocConflictDetector } from '../../main/agent/utils/docConflictDetector'
@@ -22,26 +21,10 @@ import { ToolSearchManager, buildSchemaNotSentHint } from '../../main/agent/tool
 import { isCommandToolName } from '../../main/agent/utils/toolSchemas'
 import * as nodePath from 'path'
 import * as nodeOs from 'os'
+import { isPictureEdit } from '../../shared/docxSelectionImage'
+import { isDeepStrictEqual } from 'node:util'
 
 export { sanitizeConversationHistory }
-
-/**
- * J2AP/J2AI-06: derive the same MCP policy metadata that CatsPermissionPolicy
- * and host entry `mcp.catsCall` use, so PermissionEngine's Cats matrix sees
- * real annotations (or isReadOnly/isDestructive fallback) instead of undefined.
- */
-function catsMcpPolicyMetaForTool(tool: {
-  mcpAnnotations?: { readOnlyHint?: boolean; destructiveHint?: boolean }
-  isReadOnly?: (args?: any) => boolean
-  isDestructive?: (args?: any) => boolean
-}): CatsMcpPolicyMeta {
-  return tool.mcpAnnotations
-    ? { readOnlyHint: tool.mcpAnnotations.readOnlyHint, destructiveHint: tool.mcpAnnotations.destructiveHint }
-    : {
-        readOnly: tool.isReadOnly?.() === true,
-        destructive: tool.isDestructive?.() === true,
-      }
-}
 
 export interface QueryParams {
   messages: LLMMessage[]
@@ -52,13 +35,14 @@ export interface QueryParams {
   provider: ILLMProvider
   workspaceRoot: string
   sessionId?: string
-  /** Cats execution identity (cat id) threaded to ToolContext for mail tools. */
-  executionScopeId?: string
-  /** Cats sidecar run id threaded to ToolContext for mail tools. */
-  executionRunId?: string
   toolSearchManager?: ToolSearchManager
   /** turn 级工具白名单（自定义 slash 命令的 allowed-tools frontmatter）。 */
   toolAllowlist?: Set<string>
+  /** Set only by the desktop for one verified DOCX selection turn. */
+  writingPath?: string
+  /** Present only for an explicit standalone picture. Zero is the first block. */
+  writingImageIndex?: number
+  writingTextRange?: [number, number]
   /** 无人值守回合隐藏交互工具（requiresUserInteraction）：cron 会话无人可答，广告只会浪费一次调用。 */
   hideInteractiveTools?: boolean
   /**
@@ -237,6 +221,41 @@ export function buildObservableArgs(
  * run inside the executor via the per-tool `gate` hook.
  */
 export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, QueryTerminal> {
+  const selection = params.writingPath
+  const imageIndex = params.writingImageIndex
+  const textRange = params.writingTextRange
+  const selectionPrompt = textRange && imageIndex === undefined
+    ? 'Edit only the current selected text. Use filePath "@selection.docx" for all calls. First request docx_read_blocks with includeFormatting:true, fields:["font"], startBlockIndex:' + textRange[0] + ', endBlockIndex:' + textRange[1] +
+      '. Check the returned formatting before editing. To change font size, use docx_apply_ops with one setFont op, target:{"scope":"selection"} and numeric fontSize in pt. Do not change other attributes. Never retry after denial, never use other tools, and report unsaved edits explicitly.'
+    : imageIndex === undefined
+    ? 'For this DOCX turn use only the registered docx_read_blocks with includeFormatting=true and docx_apply_ops with target.scope=selection. Use filePath @selection.docx. Check effective values before editing. Never try alternative tools. Report unchanged, unverified, and unsaved results explicitly.'
+    : 'For this DOCX turn only one existing picture is selected. Use filePath @selection.docx. Read its layout with docx_read_blocks, includeFormatting=true, fields=["image"], startBlockIndex=endBlockIndex=' + imageIndex +
+      '. Only if requested, use docx_apply_ops with one op, for example {"op":"setImageProperties","target":{"scope":"selection"},"widthCm":7,"keepAspect":true,"wrap":"square","align":"right"}. Always use keepAspect:true. Set only requested fields: widthCm (0.1–55.87), wrap (inline, square, tight, through, topAndBottom, behind, inFront) and/or align (left/center/right for inline, left/right for square/tight/through, center for topAndBottom, left for behind/inFront). Use dryRun=true at the top level to preview. Do not insert, replace, search, or try other tools. Report unchanged, unverified and unsaved results.'
+  const writingTools = new Set(['docx_read_blocks', 'docx_apply_ops'])
+  const attempts: Array<{ name: string; args: Record<string, unknown> }> = []
+  let writingStopped = false
+  function selectionError(name: string, args: Record<string, unknown>) {
+    if (!selection || !writingTools.has(name)) return 'GRANT_DENIED'
+    if (typeof args?.filePath !== 'string' || !args.filePath.trim()) return 'INVALID_INPUT'
+    const file = nodePath.resolve(params.workspaceRoot, args.filePath)
+    if (nodePath.relative(selection, file) !== '') return 'WRONG_DOCUMENT'
+    if (imageIndex !== undefined) {
+      if (!Number.isSafeInteger(imageIndex) || imageIndex < 0) return 'NO_ANCHOR'
+      const { filePath: _file, ...request } = args
+      if (name === 'docx_read_blocks') {
+        return isDeepStrictEqual(request, {
+          startBlockIndex: imageIndex, endBlockIndex: imageIndex, includeFormatting: true, fields: ['image'],
+        }) ? null : 'UNSUPPORTED_RANGE'
+      }
+      return isPictureEdit(request) ? null : 'UNSUPPORTED_RANGE'
+    }
+    if (Array.isArray(args.fields) && args.fields.includes('image')) return 'NO_ANCHOR'
+    if (name === 'docx_read_blocks') return args.includeFormatting === true ? null : 'GRANT_DENIED'
+    if (!Array.isArray(args.ops) || !args.ops.length) return 'INVALID_INPUT'
+    return args.ops.every(op =>
+      op?.target?.scope === 'selection' && ['setFont', 'setThreeLineTable'].includes(op.op))
+      ? null : 'UNSUPPORTED_RANGE'
+  }
   const maxTurns = params.maxTurns ?? 25
   const signal = params.signal
   let contextOverflowRetried = false
@@ -248,6 +267,9 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
   }
 
   while (true) {
+    // After a terminal receipt, allow one explanation with no tools. A provider
+    // ignoring the empty tool list must not consume the rest of the turn budget.
+    const summaryOnly = !!selection && writingStopped
     if (signal?.aborted) {
       return { reason: 'aborted', messages: state.messages }
     }
@@ -266,7 +288,7 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
     // 与官方 "when Claude hasn't touched it for several turns" 一致——长任务拆成多个用户回合
     // 也会累计到阈值。关闭：①会话内用过清单工具（永久静默）②NEXUS_DISABLE_TODO_NUDGE=1
     // ③已达 maxTurns（不注入，避免留下无应答的孤立 user 消息）。
-    if (params.todoNudge && process.env.NEXUS_DISABLE_TODO_NUDGE !== '1'
+    if (!selection && params.todoNudge && process.env.NEXUS_DISABLE_TODO_NUDGE !== '1'
       && state.turnCount <= maxTurns && params.toolRegistry.getTool('TodoWrite')) {
       const nudge = params.todoNudge
       // 压缩会整体替换 messages → 索引越界时重扫
@@ -346,7 +368,8 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
       params.toolSearchManager
         ? params.toolRegistry.getActiveTools(params.toolSearchManager.discoveredToolNames)
         : params.toolRegistry.getAllTools()
-    ).filter((tool) => (!params.toolAllowlist || params.toolAllowlist.has(tool.name))
+    ).filter((tool) => (!selection || (!writingStopped && writingTools.has(tool.name)))
+      && (!params.toolAllowlist || params.toolAllowlist.has(tool.name))
       && (!params.hideInteractiveTools || !tool.requiresUserInteraction))
 
     // --- Streaming turn plumbing: event queue + wake (1:1 with Claude Code's
@@ -377,6 +400,16 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
     let executionError: string | undefined
 
     const recordResult = (res: ToolResultPayload) => {
+      if (selection) {
+        if (res.isError) writingStopped = true
+        else if (res.name === 'docx_apply_ops') {
+          try {
+            const ack = JSON.parse(res.output ?? '')
+            if (ack.stop === true || !['preview','verified'].includes(ack.status)) writingStopped = true
+            if (ack.status === 'verified' && ack.mutated === true) attempts.length = 0
+          } catch { writingStopped = true }
+        }
+      }
       completedToolCallIds.add(res.toolCallId)
       // 1:1 Claude Code modifiedNote: teach the model its input was user-edited.
       // Exactly once on each side: the event payload (UI) gets it appended here;
@@ -472,7 +505,7 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
       // 1. Sandbox Guard check (matches on the backfilled absolute paths)
       if (params.sandboxGuard) {
         let sandboxResult = { passed: true } as any
-        if (isCommandToolName(spec.name) || isCommandToolName(tool?.name ?? '')) {
+        if (isCommandToolName(spec.name)) {
           sandboxResult = params.sandboxGuard.validateCommand((observableArgs.CommandLine || observableArgs.command || '') as string)
         } else {
           // NOTE: our file/docx tools use `filePath` and list_directory uses
@@ -576,7 +609,7 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
           const edited = cp.updatedInput
           if (params.sandboxGuard) {
             let sandboxResult = { passed: true } as any
-            if (isCommandToolName(spec.name) || isCommandToolName(tool?.name ?? '')) {
+            if (isCommandToolName(spec.name)) {
               sandboxResult = params.sandboxGuard.validateCommand(
                 (edited.CommandLine || edited.command || '') as string
               )
@@ -613,14 +646,7 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
       let requiresApproval = requiresApprovalFromTool
       if (params.permissionEngine) {
         const mode = isPlan ? params.getPermissionMode?.() ?? params.permissionMode : params.permissionMode
-        const evalName = isPlan ? 'ExitPlanMode' : spec.name
-        // J2AP/J2AI-06: MCP calls carry real tool metadata so CatsPermissionMode
-        // decisions match CatsPermissionPolicy / host mcp.catsCall.
-        const evalRes = evalName.startsWith('mcp__')
-          ? params.permissionEngine.evaluate(evalName, observableArgs, mode, {
-              mcpMeta: catsMcpPolicyMetaForTool(tool),
-            })
-          : params.permissionEngine.evaluate(evalName, observableArgs, mode)
+        const evalRes = params.permissionEngine.evaluate(isPlan ? 'ExitPlanMode' : spec.name, observableArgs, mode)
         reviewOnlyPlan = isPlan && evalRes.reviewOnlyPlan === true
         if (!evalRes.allowed && !reviewOnlyPlan) {
           emitStart(evalRes.requiresApproval)
@@ -699,6 +725,10 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
         }
 
         pushEvent({ type: 'approval_required', request: approvalReq })
+        // Snapshot the actual proposed keywords before yielding control to the UI.
+        const proposedImageQuery = spec.name === 'docx_image_search'
+          ? String(observableArgs.query ?? '').trim().slice(0, 500)
+          : undefined
         const verdict = await params.onApprovalRequired(approvalReq)
         const approved = typeof verdict === 'boolean' ? verdict : verdict.approved
         const updatedInput =
@@ -783,12 +813,32 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
           }
         }
 
+        if (proposedImageQuery !== undefined) {
+          // Reordering keys or changing only the limit is not a keyword edit.
+          // Fail closed for automated approvals and non-desktop clients as well.
+          const query = typeof updatedInput?.query === 'string' ? updatedInput.query.trim() : ''
+          const limit = updatedInput?.maxResults
+          if (
+            !updatedInput || !query || query === proposedImageQuery || query.length > 500 ||
+            (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20)) ||
+            Object.keys(updatedInput).some(key => key !== 'query' && key !== 'maxResults')
+          ) {
+            return {
+              allowed: false,
+              result: {
+                toolCallId: spec.id, name: spec.name, isError: true,
+                error: updatedInput && !query ? 'query must not be empty' : 'GRANT_DENIED',
+              },
+            }
+          }
+        }
+
         if (updatedInput) {
           // Defense in depth (1:1 Claude Code: approval-supplied input is still
           // policy-checked): re-run the sandbox gate on the user-edited args.
           if (params.sandboxGuard) {
             let sandboxResult = { passed: true } as any
-            if (isCommandToolName(spec.name) || isCommandToolName(tool?.name ?? '')) {
+            if (isCommandToolName(spec.name)) {
               sandboxResult = params.sandboxGuard.validateCommand(
                 (updatedInput.CommandLine || updatedInput.command || '') as string
               )
@@ -827,13 +877,36 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
       return { allowed: true }
     }
 
+    // A model can still emit a hidden tool. Check before generic permission
+    // handling and after any edits to the proposed input. No path fallback.
+    const gate: typeof runGate = async (spec, raw) => {
+      if (!selection) return runGate(spec, raw)
+      const deny = (error: string) => {
+        writingStopped = true
+        return { allowed: false as const, result: { toolCallId: spec.id, name: spec.name, isError: true, error } }
+      }
+      if (writingStopped || !writingTools.has(spec.name)) return deny('GRANT_DENIED')
+      const args = raw?.filePath === '@selection.docx' ? { ...raw, filePath: selection } : raw
+      const invalid = selectionError(spec.name, args)
+      if (invalid) return deny(invalid)
+      const repeated = (input: Record<string, unknown>) => attempts.some(a =>
+        a.name === spec.name && isDeepStrictEqual(a.args, { ...input, filePath: selection }))
+      if (repeated(args)) return deny('NO_PROGRESS')
+      const decision = await runGate(spec, args)
+      if (!decision.allowed) { writingStopped = true; return decision }
+      const final = decision.args ?? args
+      if (writingStopped) return deny('GRANT_DENIED')
+      const invalidEdit = selectionError(spec.name, final)
+      if (invalidEdit) return deny(invalidEdit)
+      if (repeated(final)) return deny('NO_PROGRESS')
+      attempts.push({ name: spec.name, args: structuredClone({ ...final, filePath: selection }) })
+      return { ...decision, args: final }
+    }
     const executor = new StreamingToolExecutor(
       params.toolRegistry,
       {
         workspaceRoot: params.workspaceRoot,
         sessionId: params.sessionId,
-        catId: params.executionScopeId,
-        runId: params.executionRunId,
         agentId: params.agentId,
         agentPath: params.agentPath,
         fileHistoryTracker: params.fileHistoryTracker,
@@ -853,7 +926,7 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
       },
       (id, chunk) => params.onToolProgress?.(id, chunk),
       {
-        gate: (spec, args) => runGate(spec, args),
+        gate,
         onEvent: pushEvent,
         onSettled: wake,
       }
@@ -866,7 +939,7 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
 
     const streamPromise = params.provider
       .chatStream(
-        messages,
+        selection ? [{ role: 'system', content: selectionPrompt }, ...messages] : messages,
         activeTools as any,
         (chunk) => {
           if (chunk.thinking) {
@@ -1112,6 +1185,14 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
 
     // Close admission before publishing completion. Guidance received while
     // streaming instead continues in this query with the same signal and budget.
+    if (summaryOnly && streamResult!.toolCalls.length > 0) {
+      if (params.steering) params.steering.accepting = false
+      yield { type: 'error', message: 'NO_PROGRESS' }
+      return {
+        reason: 'error', error: 'NO_PROGRESS',
+        messages: sanitizeConversationHistory([...messages, assistantMsg, ...toolResultMessages]),
+      }
+    }
     if (streamResult!.toolCalls.length === 0 && !params.steering?.pending.length) {
       if (params.steering) params.steering.accepting = false
       yield { type: 'status_change', status: 'completed', message: 'Task finished successfully.' }
@@ -1125,7 +1206,7 @@ export async function* query(params: QueryParams): AsyncGenerator<AgentEvent, Qu
     // If the assistant emitted 0 text before invoking tools in this turn,
     // nudge it to summarize findings and state its intent before running further tools.
     const assistantHadNoText = !assistantMsg.content || !assistantMsg.content.trim()
-    if (assistantHadNoText && toolResultMessages.length > 0) {
+    if (!selection && assistantHadNoText && toolResultMessages.length > 0) {
       const lastToolMsg = toolResultMessages[toolResultMessages.length - 1]
       if (typeof lastToolMsg.content === 'string') {
         lastToolMsg.content += '\n\n[Guidance: In your next response, briefly explain what you discovered from the output above and your next planned step before executing any further tools.]'

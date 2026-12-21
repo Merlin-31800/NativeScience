@@ -1,24 +1,7 @@
 import { resolve } from 'node:path'
-import { normalizeKeyPath } from '../../shared/paths'
 import type { WorkspaceAction, WorkspaceCatalog, WorkspaceRecord } from '../../shared/workspaceCatalog'
 
-/**
- * 主进程工作区身份 key：先把输入绝对化（`resolve`），再走共享的 `normalizeKeyPath` 语义，
- * 从而与渲染层联动 key 完全一致（正斜杠、去 file URI、非 WSL 小写、WSL 保留大小写）。
- * 空/NUL 输入返回空串，不把空路径解析成 cwd。
- */
 export function pathKey(path: string): string {
-  if (typeof path !== 'string' || !path.trim()) return ''
-  const normalized = normalizeKeyPath(path)
-  if (!normalized || normalized.includes('\0')) return ''
-  return normalizeKeyPath(resolve(normalized))
-}
-
-/**
- * J2I 之前 `pathKey` 的旧输出格式（`resolve` 后的平台原生分隔符，win32 小写）。
- * 仅用于兼容已持久化的 workspace catalog `requestHashes` 重放校验，不再用于新 key。
- */
-export function legacyPathKey(path: string): string {
   const root = resolve(path)
   return process.platform === 'win32' ? root.toLowerCase() : root
 }

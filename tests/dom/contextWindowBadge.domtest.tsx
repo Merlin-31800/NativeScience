@@ -44,7 +44,7 @@ describe('ModelSelector — 每个模型旁的窗口圆圈', () => {
       id: 'p',
       name: 'P',
       enabled: true,
-      baseURL: '',
+      baseURL: 'http://localhost:8000',
       apiKey: '',
       apiFormat: 'chat_completions' as const,
       models: [

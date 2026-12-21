@@ -1,4 +1,5 @@
-import { ILLMProvider, LLMMessage, LLMStreamChunk, type LLMUsage, type LLMRequestOptions, splitDataUrl, resolveEffectiveEffort } from './LLMProvider'
+import { applyModelOptions } from '../../../shared/modelSettings'
+import { ILLMProvider, LLMMessage, LLMStreamChunk, type LLMUsage, type LLMRequestOptions, splitDataUrl } from './LLMProvider'
 import { AgentTool } from '../tools/ToolRegistry'
 import { ProviderConfig } from '@shared/types'
 import { resolveToolDescription, toolToJSONSchema } from '../utils/toolSchemas'
@@ -41,7 +42,7 @@ export class AnthropicProvider implements ILLMProvider {
     const baseURL = (this.config.baseURL || 'https://api.anthropic.com').replace(/\/+$/, '')
     const url = baseURL.endsWith('/v1/messages')
       ? baseURL
-      : (baseURL.endsWith('/messages') ? baseURL : `${baseURL}/v1/messages`)
+      : (baseURL.endsWith('/messages') ? baseURL : baseURL.endsWith('/v1') ? baseURL + '/messages' : baseURL + '/v1/messages')
 
     // Prompt caching (1:1 with cc-haha cache policy): built-in tools form a
     // contiguous stable prefix (registry stable-sort), so the tool breakpoint
@@ -102,16 +103,15 @@ export class AnthropicProvider implements ILLMProvider {
     })
 
     const model = this.config.model || 'claude-3-5-sonnet-20241022'
-    const resolvedEffort = resolveEffectiveEffort(options?.reasoningEffort ?? this.config.reasoningEffort, 'anthropic')
-    const maxBudget = resolvedEffort?.effectiveEffort === 'max' ? resolvedEffort.anthropicThinkingBudgetTokens : undefined
     const body: Record<string, any> = {
       model,
       messages: userAndAssistantMessages,
-      max_tokens: maxBudget ? Math.max(8192, maxBudget + 8192) : 8192,
+      max_tokens: 8192,
       stream: true,
-      temperature: maxBudget ? 1 : (this.config.temperature ?? 0.2),
-      ...(maxBudget ? { thinking: { type: 'enabled', budget_tokens: maxBudget } } : {})
+      temperature: this.config.temperature ?? 0.2
     }
+
+    applyModelOptions(this.config, body, options?.reasoningEffort)
 
     // Anthropic has no explicit prompt_cache_key field. Keep the tree affinity
     // in supported metadata while preserving the model-visible cache prefix;

@@ -93,24 +93,15 @@ describe('E2E Mock & Multi-Provider System', () => {
 
     // Click "+ 添加供应商"
     fireEvent.click(getByText('添加供应商'))
-    expect(getByText('添加自定义供应商')).toBeDefined()
-
-    // 1. Add Anthropic Messages Provider
-    fireEvent.change(getByPlaceholderText('例如: Z.ai Coding Plan 2'), {
-      target: { value: 'Z.ai Anthropic Plan' }
-    })
-    fireEvent.change(getByPlaceholderText('https://api.z.ai/api/anthropic'), {
-      target: { value: `${serverBaseUrl}/api/anthropic` }
-    })
-    const keyInputs = screen.getAllByPlaceholderText('sk-...')
-    fireEvent.change(keyInputs[keyInputs.length - 1], {
-      target: { value: 'sk-ant-test-key' }
-    })
-
-
-    // Click "添加" button in modal
-    const addBtns = screen.getAllByRole('button', { name: '添加' })
-    fireEvent.click(addBtns[addBtns.length - 1])
+    fireEvent.click(getByText('创建自定义供应商'))
+    const url = screen.getByLabelText('Base URL')
+    fireEvent.blur(url,{target:{value:serverBaseUrl+'/api/anthropic'}})
+    const key = screen.getByLabelText('API Key')
+    fireEvent.blur(key,{target:{value:'sk-ant-test-key'}})
+    fireEvent.click(screen.getByLabelText('更多'))
+    fireEvent.click(getByText('重命名'))
+    fireEvent.change(screen.getByLabelText('名称'),{target:{value:'Z.ai Anthropic Plan'}})
+    fireEvent.blur(screen.getByLabelText('名称'))
 
     await waitFor(() => {
       expect(savedConfig).not.toBeNull()
@@ -239,7 +230,7 @@ describe('E2E Mock & Multi-Provider System', () => {
 
   it('correctly resolves DeepSeek provider without falling back to Ollama even when legacy providerType is ollama', () => {
     const mixedConfig: ProviderConfig = {
-      apiKey: 'sk-c74d22f3afc64341805f7af68ecad9f4',
+      apiKey: 'test-key-deepseek-mock0000000000000',
       baseURL: 'https://api.deepseek.com',
       model: 'llama3.2',
       temperature: 0.2,
@@ -253,7 +244,7 @@ describe('E2E Mock & Multi-Provider System', () => {
           group: 'preset',
           enabled: true,
           baseURL: 'https://api.deepseek.com',
-          apiKey: 'sk-c74d22f3afc64341805f7af68ecad9f4',
+          apiKey: 'test-key-deepseek-mock0000000000000',
           apiFormat: 'chat_completions',
           models: [
             { id: 'deepseek-v4.1-flash-expires-on-0910', name: 'deepseek-v4.1-flash-expires-on-0910', enabled: true }

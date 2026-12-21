@@ -21,7 +21,8 @@ interface Props {
   onEditInstruction: (qid: string, instruction: string) => void
   onRemove: (qid: string) => void
   onDiscardAll: () => void
-  onSend: () => void
+  // Native Science DW-001 2026-12-20: local queues can lack a batch grant.
+  onSend?: () => void
   /** scroll to the anchored passage and select it */
   onFocus: (qid: string) => void
 }
@@ -192,7 +193,7 @@ export function EditQueueCard({
             >
               {t('aiQueueDiscard')}
             </button>
-            <button className="ai-queue-send" disabled={busy || liveCount === 0} onClick={onSend}>
+            <button className="ai-queue-send" disabled={!onSend || busy || liveCount === 0} onClick={onSend}>
               {t('aiQueueSend', { count: liveCount })}
             </button>
           </>

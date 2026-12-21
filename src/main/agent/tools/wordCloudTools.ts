@@ -1,10 +1,10 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science, 2026-12-19 DW-001: scoped authorization and atomic editing.
 import { z } from 'zod'
 import type { AgentTool, ToolContext } from './ToolRegistry'
 import type { ILLMProvider } from '../providers/LLMProvider'
-import { buildDocWriterRequest, extractFragment } from '../../../renderer/src/components/word/ai/doc-writer'
 import { AGENT_TOOLS } from '../../../renderer/src/components/word/ai/tools'
-import { schemaWithFilePath, resolveDocxPath } from './wordTools'
-import { withDocumentExecution } from '../runtime/desktopCapabilities'
+import { schemaWithFilePath, runRegistered } from './wordTools'
 
 /**
  * R8-D: the async/cloud tail of the GenOffice Word catalog.
@@ -14,11 +14,7 @@ import { withDocumentExecution } from '../runtime/desktopCapabilities'
  * - docx_generate_image: no image-generation provider is wired in this app —
  *   registered with an honest unavailable error (GenOffice hides the tool in
  *   the same situation; a description note keeps the model from promising it);
- * - docx_write_document: single-shot headless writer — the GenOffice writer
- *   prompt and fragment extraction are the renderer's own (doc-writer.ts),
- *   the model call goes through the engine's provider, and the fragment lands
- *   through the same block primitives the insert tools use. The live-canvas
- *   streaming variant (user watches the draft) stays with the in-app panel.
+ * - docx_write_document: only a verified live UI may generate or land a draft.
  */
 
 // ---- image search backend (focused port of GenOffice packages/ai-search) ----
@@ -38,11 +34,12 @@ const BROWSER_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9',
 }
 
-const COPYRIGHT_HOSTS = ['gettyimages', 'shutterstock', 'istockphoto', 'alamy', 'dreamstime']
+const COPYRIGHT_HOSTS = ['gettyimages', 'shutterstock', 'istockphoto', 'alamy', 'dreamstime', 'corbis']
+const SECOND_LEVEL_SUFFIXES = new Set(['co', 'com', 'org', 'net', 'ac', 'gov', 'edu'])
 
 function safeHost(url: unknown): string {
   try {
-    return new URL(String(url)).hostname.replace(/^www\./, '')
+    return new URL(String(url)).hostname
   } catch {
     return ''
   }
@@ -50,32 +47,47 @@ function safeHost(url: unknown): string {
 
 function isCopyrightHost(imageUrl: string): boolean {
   const host = safeHost(imageUrl).toLowerCase()
-  return COPYRIGHT_HOSTS.some((c) => host.includes(c))
+  // Match a stock domain (including country-specific suffixes), not an unrelated substring.
+  const labels = host.split('.')
+  const second = labels.at(-2) ?? ''
+  const name = labels.at(-1)?.length === 2 && SECOND_LEVEL_SUFFIXES.has(second)
+    ? labels.at(-3) ?? second
+    : second
+  return COPYRIGHT_HOSTS.some((c) => name === c || host === c || host.endsWith('.' + c))
+}
+
+// GenOffice ai-search 0688a850 applies this after taking the provider's result limit.
+function usableImage(image: ImageSearchResult): boolean {
+  return (image.width ?? Infinity) >= 200 && (image.height ?? Infinity) >= 200
 }
 
 async function fetchWithTimeout(
   url: string,
   init: RequestInit & { timeoutMs?: number } = {},
 ): Promise<Response> {
-  const controller = new AbortController()
-  const t = setTimeout(() => controller.abort(), init.timeoutMs ?? 15000)
-  try {
-    return await fetch(url, { ...init, signal: controller.signal })
-  } finally {
-    clearTimeout(t)
-  }
+  const { timeoutMs, signal, ...options } = init
+  signal?.throwIfAborted()
+  // Keep cancellation active through both headers and the response body.
+  const timeout = AbortSignal.timeout(timeoutMs ?? 15000)
+  return fetch(url, {
+    ...options,
+    redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
 }
 
-async function serperImageSearch(key: string, query: string, maxResults: number) {
+async function serperImageSearch(key: string, query: string, maxResults: number, signal?: AbortSignal) {
   const resp = await fetchWithTimeout('https://google.serper.dev/images', {
     method: 'POST',
+    signal,
     headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ q: query, num: Math.min(maxResults, 10), gl: 'us', hl: 'en' }),
   })
   if (!resp.ok) return null
   const data = (await resp.json()) as { images?: Array<Record<string, unknown>> }
   const out: ImageSearchResult[] = []
-  for (const img of data.images ?? []) {
+  for (const img of Array.isArray(data?.images) ? data.images : []) {
+    if (!img || typeof img !== 'object') continue
     const imageUrl = String(img.imageUrl ?? img.original ?? '')
     if (!imageUrl || isCopyrightHost(imageUrl)) continue
     const entry: ImageSearchResult = {
@@ -89,25 +101,29 @@ async function serperImageSearch(key: string, query: string, maxResults: number)
     out.push(entry)
     if (out.length >= maxResults) break
   }
-  return out
+  return out.filter(usableImage)
 }
 
 /** DuckDuckGo i.js needs a vqd token, so it takes two steps (GenOffice recipe). */
-async function duckImageSearch(query: string, maxResults: number): Promise<ImageSearchResult[]> {
+async function duckImageSearch(query: string, maxResults: number, signal?: AbortSignal): Promise<ImageSearchResult[]> {
   const tokenResp = await fetchWithTimeout(`https://duckduckgo.com/?q=${encodeURIComponent(query)}`, {
+    signal,
     headers: BROWSER_HEADERS,
+    timeoutMs: 5000,
   })
   if (!tokenResp.ok) throw new Error(`http ${tokenResp.status}`)
   const vqd = /vqd=["']?([\d-]+)["']?/.exec(await tokenResp.text())?.[1]
   if (!vqd) throw new Error('no vqd token')
   const resp = await fetchWithTimeout(
     `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${vqd}`,
-    { headers: { ...BROWSER_HEADERS, Referer: 'https://duckduckgo.com/' } },
+    { signal, timeoutMs: 5000, headers: { ...BROWSER_HEADERS, Referer: 'https://duckduckgo.com/' } },
   )
   if (!resp.ok) throw new Error(`http ${resp.status}`)
   const data = (await resp.json()) as { results?: Array<Record<string, unknown>> }
   const out: ImageSearchResult[] = []
-  for (const img of (data.results ?? []).slice(0, maxResults)) {
+  if (!Array.isArray(data?.results)) throw new Error('invalid image search response')
+  for (const img of data.results) {
+    if (!img || typeof img !== 'object') continue
     const imageUrl = String(img.image ?? '')
     if (!imageUrl || isCopyrightHost(imageUrl)) continue
     const entry: ImageSearchResult = {
@@ -119,29 +135,36 @@ async function duckImageSearch(query: string, maxResults: number): Promise<Image
     if (typeof img.width === 'number') entry.width = img.width
     if (typeof img.height === 'number') entry.height = img.height
     out.push(entry)
+    if (out.length >= maxResults) break
   }
-  return out
+  return out.filter(usableImage)
 }
 
 export async function imageSearch(
   query: string,
   maxResults = 8,
+  signal?: AbortSignal,
 ): Promise<{ images: ImageSearchResult[]; method: string; error?: string }> {
+  signal?.throwIfAborted()
+  query = query.slice(0, 500)
+  maxResults = Number.isFinite(maxResults) ? Math.min(20, Math.max(1, Math.floor(maxResults))) : 8
   const key = process.env.SERPER_API_KEY
   if (key) {
     try {
-      const images = await serperImageSearch(key, query, maxResults)
+      const images = await serperImageSearch(key, query, maxResults, signal)
+      signal?.throwIfAborted()
       if (images && images.length) return { images, method: 'serper' }
     } catch {
-      /* fall back to DuckDuckGo */
+      // Do not submit the query to a second service after cancellation.
+      signal?.throwIfAborted()
     }
   }
   try {
-    const images = await duckImageSearch(query, maxResults)
-    return images.length
-      ? { images, method: 'duckduckgo' }
-      : { images: [], method: 'error', error: 'duckduckgo returned no image results' }
+    const images = await duckImageSearch(query, maxResults, signal)
+    signal?.throwIfAborted()
+    return { images, method: 'duckduckgo' }
   } catch (err) {
+    signal?.throwIfAborted()
     // an unreachable backend must not read as an empty gallery
     return { images: [], method: 'error', error: `duckduckgo: ${String(err)}` }
   }
@@ -159,15 +182,31 @@ export const docxImageSearchTool: AgentTool = {
   name: 'docx_image_search',
   description:
     catalogDescription('image_search') +
-    ' [Backends: DuckDuckGo (free), or Serper when SERPER_API_KEY is set.]',
+    ' [Backends: DuckDuckGo (free), or Serper when SERPER_API_KEY is set. Requires user-edited and approved search terms.]',
   parameters: z.object({ query: z.string(), maxResults: z.number().optional() }).passthrough(),
   parametersJsonSchema: catalogSchema('image_search'),
+  // A read-only dispatch still transmits the query. Ask on every call and
+  // keep the execution guard below for direct calls and unedited approvals.
+  requiresUserInteraction: true,
+  checkPermissions: async (args, context) => {
+    if (!context.sessionId?.trim() || !context.toolCallId?.trim())
+      return { behavior: 'deny', message: 'GRANT_DENIED' }
+    if (typeof args.query !== 'string' || !args.query.trim())
+      return { behavior: 'deny', message: 'query must not be empty' }
+    // Do not allow command-shaped extras to trigger the shell approval cache.
+    if (Object.keys(args).some((key) => key !== 'query' && key !== 'maxResults'))
+      return { behavior: 'deny', message: 'unexpected image search argument' }
+    return { behavior: 'ask' }
+  },
   isReadOnly: () => true,
   isConcurrencySafe: () => true,
-  execute: async (args) => {
+  execute: async (args, context) => {
     const query = String(args.query ?? '').trim()
     if (!query) throw new Error('query must not be empty')
-    const r = await imageSearch(query, Number(args.maxResults) || 8)
+    if (context.userModified !== true || !context.sessionId?.trim() || context.signal?.aborted)
+      throw new Error('GRANT_DENIED')
+    const r = await imageSearch(query, Number(args.maxResults) || 8, context.signal)
+    context.signal?.throwIfAborted()
     if (r.method === 'error') {
       throw new Error(`image search failed (service error, not an empty result — you may retry): ${r.error}`)
     }
@@ -184,14 +223,16 @@ export const docxGenerateImageTool: AgentTool = {
   description:
     catalogDescription('generate_image') +
     ' [NOT AVAILABLE in this build: no image-generation provider is configured. ' +
-    'Do not call or promise it; use docx_image_search for imagery.]',
+    'Do not call or promise it. Do not substitute a network search without separate user consent.]',
   parameters: z.object({ prompt: z.string() }).passthrough(),
   parametersJsonSchema: catalogSchema('generate_image'),
   isReadOnly: () => true,
-  execute: async () => {
+  execute: async (args, context) => {
+    if (context.signal?.aborted) throw new Error('CANCELED')
+    if (!String(args.prompt ?? '').trim()) throw new Error('prompt must not be empty')
     throw new Error(
-      'docx_generate_image is not available in this build (no image-generation provider configured); ' +
-        'use docx_image_search and docx_insert_image instead',
+      'docx_generate_image is not available in this build (no image-generation provider configured). ' +
+        'No image was inserted. Do not substitute a search without separate user consent.',
     )
   },
 }
@@ -199,28 +240,6 @@ export const docxGenerateImageTool: AgentTool = {
 function catalogDescription(name: string): string {
   const def = AGENT_TOOLS.find((t) => t.name === name)
   return def ? String(def.description) : ''
-}
-
-const LANG_DIRECTIVE_ZH =
-  '\n\n用与用户消息相同的语言回复；无法判断用户消息的语言时，用简体中文回复。'
-
-/** single-shot completion via the engine's provider (no tools, plain text reply) */
-async function oneShotCompletion(
-  provider: ILLMProvider,
-  system: string,
-  user: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  const r = await provider.chatStream(
-    [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-    [],
-    () => {},
-    signal,
-  )
-  return r.fullContent ?? ''
 }
 
 export interface WriteDocumentDeps {
@@ -234,13 +253,12 @@ export interface WriteDocumentDeps {
   ) => number | Promise<number>
 }
 
-export function createDocxWriteDocumentTool(deps: WriteDocumentDeps): AgentTool {
+export function createDocxWriteDocumentTool(_deps: WriteDocumentDeps): AgentTool {
   return {
     name: 'docx_write_document',
     description:
       catalogDescription('write_document') +
-      ' [Headless single-shot variant: the fragment is generated in one model call and then landed; ' +
-      'the user does not watch a live draft. Requires the engine provider.]',
+      ' [Requires a live authorized insertion point or explicit whole-document grant.]',
     parameters: z
       .object({
         filePath: z.string(),
@@ -254,47 +272,6 @@ export function createDocxWriteDocumentTool(deps: WriteDocumentDeps): AgentTool 
     parametersJsonSchema: schemaWithFilePath(catalogSchema('write_document'), false),
     isReadOnly: () => false,
     isConcurrencySafe: () => false,
-    execute: async (args, context: ToolContext) => {
-      const provider = deps.getProvider()
-      if (!provider) throw new Error('docx_write_document: no language-model provider is available')
-      const filePath = String(args.filePath ?? '')
-      if (!filePath) throw new Error('docx_write_document: filePath is required')
-      const plan = String(args.plan ?? '').trim()
-      if (!plan) throw new Error('plan must not be empty')
-      const fullPath = resolveDocxPath(filePath, context.workspaceRoot)
-      return withDocumentExecution(fullPath, async () => {
-      const { system, user } = buildDocWriterRequest(
-        {
-          plan,
-          title: args.title === undefined ? undefined : String(args.title),
-          context: args.context === undefined ? undefined : String(args.context),
-          instruction: '',
-        },
-        LANG_DIRECTIVE_ZH,
-      )
-      const raw = await oneShotCompletion(provider, system, user, context.signal)
-      const html = extractFragment(raw)
-      if (!html) {
-        throw new Error(
-          'The writer produced no content; the document is unchanged. Tell the user briefly and offer to try again.',
-        )
-      }
-      const session = await deps.openSession(fullPath, context.workspaceRoot)
-      const replace = args.replaceDocument === true || args.afterBlockIndex === undefined
-      const blocks = await deps.writeGenerated(
-        session.doc,
-        html,
-        replace
-          ? { kind: 'whole' }
-          : { kind: 'after', index: Number(args.afterBlockIndex) },
-      )
-      try {
-        await session.save()
-      } catch (error) {
-        throw new Error(`Document was modified but saving could not be confirmed: ${error instanceof Error ? error.message : String(error)}`)
-      }
-      return `Content written by the system (${blocks} block(s)). Block indexes have changed; use docx_get_context if needed.\nReply with one or two sentences describing what was written; do not paste the content.`
-      }, context.signal)
-    },
+    execute: async (args, context: ToolContext) => runRegistered('write_document',args,context)
   } as AgentTool
 }

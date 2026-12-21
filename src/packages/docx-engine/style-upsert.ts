@@ -1,3 +1,6 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science DW-001: ported from GenOffice 0688a850.
+import type { TabStop } from './types'
 import { PPR_CHILD_ORDER, RPR_CHILD_ORDER, splitXmlChildren } from './generate'
 import { escapeXmlAttr } from './xml-utils'
 
@@ -27,6 +30,8 @@ export interface StyleParaProps {
   spaceAfterTwips?: number | null
   /** line spacing as a multiple (auto) */
   lineSpacing?: number | null
+  lineFixed?: { rule: 'exact' | 'atLeast'; twips: number }
+  tabStops?: TabStop[] | null
   indentLeftTwips?: number | null
   indentRightTwips?: number | null
   /** positive = first-line indent, negative = hanging indent */
@@ -207,7 +212,16 @@ class Children {
   }
 }
 
-const num = (n: number) => String(Math.round(n))
+const num = (n: number) => {
+  if (!Number.isFinite(n)) throw new Error(`Invalid numeric value: ${String(n)}`)
+  return String(Math.round(n))
+}
+
+/** Word's size range is 1..1638 pt (2..3276 half-points); NaN falls back to the minimum. */
+function clampFontSizeHalfPoints(v: number): number {
+  if (Number.isNaN(v)) return 2
+  return Math.min(3276, Math.max(2, Math.round(v)))
+}
 
 function patchRun(children: Children, rp: StyleRunProps): void {
   children.flag('w:b', rp.bold)
@@ -232,7 +246,7 @@ function patchRun(children: Children, rp: StyleRunProps): void {
     )
   }
   if (rp.sizeHalfPoints !== undefined) {
-    const sz = rp.sizeHalfPoints === null ? null : num(rp.sizeHalfPoints)
+    const sz = rp.sizeHalfPoints === null ? null : clampFontSizeHalfPoints(rp.sizeHalfPoints)
     children.set('w:sz', sz === null ? null : `<w:sz w:val="${sz}"/>`)
     children.set('w:szCs', sz === null ? null : `<w:szCs w:val="${sz}"/>`)
   }
@@ -242,10 +256,8 @@ function patchRun(children: Children, rp: StyleRunProps): void {
     Object.assign(fonts, {
       'w:ascii': f,
       'w:hAnsi': f,
-      'w:cs': f,
       'w:asciiTheme': null,
       'w:hAnsiTheme': null,
-      'w:cstheme': null,
     })
   }
   if (rp.eastAsiaFont !== undefined) {
@@ -270,6 +282,10 @@ function patchPara(children: Children, pp: StyleParaProps): void {
   if (pp.lineSpacing !== undefined) {
     spacing['w:line'] = pp.lineSpacing === null ? null : num(pp.lineSpacing * 240)
     spacing['w:lineRule'] = pp.lineSpacing === null ? null : 'auto'
+  }
+  if (pp.lineFixed) {
+    spacing['w:line'] = num(pp.lineFixed.twips)
+    spacing['w:lineRule'] = pp.lineFixed.rule
   }
   if (Object.keys(spacing).length > 0) children.attrs('w:spacing', spacing)
   const ind: Record<string, string | null> = {}
@@ -296,6 +312,19 @@ function patchPara(children: Children, pp: StyleParaProps): void {
       pp.outlineLevel === null ? null : `<w:outlineLvl w:val="${num(pp.outlineLevel - 1)}"/>`,
     )
   }
+  if (pp.tabStops !== undefined) {
+    const stops = pp.tabStops ?? []
+    children.set(
+      'w:tabs',
+      stops.length === 0 ? null : `<w:tabs>${stops.map(tabXml).join('')}</w:tabs>`,
+    )
+  }
+}
+
+function tabXml(ts: TabStop): string {
+  let xml = `<w:tab w:val="${escapeXmlAttr(ts.val)}" w:pos="${num(ts.pos)}"`
+  if (ts.leader && ts.leader !== 'none') xml += ` w:leader="${escapeXmlAttr(ts.leader)}"`
+  return xml + '/>'
 }
 
 /** The w:style element after applying `up` to `existing` (null = create). */

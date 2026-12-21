@@ -1,0 +1,12 @@
+/* GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0. */
+.layout-num.mailings-field > span:first-child {
+  width: auto;
+}
+.mailings-status {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.ribbon-body .rb-pair .mailings-field input {
+  height: 22px;
+}

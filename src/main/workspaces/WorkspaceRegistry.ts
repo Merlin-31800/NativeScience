@@ -4,7 +4,7 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import type { ProjectRecord, WorkspaceCatalog, WorkspaceRecord } from '../../shared/workspaceCatalog'
 import { CatalogStore, isolationSchema, sessionIdSchema, type StoredCatalog } from './catalogStore'
 import { deriveProjectKey } from './projectKey'
-import { legacyPathKey, pathKey } from './routing'
+import { pathKey } from './routing'
 
 type WorkspaceInput = {
   projectId: string
@@ -104,17 +104,10 @@ export class WorkspaceRegistry {
       const isolation = isolationSchema.parse(input.isolation ?? 'local')
       const name = input.name === undefined ? undefined : label(input.name)
       const branch = input.branch === undefined ? undefined : label(input.branch)
-      const digestFor = (key: string) =>
-        createHash('sha256').update(JSON.stringify([project.id, key, name, isolation, branch])).digest('hex')
-      const digest = digestFor(pathKey(path))
-      const legacyDigest = digestFor(legacyPathKey(path))
+      const digest = createHash('sha256').update(JSON.stringify([project.id, pathKey(path), name, isolation, branch])).digest('hex')
       const replay = catalog.workspaces.find(w => w.requestId === requestId)
       if (replay) {
-        const storedDigest = catalog.requestHashes[replay.id]
-        // Dual-read persisted request hashes: hashes written before J2I used the
-        // legacy path formatting; keep accepting them without rewriting storage
-        // so rolling back to an older build remains possible.
-        if (storedDigest !== digest && storedDigest !== legacyDigest) throw new Error('Workspace request conflict')
+        if (catalog.requestHashes[replay.id] !== digest) throw new Error('Workspace request conflict')
         return replay
       }
       active(project)

@@ -22,10 +22,15 @@ export function WordWorkbenchView({ onBackToChat }: { onBackToChat: () => void }
   const [currentPath, setCurrentPath] = useState<string | null>(() => getWordCurrentPath())
   const layoutKey = useLayoutStore(s => s.layoutKey)
   const t = useDesktopText()
+  const pickId = useRef(0)
 
   const open = async (path: string, el: HTMLElement) => {
     const result = await openWordPath(path, el, 'workbench')
-    if (result === 'ready') setCurrentPath(path || null)
+    if (result === 'ready' && containerRef.current === el) {
+      const current = getWordCurrentPath()
+      setCurrentPath(current)
+      if (current && current === path) addRecentWordFile(current)
+    }
     if (result === 'dirty') showToast(t('Save the open Word document before switching documents.'), 'error')
     if (result === 'failed') showToast(t('This Word document could not be opened.'), 'error')
   }
@@ -42,21 +47,30 @@ export function WordWorkbenchView({ onBackToChat }: { onBackToChat: () => void }
     window.addEventListener('nexus-word-file-opened', onOpened)
     return () => {
       window.removeEventListener('nexus-word-file-opened', onOpened)
+      ++pickId.current
       hideWordHost(el)
     }
   }, [layoutKey])
 
   const pickDoc = async () => {
+    const request = ++pickId.current
     try {
       const path = await window.desktop?.pickDocxPath?.()
-      if (path && containerRef.current && useLayoutStore.getState().layoutKey === layoutKey) {
-        addRecentWordFile(path)
+      if (request === pickId.current && path && containerRef.current && useLayoutStore.getState().layoutKey === layoutKey) {
         await open(path, containerRef.current)
       }
     } catch (e) {
       console.error('[WordWorkbenchView] pick docx failed:', e)
     }
   }
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const closed = () => { ++pickId.current; setCurrentPath(null); onBackToChat() }
+    el.addEventListener('word-owner-closed', closed)
+    return () => el.removeEventListener('word-owner-closed', closed)
+  }, [onBackToChat])
 
   const basename = currentPath ? currentPath.replace(/\\/g, '/').split('/').pop() : null
 
@@ -76,6 +90,7 @@ export function WordWorkbenchView({ onBackToChat }: { onBackToChat: () => void }
           type="button"
           data-testid="word-workbench-new-file"
           onClick={() => {
+            ++pickId.current
             if (hasUnsavedWordChanges()) showToast(t('Save the open Word document before switching documents.'), 'error')
             else if (containerRef.current) void open('', containerRef.current)
           }}

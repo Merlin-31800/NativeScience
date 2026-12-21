@@ -1,0 +1,148 @@
+    const dimensions = () => {
+      const pane = document.querySelector('[data-testid="word-pane"]')
+      const chat = document.querySelector(
+        '[data-testid^="composer-drop-"] textarea',
+      )
+      const host = pane?.querySelector('[data-word-host]')
+      const pm = host?.querySelector('.ProseMirror')
+      const doc = window.__aidocs
+      const rect = (el) => {
+        if (
+          !el ||
+          !el.offsetWidth ||
+          !el.offsetHeight ||
+          getComputedStyle(el).visibility !== 'visible'
+        )
+          return
+        const { x, y, width, height } = el.getBoundingClientRect()
+        return { x, y, width, height }
+      }
+      const keys = (q) =>
+        Array.from(document.querySelectorAll(q))
+          .filter(rect)
+          .map((el) => el.dataset.testid)
+      return {
+        paneIds: keys('[data-testid^="pane-pane_"]'),
+        bars: keys('[data-testid^="tabbar-"]'),
+        tabs: keys('[data-testid^="tab-"]:not([data-testid^="tab-favicon-"])'),
+        panes: keys('[data-testid="word-pane"]').length,
+        chat: rect(chat),
+        pane: rect(pane),
+        surface: rect(pm),
+        ribbon: rect(host?.querySelector('.ribbon')),
+        buttons: [...(host?.querySelectorAll('.ribbon button') || [])].filter(
+          rect,
+        ).length,
+        preview: !!document.querySelector(
+          '[data-testid="word-follow-pane"],iframe[src*="wordFollow"]',
+        ),
+        file: doc?.getFilePath?.(),
+        session: doc?.boundSession?.(),
+        dirty: doc?.hasUnsavedChanges?.(),
+        editable: !!(
+          pm?.isContentEditable &&
+          doc?.editor?.isEditable &&
+          doc.editor.view?.dom === pm
+        ),
+        undo: doc?.editor?.can().undo(),
+        alpha: pm?.innerText?.includes('PhaseAlpha112'),
+        beta: pm?.innerText?.includes('PhaseBeta294'),
+        sameInstance: !window.__qaFirstPm || window.__qaFirstPm === pm,
+      }
+    }
+    const poll = async (n) => {
+      const deadline = performance.now() + 13500
+      let last
+      const state = async () => read('(' + dimensions.toString() + ')()')
+      while (performance.now() < deadline) {
+        await wait(80)
+        check()
+        last = await state()
+        if (
+          !last.chat ||
+          !last.surface ||
+          !last.ribbon ||
+          !last.editable ||
+          last.dirty !== false
+        )
+          continue
+        if (!n) {
+          if (!last.file) return last
+          continue
+        }
+        if (
+          last.file !== info.filePath ||
+          !last.session ||
+          !last.alpha ||
+          last.beta !== (n === 2)
+        )
+          continue
+        if (n === 1)
+          await read('window.__qaFirstPm=window.__aidocs.editor.view.dom;true')
+        await wait(220)
+        last = await state()
+        const label = 'version-' + n
+        const image = await wc.capturePage(undefined, { stayHidden: true })
+        assert(!image.isEmpty())
+        fs.writeFileSync(p.join(root, label + '.png'), image.toPNG(), {
+          flag: 'wx',
+        })
+        fs.copyFileSync(
+          info.filePath,
+          p.join(root, label + '.docx'),
+          fs.constants.COPYFILE_EXCL,
+        )
+        fs.writeFileSync(
+          p.join(root, label + '.json'),
+          JSON.stringify({ ...last, at: Date.now() }, null, 2),
+          { flag: 'wx' },
+        )
+        return last
+      }
+      await shot('timeout')
+      throw Error('Timeout revision ' + n + ' ' + JSON.stringify(last))
+    }
+    const blank = fs.existsSync(p.join(root, 'blank-first'))
+    if (blank) {
+      await click(id('desktop-right'))
+      await click(id('new-tab-card-word'))
+      const initial = await poll(0)
+      fs.writeFileSync(
+        p.join(root, 'initial-word.json'),
+        JSON.stringify(initial, null, 2),
+      )
+    }
+    await click('[data-testid^="composer-drop-"] textarea')
+    await wc.insertText(info.prompt)
+    await wait(200)
+    await click('button[title="发送"]')
+    await poll(1)
+    for (let i = 0; i < 90; i++) {
+      if (await read("document.body.innerText.includes('DW001-END')")) break
+      await wait(120)
+    }
+    assert(
+      await read("document.body.innerText.includes('DW001-END')"),
+      'No chat completion',
+    )
+    await poll(2)
+    await click(editor)
+    const state = async () => read('(' + dimensions.toString() + ')()')
+    await key('Z', ['control'])
+    await wait(250)
+    const undone = await state()
+    await shot('undo')
+    await key('Y', ['control'])
+    await wait(250)
+    const redone = await state()
+    await shot('redo')
+    fs.writeFileSync(
+      p.join(root, 'history.json'),
+      JSON.stringify({ undone, redone }, null, 2),
+      { flag: 'wx' },
+    )
+    return { versions: 2 }
+  } catch (e) {
+    throw e
+  }
+}

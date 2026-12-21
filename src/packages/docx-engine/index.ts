@@ -1,4 +1,11 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0. Modified by Native Science for DW-001 DOCX integrity.
+export { patchAlignedText, patchAlignedSizes } from './anchored-text'
+export { unsafeRoundtrip } from './package-integrity'
 export * from './types'
+export { runPictureAltOf, setDrawingAltText, runPictureSizeChanged } from './picture-alt'
+export { relSizeTwips, type RelSize } from './relative-size'
+export * from './table-grid'
+export { clearTableStyleXml, patchTableBorders, generateTableWithLayout, copiedCellFlowXml } from './table-borders'
 export { deobfuscateOdttf, isSfnt, parseFontTable, readEmbeddedFonts } from './font-table'
 export { decodeEntities } from './parse-xml-text'
 export { sdtCheckboxGlyphs, sdtCheckboxIsChecked } from './checkbox-control'
@@ -97,6 +104,7 @@ export {
   readSections,
   readSectionSettings,
   sectionSettingsFromXml,
+  gutterSide,
   notePropsFromXml,
   xmlFlagOn,
 } from './section'
@@ -141,9 +149,19 @@ export {
   bulletMarkerScale,
   computeListMarkerInfos,
   computeListMarkers,
+  computeListNumberSites,
+  paragraphNumberText,
+  type ListNumberSite,
+  type ParagraphNumberContext,
   customEnumItems,
   formatNumber,
   markerTabAdvance,
   type ListItemRef,
   type ListMarkerInfo,
 } from './list-markers'
+
+export * from './media-reduce'
+export { readDocxProperties, setDocxProperties, type DocumentProperties, type PropertyChanges } from './doc-properties'
+
+export * from './revision-xml'
+export { patchTextboxRevisions } from './generate'

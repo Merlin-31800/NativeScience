@@ -1,22 +1,19 @@
-"""Secret redaction for sidecar logs and events.
-
-Thin adapter over :mod:`nexus_browser_service.secret_redaction`; the canonical
-rules live in one place so browser logs share the same coverage as the rest of
-the repository while keeping the legacy ``***`` placeholder and line-wide
-header masking behavior.
-"""
+"""Secret redaction for sidecar logs and events."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
-
-from .secret_redaction import redact_secrets
 
 REDACTED = "***"
 
-# Preserve the historical browser-adapter behavior: very short literal secrets
-# (< 4 chars) are ignored to avoid mangling ordinary log text.
-_MIN_LITERAL_SECRET_LEN = 4
+_AUTH_HEADER_RE = re.compile(r"(?i)\b(authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]+")
+_SECRET_PAIR_RE = re.compile(
+    r"(?i)\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|token|password|passwd|secret)\b"
+    r"\s*[:=]\s*([^\s,;]+)"
+)
+_SK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
+_BEARER_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._-]{8,}")
 
 
 def redact(text: str, secrets: Iterable[str] | None = None) -> str:
@@ -24,24 +21,19 @@ def redact(text: str, secrets: Iterable[str] | None = None) -> str:
 
     ``secrets`` should contain the actual API key loaded from config; it is
     replaced verbatim before pattern-based masking so values without a
-    recognizable prefix are still removed. Existing Authorization/Cookie/
-    Set-Cookie header masking keeps the legacy ``Header= ***`` whole-line form.
+    recognizable prefix are still removed.
     """
 
     if not text:
         return text
 
-    literal_secrets = [
-        secret
-        for secret in (secrets or ())
-        if isinstance(secret, str) and len(secret) >= _MIN_LITERAL_SECRET_LEN
-    ]
-    return redact_secrets(
-        text,
-        placeholder=REDACTED,
-        key_placeholder=REDACTED,
-        token_placeholder=REDACTED,
-        extra_secrets=literal_secrets,
-        consume_authorization_scheme=True,
-        consume_header_lines=True,
-    )
+    out = text
+    for secret in secrets or ():
+        if secret and len(secret) >= 4:
+            out = out.replace(secret, REDACTED)
+
+    out = _AUTH_HEADER_RE.sub(lambda match: f"{match.group(1)}= {REDACTED}", out)
+    out = _SECRET_PAIR_RE.sub(lambda match: f"{match.group(1)}={REDACTED}", out)
+    out = _SK_RE.sub(REDACTED, out)
+    out = _BEARER_RE.sub(f"Bearer {REDACTED}", out)
+    return out

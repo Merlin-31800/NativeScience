@@ -103,12 +103,29 @@ export function GlassBackdrop(props: ViewProps) {
 }
 
 const icons = {
+  copy: "M9 9h12v12H9zM5 15H3V3h12v2",
+  panel: "M3 5h18v14H3zM15 5v14",
+  history: "M3 5v6h6M3 11a9 9 0 1 1 2 7M12 7v5l3 2",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
+  settings:
+    "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 4l1-2h4l1 2 3 2 2 .1 2 4-1.6 1v3l1 1-2 4h-2l-3 1-1 2h-4l-1-2-3-1H4l-2-4 1-1v-3L2 10l2-4h2z",
+  file: "M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4",
+  read: "M2 12Q12 -2 22 12Q12 26 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  edit: "M4 16 16 4l4 4L8 20H4zM13 7l4 4",
+  terminal: "M4 5h16v14H4zM7 9l3 3-3 3M13 15h4",
+  search: "M16.5 10a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0ZM15 15l6 6",
+  tool: "M4 8h7M16 8h4M4 16h3M12 16h8M11 6h5v4h-5zM7 14h5v4H7z",
+  right: "M9 6l6 6-6 6",
+  tick: "M4 12l5 5L20 6",
+  tree: "M5 4v13h5M5 8h5M11 5h9v6h-9zM11 14h9v6h-9z",
   shield: "M12 2.5 20 6v5c0 5-3 8.5-8 10.5C7 19.5 4 16 4 11V6Z",
   sun: "M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0",
   moon: "M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z",
   menu: "M3 8.5h18M3 15.5h18",
   write:
     "M12 4H9a7 7 0 0 0-7 7v3a7 7 0 0 0 7 7h5a7 7 0 0 0 7-7v-1 M11 9l7-7a2.1 2.1 0 0 1 3 3l-7 7-4 1z",
+  refresh: "M20 11a8 8 0 1 0-2 6M20 4v7h-7",
+  model: "M12 2v20M2 12h20M5 5l14 14M5 19 19 5M8 3l8 18M3 16l18-8M3 8l18 8M8 21l8-18",
   more: "M4 12h.1M12 12h.1M20 12h.1",
   plus: "M3 12h18M12 3v18",
   clip: "M20.5 11.5 12 20a6 6 0 0 1-8.5-8.5l9.3-9.3a4 4 0 0 1 5.7 5.7l-9.3 9.3a2 2 0 1 1-2.8-2.8l8.2-8.2",
@@ -253,12 +270,18 @@ export function Glass({
   style,
   testID,
   variant = "button",
+  focused = false,
+  edge = false,
+  toolbar = false,
   multiline = false,
 }: React.PropsWithChildren<{
   style?: StyleProp<ViewStyle>;
   testID?: string;
   variant?: Variant;
   multiline?: boolean;
+  focused?: boolean;
+  edge?: boolean;
+  toolbar?: boolean;
 }>) {
   const { dark, solid } = useContext(GlassContext);
   const reduced = useReducedMotion();
@@ -294,7 +317,9 @@ export function Glass({
   const shape = {
     borderRadius:
       variant === "composer"
-        ? radius
+        ? toolbar
+          ? 15
+          : radius
         : (layout?.borderRadius ?? (variant === "drawer" ? 0 : 28)),
     borderTopLeftRadius: layout?.borderTopLeftRadius,
     borderTopRightRadius: layout?.borderTopRightRadius,
@@ -305,6 +330,13 @@ export function Glass({
     borderWidth: 0.5,
     borderColor: dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
   };
+  if (edge && Platform.OS === "web") {
+    return (
+      <View testID={testID} style={[style, { backgroundColor: dark ? "#181B1A" : "#fff" }]}>
+        {children}
+      </View>
+    );
+  }
   if (LiquidGlass) {
     // Keep the native contentView and its input mounted across preference
     // changes. UIKit supplies refraction, edge highlights and touch feedback.
@@ -334,11 +366,11 @@ export function Glass({
       ? "transparent"
       : dark
         ? panel
-          ? "rgba(30,32,38,0.86)"
-          : "rgba(34,36,42,0.68)"
+          ? "rgba(20,23,22,0.96)"
+          : "rgba(30,33,32,0.87)"
         : panel
-          ? "rgba(255,255,255,0.84)"
-          : "rgba(255,255,255,0.72)";
+          ? "rgba(250,250,250,0.96)"
+          : "rgba(250,250,250,0.88)";
   return (
     <View testID={testID} style={[!panel && s.row, style]}>
       <Animated.View
@@ -358,7 +390,43 @@ export function Glass({
                   ...webFilter(blur, saturation),
                   backgroundColor,
                   ...(variant !== "voice" && border),
-                  boxShadow: `${shadow}, ${highlight}`,
+                  ...(variant === "voice"
+                    ? { boxShadow: shadow }
+                    : {
+                        backgroundImage:
+                          variant === "composer" || variant === "drawer"
+                            ? "linear-gradient(160deg, rgba(255,255,255,.006), transparent 55%)"
+                            : dark
+                              ? "linear-gradient(155deg, rgba(192,215,255,.16), rgba(156,173,215,.02) 42%, rgba(155,192,239,.07) 85%, rgba(232,246,255,.13))"
+                              : "linear-gradient(150deg, rgba(255,255,255,.82), rgba(229,241,253,.17) 44%, rgba(189,212,243,.15) 75%, rgba(255,255,255,.66))",
+                        ...(variant === "composer" && !reduced
+                          ? {
+                              transitionProperty: "border-color",
+                              transitionDuration: "200ms",
+                              transitionTimingFunction: "ease-in-out",
+                            }
+                          : {}),
+                        borderColor: focused
+                          ? dark
+                            ? "rgba(250,250,250,.12)"
+                            : "rgba(26,26,30,.18)"
+                          : variant === "composer"
+                            ? dark
+                              ? "rgba(250,250,250,.055)"
+                              : "rgba(26,26,30,.08)"
+                            : dark
+                              ? "rgba(210,228,255,.20)"
+                              : "rgba(160,181,208,.34)",
+                        boxShadow:
+                          variant === "composer" || variant === "drawer"
+                            ? "0 1px 4px rgba(0,0,0,.045), inset 0 1px rgba(255,255,255,.035)"
+                            : shadow +
+                              ", " +
+                              highlight +
+                              (dark
+                                ? ", inset 1px 1px 2px rgba(238,246,255,.18), inset -1px -2px 3px rgba(170,201,255,.10)"
+                                : ", inset 2px 2px 3px rgba(255,255,255,.98), inset -1px -2px 3px rgba(145,170,207,.19), inset 0 -1px 1px white"),
+                      }),
                 }
               : { boxShadow: shadow },
         ]}

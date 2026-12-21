@@ -32,12 +32,14 @@ export function ResizeHandle({
   direction,
   index,
   sizes,
+  minPixels = 0,
   onPreview,
   onCommit
 }: {
   direction: 'horizontal' | 'vertical'
   index: number
   sizes: number[]
+  minPixels?: number
   onPreview: (sizes: number[]) => void
   onCommit: (sizes: number[]) => void
 }) {
@@ -88,7 +90,7 @@ export function ResizeHandle({
         const d = drag.current
         if (!d) return
         const delta = ((horizontal ? e.clientX : e.clientY) - d.start) / d.containerSize
-        d.latest = applyResizePair(d.base, index, delta)
+        d.latest = applyResizePair(d.base, index, delta, Math.max(0.1, minPixels / d.containerSize))
         onPreview(d.latest)
       }}
       onPointerUp={(e) => {

@@ -31,6 +31,7 @@ const BOOT_SESSION_ID = '__boot__'
 
 // Only failed writes need a memory copy. A quota/permission failure must not
 // leave the previous workspace's tree in the next workspace.
+export const closeGuards = new Map<string, () => boolean>()
 const unsaved = new Map<string, string>()
 
 function readValue(name: string): string | null {
@@ -113,6 +114,7 @@ export function validatePersisted(raw: unknown): ValidatedPersistedLayout | null
 // ─── Store ──────────────────────────────────────────────────
 
 interface LayoutStoreState extends LayoutState {
+  maximized: string | null
   hydrated: boolean
   workspaceId: string | null
   layoutKey: string
@@ -142,7 +144,7 @@ interface LayoutStoreState extends LayoutState {
 }
 
 let idCounter = 0
-const ids: LayoutIds = {
+export const ids: LayoutIds = {
   tab: () => `tab_${++idCounter}_${Math.random().toString(36).slice(2, 8)}`,
   pane: () => `pane_${++idCounter}_${Math.random().toString(36).slice(2, 8)}`,
   group: () => `grp_${++idCounter}_${Math.random().toString(36).slice(2, 8)}`
@@ -156,6 +158,7 @@ export const useLayoutStore = create<LayoutStoreState>()(
   persist(
     (set, get) => ({
       ...initialState(),
+      maximized: null,
       hydrated: false,
       workspaceId: null,
       layoutKey: LAYOUT_PERSIST_KEY,
@@ -201,16 +204,18 @@ export const useLayoutStore = create<LayoutStoreState>()(
       },
 
       closeTab(tabId) {
+        if (closeGuards.get(tabId)?.() === false) return false
         const next = closeTabInLayout(get(), tabId)
         if (!next) return false
-        set(next)
+        set({ ...next, maximized: findPaneById(next.layout.root,get().maximized ?? '') ? get().maximized : null })
         return true
       },
 
       closePane(paneId) {
+        if (findPaneById(get().layout.root,paneId)?.tabs.some(t => closeGuards.get(t.tabId)?.() === false)) return false
         const next = closePaneInLayout(get(), paneId)
         if (!next) return false
-        set(next)
+        set({ ...next, maximized: get().maximized === paneId ? null : get().maximized })
         return true
       },
 
@@ -374,7 +379,7 @@ export function switchWorkspaceLayout(
   }
   if (same && layout === current.layout) return
   useLayoutStore.persist.setOptions({ name: layoutKey })
-  useLayoutStore.setState({ layoutKey, workspaceId, layout, sizesByGroupId: next.sizesByGroupId })
+  useLayoutStore.setState({ layoutKey, workspaceId, maximized: null, layout, sizesByGroupId: next.sizesByGroupId })
 }
 
 function replaceTabsInPane(

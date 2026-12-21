@@ -1,6 +1,9 @@
 import { useI18n } from './index'
 
 const zh = {
+  'Expand current pane': '放大当前窗格', 'Restore layout': '还原布局',
+  'Open right pane': '打开右侧窗格', 'Add third column': '打开第三列',
+  'Side chat': '侧边聊天', 'Images': '图片', 'Web page': '网页', 'Terminal': '终端',
   'Workspace files': '工作区文件',
   'Git changes': 'Git 变更',
   'Recent workspace conversations': '工作区最近会话',

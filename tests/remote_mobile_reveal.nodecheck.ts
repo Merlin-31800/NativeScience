@@ -43,6 +43,8 @@ vi.mock("../apps/mobile/node_modules/react-native/index.js", () => ({
     },
   },
 }));
+vi.mock("../apps/mobile/src/Glass",()=>({Icon:()=>null}));
+vi.mock("../apps/mobile/src/GlassModal",()=>({GlassModal:({children}:{children:(close:()=>void)=>unknown})=>children(vi.fn())}));
 vi.mock("../apps/mobile/src/Typography", () => ({
   Text: mobile.rn.Text,
   typography: () => ({}),
@@ -238,10 +240,13 @@ it("keeps the live card expanded across completion; collapses only successful gr
   await m.render([complete("alpha"), complete("beta")]);
   expect(m.mount.textContent).toContain("stdout alpha");
   const failed = { ...tool("failed"), status: "error" as const };
-  await m.render([complete("one"), complete("two"), failed, tool("active")], {
+  const completed=["one","two","three","four","five","six"].map(name=>complete(name));
+  await m.render(completed.slice(0,5),{id:"short"});
+  expect(m.mount.querySelectorAll('[data-testid^="tool-"]')).toHaveLength(5);
+  await m.render([...completed, failed, tool("active")], {
     id: "next",
   });
-  expect(m.mount.textContent).toContain("已完成 2 项操作");
+  expect(m.mount.textContent).toContain("已完成 6 项操作");
   expect(m.mount.textContent).toContain("失败");
   expect(m.mount.textContent).toContain("执行中");
   expect(m.mount.textContent).not.toContain("stdout one");
@@ -327,7 +332,7 @@ it("reuses the stable head while text streams and parses the original whole docu
 
 it("stays on the current tool when an earlier successful group is folded, replacing only its own live output", async () => {
   const m = mount();
-  const folded = [complete("old1"), complete("old2")];
+  const folded = Array.from({length:6},(_,i)=>complete("old"+(i+1)));
   const running = { ...tool("running"), liveOutput: "progress 10%" };
   await m.render([...folded, running]);
   const toggle = m.mount.querySelector<HTMLElement>(

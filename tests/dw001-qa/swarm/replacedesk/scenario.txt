@@ -1,0 +1,73 @@
+assert.deepEqual(selected.pm,[31,19])
+const old='甲组：反应时间为 24 ms。乙组：反应时间为 24 ms。（复测）'
+const updated=old.replace('乙组：反应','乙组：响应')
+assert.equal(selected.text,old)
+const count=()=>fs.readFileSync(p.join(root,'main.jsonl'),'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.event==='replace-model').length
+await click('button.ai-entry')
+await click('.ai-composer textarea')
+await key('Tab',['shift'])
+await key('Home')
+
+assert.equal(await read("document.querySelector('.ai-composer select').value"),'suggest')
+await click('.ai-composer textarea')
+await key('A',['control'])
+await wc.insertText('把选中句子中的反应改为响应，其他内容不变。')
+for(let i=0;i<40;i++){
+  if(await read('document.querySelector(".ai-composer textarea").value')==='把选中句子中的反应改为响应，其他内容不变。')break
+  await wait(50)
+}
+assert.equal(await read('document.querySelector(".ai-composer textarea").value'),'把选中句子中的反应改为响应，其他内容不变。')
+await shot('draft')
+const start='.dw-writing-start'
+await click(start)
+for(let n=0;n<50&&!await read('!!document.querySelector("dialog.dw-writing-confirm[open]")');n++)await wait(50)
+const preview=(await record('preview')).dialog
+assert(preview,'approval missing')
+assert(preview.includes(selected.dom)&&preview.includes('反应改为响应'))
+assert(!preview.includes('甲组')&&!preview.includes('乙组'))
+await click('dialog .ai-ask-cancel')
+assert.equal(count(),0)
+const stable=s=>{
+  assert.equal(s.text,old)
+  assert.equal(s.hash,selected.hash)
+  assert(!s.dirty&&!s.undo&&!s.redo)
+}
+stable(await record('cancel'))
+for(const decision of ['discard','send']){
+  await click(start)
+  await click('dialog .ai-ask-confirm')
+  for(let i=0;i<60&&!await read("!!document.querySelector('.dw-proposal')");i++)await wait(50)
+  await shot('proposal-'+decision)
+  const diff=await read("document.querySelector('.dw-proposal')?.innerText")
+  assert(diff&&diff.includes('响应时间为')&&diff.includes('反应时间为'),String(diff))
+  stable(await record('proposal-'+decision))
+  await click('.dw-proposal .ai-queue-'+decision)
+  const state=await record(decision)
+  if(decision==='discard'){
+    stable(state)
+    assert.equal(count(),1)
+  }else{
+    assert.equal(state.text,updated)
+    assert(state.undo&&state.dirty&&!state.redo)
+    assert.equal(state.hash,selected.hash)
+    assert.equal(count(),2)
+  }
+}
+await click(editor)
+for(const k of ['Z','Y','S']){
+  await record('before'+k)
+  await key(k,['control'])
+  for(let n=0;n<130;n++){
+    await wait(25)
+    if(await read('window.__aidocs.hasUnsavedChanges()')===(k==='Y'))break
+  }
+  await read('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+  const s=await record(k)
+  assert.equal(s.text,k==='Z'?old:updated)
+  assert.equal(s.dirty,k==='Y')
+  assert.equal(s.hash===selected.hash,k!=='S')
+  if(k==='Z')assert(s.redo&&!s.undo)
+  if(k==='Y')assert(!s.redo&&s.undo)
+  await shot(k)
+}
+return {trace,preview}

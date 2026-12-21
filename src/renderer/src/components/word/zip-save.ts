@@ -1,8 +1,8 @@
 /**
  * DEFLATE compression is CPU-heavy: run the zip splice in the main process so
  * saving a large document never freezes the renderer (typing keeps working).
- * Falls back to the local engine call when the bridge is missing or fails —
- * both paths run the same engine code and produce identical bytes.
+ * Native Science DW-001, 2026-12-20. Use local serialization only in a host
+ * without the bridge. Preserve an explicit refusal from the engine.
  */
 import {
   saveDocx,
@@ -28,13 +28,9 @@ export async function zipDocxBytes(
     }
   ).desktop
   if (bridge?.zipSave) {
-    try {
-      const res = await bridge.zipSave({ parsed, finalBlocks, options })
-      if (res.ok && res.data) return new Uint8Array(res.data)
-      if (!res.ok) throw new Error(res.error ?? 'docs:zip-save failed')
-    } catch {
-      // structured-clone limits or a missing handler: recompute in-process
-    }
+    const res = await bridge.zipSave({ parsed, finalBlocks, options })
+    if (res.ok && res.data) return new Uint8Array(res.data)
+    throw new Error(res.error ?? 'docs:zip-save failed')
   }
   return saveDocx(parsed, finalBlocks, options)
 }

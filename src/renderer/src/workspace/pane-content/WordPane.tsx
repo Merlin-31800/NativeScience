@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, FilePlus2 } from 'lucide-react'
-import { hasUnsavedWordChanges, hideWordHost, openWordPath, type WordOpenResult } from '../wordHost'
+import { activeWordTab, getWordCurrentPath, ownsWordDocument, hasUnsavedWordChanges, hideWordHost, openWordPath, requestWordTabClose, type WordOpenResult } from '../wordHost'
 import { useLinkageStore } from '../linkage-store'
-import { useLayoutStore } from '../layout-store'
+import { closeGuards, useLayoutStore } from '../layout-store'
 import { addRecentWordFile } from '../../components/word/persistence'
 import { basenameOf } from './paths'
 import type { TabContentProps } from '../tab-registry'
-import { collectAllPanes, visibleWordTab, type TabTarget } from '../layout-model'
+import { collectAllPanes, type TabTarget } from '../layout-model'
 import { useDesktopText } from '../../i18n/desktop'
 import { showToast } from '../../components/word/components/toast-bus'
 
@@ -23,9 +23,26 @@ export function WordPane({ target, active, tabId }: TabContentProps<Extract<TabT
   const clearUpdated = useLinkageStore((s) => s.clearUpdated)
   const retargetTab = useLayoutStore((s) => s.retargetTab)
   const layoutKey = useLayoutStore(s => s.layoutKey)
-  const ownsHost = useLayoutStore(s => visibleWordTab(s.layout)?.tabId === tabId)
+  const ownsHost = useLayoutStore(s => !!tabId && activeWordTab(s)?.tabId === tabId)
   const [status, setStatus] = useState<WordOpenResult>('cancelled')
   const t = useDesktopText()
+  const pickId = useRef(0)
+
+  useEffect(() => {
+    if (!tabId) return
+    const check = () => {
+      if (!ownsWordDocument(tabId) || !hasUnsavedWordChanges()) return true
+      // Cancel this synchronous close. The prompt retries only its original
+      // tab after the editor has released the verified document.
+      if (requestWordTabClose(tabId)) return false
+      showToast(t('Save the open Word document before switching documents.'), 'error')
+      return false
+    }
+    closeGuards.set(tabId, check)
+    return () => {
+      if (closeGuards.get(tabId) === check) closeGuards.delete(tabId)
+    }
+  }, [tabId, t])
 
   useEffect(() => {
     const el = containerRef.current
@@ -35,9 +52,13 @@ export function WordPane({ target, active, tabId }: TabContentProps<Extract<TabT
     void openWordPath(target.path, el, tabId ?? target.path).then(result => {
       if (cancelled) return
       setStatus(result)
-      if (result === 'ready') clearUpdated(target.path)
+      if (result === 'ready') {
+        clearUpdated(target.path)
+        if (target.path && getWordCurrentPath() === target.path) addRecentWordFile(target.path)
+      }
     })
     return () => {
+      ++pickId.current
       cancelled = true
       hideWordHost(el)
     }
@@ -63,19 +84,20 @@ export function WordPane({ target, active, tabId }: TabContentProps<Extract<TabT
   }, [tabId, target.path, registerWordTab, unregisterWordTab])
 
   const switchDoc = (path: string) => {
+    ++pickId.current
     if (hasUnsavedWordChanges()) {
       showToast(t('Save the open Word document before switching documents.'), 'error')
       return
     }
-    if (path) addRecentWordFile(path)
     // 本 tab 原位换成新文档(retarget 驱动 effect 重新打开)
     retargetTab(tabId ?? '', { kind: 'word', path })
   }
 
   const pickDoc = async () => {
+    const request = ++pickId.current
     try {
       const path = await window.desktop?.pickDocxPath?.()
-      if (path && layoutKey === useLayoutStore.getState().layoutKey && containerRef.current) switchDoc(path)
+      if (request === pickId.current && path && layoutKey === useLayoutStore.getState().layoutKey && containerRef.current) switchDoc(path)
     } catch (e) {
       console.error('[WordPane] pick docx failed:', e)
     }

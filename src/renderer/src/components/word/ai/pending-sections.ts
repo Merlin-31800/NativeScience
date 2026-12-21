@@ -1,7 +1,62 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science DW-001: section handling adapted from 0688a850.
 import type { Editor } from '@tiptap/core'
 import type { Node as PmDocNode } from '@tiptap/pm/model'
 import type { SectionInfo } from '@genoffice/docx-engine'
 import { markDocSeen } from './tools'
+
+// A section list queries every block in turn. Cache a single walk per immutable
+// ProseMirror document, invalidating it when unsaved section boundaries change.
+type Boundary = Pick<SectionInfo, 'lastBlockIndex' | 'pendingBreak' | 'sectPrXml'>
+const pendingOwners = new WeakMap<PmDocNode, { boundaries: Boundary[]; owners: number[] }>()
+
+function ownersOf(doc: PmDocNode, sections: SectionInfo[]): number[] {
+  const cached = pendingOwners.get(doc)
+  if (
+    cached &&
+    cached.boundaries.length === sections.length &&
+    cached.boundaries.every((prev, i) => {
+      const sec = sections[i]!
+      return (
+        prev.lastBlockIndex === sec.lastBlockIndex &&
+        prev.pendingBreak === sec.pendingBreak &&
+        prev.sectPrXml === sec.sectPrXml
+      )
+    })
+  )
+    return cached.owners
+
+  const boundaries = sections.map(({ lastBlockIndex, pendingBreak, sectPrXml }) => ({
+    lastBlockIndex,
+    pendingBreak,
+    sectPrXml,
+  }))
+  const owners: number[] = []
+  let owner = 0
+  let floor = 0
+  doc.forEach((node) => {
+    const { docxIndex, genXml } = node.attrs
+    if (docxIndex != null) {
+      const index = sections.findIndex((s) => docxIndex <= s.lastBlockIndex)
+      owner = Math.max(index < 0 ? sections.length - 1 : index, floor)
+    }
+    owners.push(owner)
+    // The break belongs to the earlier section. The next block may share
+    // the preceding block's docxIndex when a paragraph was split with Enter.
+    if (
+      docxIndex == null &&
+      sections[owner]?.pendingBreak &&
+      typeof genXml === 'string' &&
+      genXml.includes('<w:sectPr') &&
+      genXml.includes(sections[owner]!.sectPrXml)
+    ) {
+      owner = Math.min(owner + 1, sections.length - 1)
+      floor = owner
+    }
+  })
+  pendingOwners.set(doc, { boundaries, owners })
+  return owners
+}
 
 /**
  * Section owning a top-level block. Blocks are mapped by the docxIndex of the
@@ -14,25 +69,16 @@ export function sectionIndexAtBlock(
   sections: SectionInfo[],
   topIndex: number,
 ): number {
-  if (sections.length === 0) return 0
-  let docxIndex: number | null = null
-  for (let i = Math.min(topIndex, pmDoc.childCount - 1); i >= 0; i--) {
-    const node = pmDoc.child(i)
-    const di = node.attrs?.docxIndex as number | null | undefined
-    if (di !== null && di !== undefined) {
-      docxIndex = di
-      break
-    }
-    const genXml = node.attrs?.genXml
-    if (i < topIndex && typeof genXml === 'string' && genXml.includes('<w:sectPr')) {
-      const pending = sectionIndexAtBlock(pmDoc, sections, i)
-      if (sections[pending]?.pendingBreak && genXml.includes(sections[pending]!.sectPrXml)) {
-        return Math.min(pending + 1, sections.length - 1)
-      }
-    }
+  const at = Math.min(topIndex, pmDoc.childCount - 1)
+  if (at < 0 || !sections.length) return 0
+  if (sections.some((s) => s.pendingBreak)) return ownersOf(pmDoc, sections)[at] ?? 0
+  for (let i = at; i >= 0; i--) {
+    const { docxIndex } = pmDoc.child(i).attrs
+    if (docxIndex == null) continue
+    const index = sections.findIndex((s) => docxIndex <= s.lastBlockIndex)
+    return index < 0 ? sections.length - 1 : index
   }
-  const s = docxIndex === null ? 0 : sections.findIndex((sec) => docxIndex! <= sec.lastBlockIndex)
-  return s >= 0 ? s : sections.length - 1
+  return 0
 }
 
 /**

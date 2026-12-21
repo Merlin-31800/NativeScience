@@ -1,0 +1,132 @@
+// Extra steps injected into the pinned offscreen mapflow scenario after the root expands.
+const dims = () =>
+  read(
+    "(()=>{const el=document.querySelector('.ai-mindmap-canvas svg');return [el.width.baseVal.value,el.height.baseVal.value]})()",
+  );
+const transform = () =>
+  read("document.querySelector('.ai-mindmap-canvas').style.transform");
+const action = (i) => ".ai-mindmap-actions button:nth-child(" + i + ")";
+const vertical = await dims();
+const branch = '.ai-mindmap-node[aria-label="数值"] .ai-mindmap-toggle';
+await node(branch);
+assert.equal(await count(), 3);
+assert.equal(
+  await read(
+    "document.querySelector('.ai-mindmap-node.collapsed .ai-mindmap-toggle').textContent",
+  ),
+  "+2",
+);
+assert(
+  await read(
+    "!!document.querySelector('.ai-mindmap-node[aria-label=\"单位 ms\"]')",
+  ),
+);
+await node(branch);
+assert.equal(await count(), 5);
+assert.deepEqual(await dims(), vertical);
+await node(action(1));
+const horizontal = await dims();
+assert(horizontal[0] > vertical[0] && horizontal[1] < vertical[1]);
+const center = await read(
+  "(()=>{const e=document.querySelector('.ai-mindmap-viewport'),r=e.getBoundingClientRect();for(let y=Math.ceil(r.bottom)-35;y>r.top+5;y-=7)for(let x=Math.ceil(r.left)+12;x<r.right-40;x+=11){const target=document.elementFromPoint(x,y);if(e.contains(target)&&!target.closest('.ai-mindmap-node'))return {x,y,hit:true}}return {hit:false}})()",
+);
+assert(center.hit, JSON.stringify(center));
+const { x, y } = center;
+const initial = await transform();
+wc.sendInputEvent({ type: "mouseMove", x, y });
+wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+await wait(60);
+wc.sendInputEvent({
+  type: "mouseMove",
+  x: x + 25,
+  y: y + 13,
+  modifiers: ["leftButton"],
+});
+await wait(100);
+wc.sendInputEvent({
+  type: "mouseUp",
+  x: x + 25,
+  y: y + 13,
+  button: "left",
+  clickCount: 1,
+});
+const dragged = await transform();
+assert.notEqual(dragged, initial);
+wc.sendInputEvent({
+  type: "mouseWheel",
+  x,
+  y,
+  deltaY: 120,
+  deltaX: 0,
+  modifiers: ["control"],
+});
+await wait(200);
+const zoomed = await transform();
+assert(!zoomed.includes("scale(1)"), zoomed);
+await node(action(2));
+assert((await transform()).endsWith("scale(1)"));
+await shot("horizontal");
+// Do not relax the desktop download guard. Observe filenames before it cancels
+// the native dialog. Capture generated Blob bytes before Chromium revokes their URLs.
+const downloads = [];
+const observe = (_, item) =>
+  downloads.push({
+    name: item.getFilename(),
+    type: item.getMimeType(),
+    blob: item.getURL().startsWith("blob:"),
+  });
+wc.session.prependListener("will-download", observe);
+await read(`(()=>{
+ const original=URL.createObjectURL
+ const blobs=[]
+ URL.createObjectURL=function(blob){
+   const result=original.call(this,blob)
+   if(blob instanceof Blob && ['image/svg+xml','image/png'].includes(blob.type.split(';')[0]) && blob.size<2000000) blobs.push(blob)
+   return result
+ }
+ window.__readMapExports=async()=>{
+   URL.createObjectURL=original
+   delete window.__readMapExports
+   return Promise.all(blobs.map(blob=>new Promise((resolve,reject)=>{
+     const reader=new FileReader()
+     reader.onload=()=>resolve(reader.result)
+     reader.onerror=reject
+     reader.readAsDataURL(blob)
+   })))
+ }
+})()`);
+await node(action(4));
+await node(action(3));
+for (let i = 0; i < 50 && downloads.length < 2; i++) await wait(50);
+wc.session.removeListener("will-download", observe);
+const files = await read("window.__readMapExports()");
+assert.equal(
+  files.length,
+  3,
+  JSON.stringify({ downloads, count: files.length }),
+);
+const [svg, raster, png] = files.map((s) =>
+  Buffer.from(s.split(",")[1], "base64"),
+);
+assert(svg.equals(raster));
+assert.equal(png.toString("hex", 0, 8), "89504e470d0a1a0a");
+assert.deepEqual(
+  [png.readUInt32BE(16), png.readUInt32BE(20)],
+  horizontal.map((x) => 2 * x),
+);
+assert.deepEqual(
+  downloads.map((d) => d.name),
+  ["mindmap.svg", "mindmap.png"],
+);
+assert(downloads.every((d) => d.blob));
+fs.writeFileSync(p.join(root, "observed.svg"), svg, { flag: "wx" });
+fs.writeFileSync(p.join(root, "observed.png"), png, { flag: "wx" });
+fs.writeFileSync(
+  p.join(root, "interaction.json"),
+  JSON.stringify({ downloads, vertical, horizontal, initial, dragged, zoomed }),
+  { flag: "wx" },
+);
+await node(action(1));
+await node(action(2));
+assert.deepEqual(await dims(), vertical);
+await shot("vertical");

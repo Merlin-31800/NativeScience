@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { filterOverrides, git, repository, worktrees } from './worktreeGit'
 
@@ -147,113 +147,47 @@ export class WorktreeService {
     await git(root, ['check-ref-format', 'refs/heads/' + branch])
     if (base !== 'HEAD') await git(root, ['check-ref-format', 'refs/heads/' + base])
 
-    const createdDirs: string[] = []
-    let destinationExisted = false
-    let addedWorktree = false
-    let markerPath: string | undefined
-    let markerWritten = false
-    let ownerPath: string | undefined
-    let ownerTempPath: string | undefined
-    let ownerWritten = false
-    try {
-      for (const dir of [dirname(storage), storage]) {
-        const existed = Boolean(await optional(lstat(dir)))
-        await mkdir(dir, { recursive: true })
-        if (!existed) createdDirs.push(dir)
-        if (!(await lstat(dir)).isDirectory() || relative(dir, await realpath(dir))) {
-          throw new Error('Redirected worktree storage is not supported')
-        }
+    for (const dir of [dirname(storage), storage]) {
+      await mkdir(dir, { recursive: true })
+      if (!(await lstat(dir)).isDirectory() || relative(dir, await realpath(dir))) {
+        throw new Error('Redirected worktree storage is not supported')
       }
-      const owner = await ownerFile(path)
-      if (owner) {
-        if (owner.request !== request || owner.branch !== branch) throw new Error('Worktree request conflict')
-        await verifyOwner(repo, owner)
-        return { path, branch }
-      }
-      destinationExisted = Boolean(await optional(lstat(path)))
-      if (destinationExisted) throw new Error('Worktree destination already exists')
-
-      let args: string[] | undefined
-      if (input.branch && input.base === undefined) {
-        const checkout = (await worktrees(root)).find(row => row.branch === branch)
-        if (checkout) {
-          const existing = await realpath(checkout.path)
-          await registered(repo, existing, branch)
-          return { path: existing, branch }
-        }
-        if (await git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/' + branch], true)) {
-          args = ['--no-guess-remote', '--', path, branch]
-        }
-      }
-      if (!args) {
-        const commit = await git(root, ['rev-parse', '--verify', '--end-of-options', base + '^{commit}'])
-        args = ['--no-track', '-b', branch, '--', path, commit]
-      }
-      const filters = await filterOverrides(root)
-      await git(root, [...filters, 'worktree', 'add', ...args])
-      addedWorktree = true
-
-      // A token in Git's per-checkout metadata disappears when another tool
-      // removes and recreates this same branch at the very same path.
-      const { admin } = await registered(repo, path, branch)
-      checkAdmin(repo, admin)
-      const record: Owner = { path, branch, root, request, token: randomUUID(), directoryId: await directoryId(path) }
-      markerPath = join(admin, marker)
-      await writeFile(markerPath, record.token, { flag: 'wx', mode: 0o600 })
-      markerWritten = true
-      ownerPath = path + '.json'
-      // R-E: write the ownership record to a same-directory temp file and
-      // atomically rename it into place, so a partial write can never leave a
-      // half-written owner json that would block future prepare calls.
-      ownerTempPath = `${ownerPath}.${randomUUID()}.tmp.json`
-      await writeFile(ownerTempPath, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
-      await rename(ownerTempPath, ownerPath)
-      ownerTempPath = undefined
-      ownerWritten = true
-      return { path, branch }
-    } catch (error) {
-      // Never force-remove anything: clean up only artifacts created by this
-      // prepare attempt, and only remove a freshly added worktree when Git
-      // confirms it is clean.
-      if (ownerTempPath) {
-        await unlink(ownerTempPath).catch(() => undefined)
-        ownerTempPath = undefined
-      }
-      let worktreeRetained = false
-      if (addedWorktree) {
-        try {
-          const worktreeFilters = await filterOverrides(path)
-          const changes = await git(path, [
-            ...worktreeFilters, 'status', '--porcelain=v1', '-z',
-            '--untracked-files=all', '--ignored', '--ignore-submodules=none'
-          ]).catch(() => 'dirty')
-          if (!changes) {
-            await git(root, [...worktreeFilters, 'worktree', 'remove', '--', path]).catch(() => undefined)
-          }
-        } catch {
-          // Leave non-pristine worktrees untouched for Owner inspection.
-        }
-        // R-E: if the worktree survives cleanup (dirty or removal failed),
-        // keep its owner marker/json so it does not become an unowned orphan.
-        worktreeRetained = Boolean(
-          await optional(lstat(path)).catch(() => undefined)
-        )
-      }
-      if (!worktreeRetained) {
-        if (ownerWritten && ownerPath) {
-          await unlink(ownerPath).catch(() => undefined)
-        }
-        if (markerWritten && markerPath) {
-          await unlink(markerPath).catch(() => undefined)
-        }
-      }
-      // rmdir removes only empty directories; non-empty destinations survive.
-      if (!destinationExisted && !worktreeRetained) await rmdir(path).catch(() => undefined)
-      for (const dir of [...createdDirs].reverse()) {
-        await rmdir(dir).catch(() => undefined)
-      }
-      throw error
     }
+    const owner = await ownerFile(path)
+    if (owner) {
+      if (owner.request !== request || owner.branch !== branch) throw new Error('Worktree request conflict')
+      await verifyOwner(repo, owner)
+      return { path, branch }
+    }
+    if (await optional(lstat(path))) throw new Error('Worktree destination already exists')
+
+    let args: string[] | undefined
+    if (input.branch && input.base === undefined) {
+      const checkout = (await worktrees(root)).find(row => row.branch === branch)
+      if (checkout) {
+        const existing = await realpath(checkout.path)
+        await registered(repo, existing, branch)
+        return { path: existing, branch }
+      }
+      if (await git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/' + branch], true)) {
+        args = ['--no-guess-remote', '--', path, branch]
+      }
+    }
+    if (!args) {
+      const commit = await git(root, ['rev-parse', '--verify', '--end-of-options', base + '^{commit}'])
+      args = ['--no-track', '-b', branch, '--', path, commit]
+    }
+    const filters = await filterOverrides(root)
+    await git(root, [...filters, 'worktree', 'add', ...args])
+
+    // A token in Git's per-checkout metadata disappears when another tool
+    // removes and recreates this same branch at the very same path.
+    const { admin } = await registered(repo, path, branch)
+    checkAdmin(repo, admin)
+    const record: Owner = { path, branch, root, request, token: randomUUID(), directoryId: await directoryId(path) }
+    await writeFile(join(admin, marker), record.token, { flag: 'wx', mode: 0o600 })
+    await writeFile(path + '.json', JSON.stringify(record), { flag: 'wx', mode: 0o600 })
+    return { path, branch }
   }
 
   async archive(root: string, path: string, others: string[]): Promise<void> {

@@ -9,8 +9,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { buildBlankDocx } from '../../packages/docx-engine'
-import { atomicWriteFileWithPolicy } from '../utils/atomicWrite'
-import { KeyedWriteQueue } from '../utils/keyedWriteQueue'
+import { createDocxExclusive } from '../docx/storage'
 import {
   type LibraryEntry,
   type LibraryImportResult,
@@ -99,20 +98,26 @@ export async function assertLibraryBoundary(target: string, base: string): Promi
 }
 
 export async function atomicLibraryWrite(filePath: string, data: string | Buffer): Promise<void> {
-  await atomicWriteFileWithPolicy(filePath, data, {
-    durable: true,
-    fsyncDirectory: true,
-    renameRetries: 0,
-    renameRetryDelayMs: 50,
-    fallbackToInPlace: false,
-    tempMode: 0o600,
-    tempPath: (target) => path.join(path.dirname(target), `.nexus-write-${randomUUID()}.tmp`),
-  })
+  const temp = path.join(path.dirname(filePath), `.nexus-write-${randomUUID()}.tmp`)
+  try {
+    const handle = await fs.open(temp, 'wx', 0o600)
+    try { await handle.writeFile(data, 'utf8'); await handle.sync() } finally { await handle.close() }
+    // 绝不回退原地写:rename 失败必须保留原文件
+    await fs.rename(temp, filePath)
+  } finally { await fs.unlink(temp).catch(() => {}) }
 }
 
-const libraryWriteQueue = new KeyedWriteQueue()
+const writeQueues = new Map<string, Promise<unknown>>()
+function normalizeWriteKey(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
 export async function enqueueLibraryWrite<T>(filePath: string, work: () => Promise<T>): Promise<T> {
-  return libraryWriteQueue.enqueue(filePath, work)
+  const key = normalizeWriteKey(filePath)
+  const previous = writeQueues.get(key) || Promise.resolve()
+  const current = previous.catch(() => {}).then(work)
+  writeQueues.set(key, current)
+  try { return await current } finally { if (writeQueues.get(key) === current) writeQueues.delete(key) }
 }
 
 /** 相对路径校验:仅允许 '/' 分隔、无 '.'/'..'/反斜杠/盘符/控制字符/尾随点号的相对路径;'' 表示根。
@@ -282,7 +287,7 @@ export class LibraryService {
       const ext = path.extname(finalName).slice(1).toLowerCase()
       if (ext === 'docx') {
         const uint8 = await buildBlankDocx()
-        await atomicLibraryWrite(target, Buffer.from(uint8))
+        await createDocxExclusive(target, uint8, this.rootDir)
       } else if (ext === 'md' || ext === 'markdown') {
         const stem = path.basename(finalName, path.extname(finalName))
         await atomicLibraryWrite(target, `# ${stem}\n`)

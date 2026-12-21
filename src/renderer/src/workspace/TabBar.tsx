@@ -1,5 +1,5 @@
 import React from 'react'
-import { Plus, X, SplitSquareHorizontal, SplitSquareVertical, PanelRight, ChevronDown, List, MessageSquare, FileText, TerminalSquare, Globe, ListChecks, Cat, Users } from 'lucide-react'
+import { Plus, X, SplitSquareHorizontal, SplitSquareVertical, PanelRight, ChevronDown, List, MessageSquare, FileText, TerminalSquare, Globe, ListChecks } from 'lucide-react'
 import { resolveTabBarMode, type TabBarMode } from './drag-geometry'
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { PaneState, SplitPosition, TabTarget } from './layout-model'
@@ -9,6 +9,8 @@ import { PaneHostContext } from './pane-host-context'
 import { useLayoutStore } from './layout-store'
 import { useLinkageStore } from './linkage-store'
 import { useSessionMetaStore } from './session-meta'
+import { useTabLabels } from './tab-label'
+import { newSideTab } from './desktopGrid'
 import { useDndUI } from './WorkspaceDnd'
 import { normalizeKeyPath } from '@shared/paths'
 
@@ -20,12 +22,14 @@ export function TabBar({
   pane,
   onCreateChat,
   onSplit,
+  side = false,
   className = ''
 }: {
   pane: PaneState
   onCreateChat?: () => void
   /** 分割语义(App 提供:新建会话开进新格子);缺省回退"分屏同内容" */
   onSplit?: (position: SplitPosition, paneId: string) => void
+  side?: boolean
   className?: string
 }) {
   const host = React.useContext(PaneHostContext)
@@ -46,6 +50,23 @@ export function TabBar({
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+  React.useLayoutEffect(() => {
+    if (!side) return
+    const chip = barRef.current?.querySelector<HTMLElement>('[data-selected=true]')
+    const strip = chip?.parentElement
+    if (!chip || !strip) return
+    const reveal = () => {
+      const rect = chip.getBoundingClientRect(), area = strip.getBoundingClientRect()
+      if (rect.right > area.right) strip.scrollLeft += Math.ceil(rect.right - area.right) + 2
+      else if (rect.left < area.left) strip.scrollLeft -= Math.ceil(area.left - rect.left) + 2
+    }
+    reveal()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(reveal)
+    observer.observe(strip)
+    for (const item of strip.children) observer.observe(item)
+    return () => observer.disconnect()
+  }, [side, pane.focusedTabId, pane.tabs.length, mode])
   const ctxWordPath = React.useMemo(() => {
     if (!ctxMenu) return null
     const t = pane.tabs.find((x) => x.tabId === ctxMenu.tabId)
@@ -125,7 +146,11 @@ export function TabBar({
         </>
       )}
 
-      <div className="ns-tab-tools flex items-center gap-0.5 px-1.5 shrink-0">
+      {side ? (
+        <button type="button" className="ns-icon" title={t('New tab')} data-testid="side-new-tab" onClick={() => newSideTab(pane.id)}>
+          <Plus />
+        </button>
+      ) : <div className="ns-tab-tools flex items-center gap-0.5 px-1.5 shrink-0">
         <button
           type="button"
           aria-label="New browser tab"
@@ -243,7 +268,7 @@ export function TabBar({
             <PanelRight />
           </button>
         )}
-      </div>
+      </div>}
     </div>
   )
 }
@@ -256,11 +281,13 @@ export type { SplitPosition, TabTarget }
  */
 const KIND_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   chat: MessageSquare,
-  cat_chat: Cat,
-  cat_group_chat: Users,
   word: FileText,
   terminal: TerminalSquare,
   browser: Globe,
+  files: FileText,
+  browser_agent: Globe,
+  new_tab: Plus,
+  changes: ListChecks,
   review: ListChecks
 }
 
@@ -278,7 +305,8 @@ function DraggableChip({
 }) {
   const t = useDesktopText()
   const tab = pane.tabs.find((t) => t.tabId === tabId)!
-  const rawTitle = getTabTitle(tab.target)
+  const label = useTabLabels(s => s[tabId])
+  const rawTitle = (tab.target.kind === 'files' ? label?.split('/').at(-1) : label) || getTabTitle(tab.target)
   const title = tab.target.kind === 'chat' && /^(New Conversation|New Session|New Task)$/.test(rawTitle) ? t('New chat') : rawTitle
   const active = pane.focusedTabId === tabId
   const favicon = tab.target.kind === 'browser_agent' ? tab.target.favicon : undefined
@@ -293,7 +321,9 @@ function DraggableChip({
   const closeTab = useLayoutStore((s) => s.closeTab)
   const closePane = useLayoutStore((s) => s.closePane)
 
+  const zoom = useLayoutStore(s=>s.maximized)
   const drag = useDraggable({
+    disabled: !!zoom,
     id: `tab:${tabId}`,
     data: { payload: { kind: 'tab', tabId } }
   })
@@ -327,6 +357,7 @@ function DraggableChip({
       }}
       onClick={() => {
         if (Date.now() - justDraggedRef.current < 250) return // R15:拖后 click 吞掉
+        useLayoutStore.getState().focusPane(pane.id)
         selectTab(pane.id, tabId)
         if (isWord) clearUpdated(wordPath)
       }}
@@ -394,6 +425,7 @@ function DraggableChip({
       {hasUpdate && <span data-testid={`badge-${tabId}`} className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0 animate-pulse" />}
       <button
         type="button"
+        onPointerDown={e => e.stopPropagation()}
         aria-label="Close tab"
         data-testid={`close-tab-${tabId}`}
         onClick={(e) => {

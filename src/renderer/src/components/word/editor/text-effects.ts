@@ -96,6 +96,6 @@ export function charScaleXDecls(json: string): string[] {
 /** text-align for a paragraph w:jc; distribute spreads every line, the last one included */
 export function textAlignDecl(align: string): string {
   return align === 'distribute'
-    ? 'text-align:justify;text-align-last:justify;text-justify:distribute;word-break:keep-all'
+    ? 'text-align:justify;text-align-last:justify;text-justify:distribute'
     : `text-align:${align}`
 }

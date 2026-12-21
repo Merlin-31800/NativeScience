@@ -20,22 +20,24 @@ import {
   X
 } from 'lucide-react'
 import { MarkdownRenderer } from './MarkdownRenderer'
+const Reader = React.lazy(() => import('./paperReader/Reader'))
 import {
   decodeLibraryApiError,
   isLibraryTextExt,
   type LibraryEntry,
   type LibraryNewFileKind
 } from '@shared/library'
+import { hasUnsavedWordChanges, closeWordOwner } from '../workspace/wordHost'
 import { addRecentWordFile } from './word/persistence'
 import { useDesktopText } from '../i18n/desktop'
-import { formatBytes, formatDateTime } from '../utils/format'
 
 /**
  * 资料库全幅主视图(侧栏「资料库」入口):
  * 左侧文件夹树(懒加载)+ 右侧当前文件夹列表;双击打开——
  * - markdown/文本 → 应用内编辑器(textarea + md 预览 + Ctrl+S 保存,乐观并发);
  * - word(.docx) → 嵌入全局单例 Word 编辑器(wordHost,同 WordWorkbenchView 语义);
- * - 其他类型 → 存放 + 在文件管理器中显示。
+ * - 带 paper:v1 的 PDF → 独立阅读工作台，仅交由主进程授权和读取。
+ * - 其他类型及旧版 preload → 存放 + 在文件管理器中显示。
  * 增删改查:新建文件夹/Word/Markdown/文本、导入、重命名(inline)、移动到…、删除(回收站)。
  * 文案与 WordWorkbenchView/ScheduledTasksView 一致使用中文。
  */
@@ -72,7 +74,19 @@ function parentDir(relPath: string): string {
   return idx < 0 ? '' : relPath.slice(0, idx)
 }
 
-const LIBRARY_TIME_OPTIONS = { locale: 'zh-CN', timeZone: 'local', hour12: false } as const
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+function formatTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString('zh-CN', { hour12: false })
+  } catch {
+    return iso
+  }
+}
 
 function EntryIcon({ entry, className = 'w-4 h-4' }: { entry: LibraryEntry; className?: string }) {
   if (entry.kind === 'folder') return <Folder className={`${className} text-amber-500`} />
@@ -173,6 +187,8 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
   const [saving, setSaving] = useState(false)
   const [wordDoc, setWordDoc] = useState<WordDocState | null>(null)
   const [infoDoc, setInfoDoc] = useState<InfoDocState | null>(null)
+  const [paper, setPaper] = useState<LibraryEntry>()
+  const opener = useRef<HTMLElement | null>(null)
   const wordContainerRef = useRef<HTMLDivElement>(null)
   // inline 重命名提交幂等守卫:Enter 与 blur 在 React 提交前相继触发时只提交一次
   const renameCommittedRef = useRef<string | null>(null)
@@ -227,6 +243,42 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
     if ([...expanded].some(k => k === newPath || k.startsWith(newPath + '/'))) void refresh(newPath)
   }, [pruneListings, refresh, expanded])
 
+  const [activeWordName, setActiveWordName] = useState('')
+  useEffect(() => {
+    setActiveWordName('')
+    const update = (event: Event) => {
+      const path = (event as CustomEvent<{ filePath?: string }>).detail?.filePath
+      if (!path || !wordContainerRef.current?.querySelector('[data-word-host]')) return
+      setActiveWordName(path.split(/[\\/]/).pop() ?? '')
+      addRecentWordFile(path)
+    }
+    window.addEventListener('nexus-word-file-opened', update)
+    return () => window.removeEventListener('nexus-word-file-opened', update)
+  }, [wordDoc?.abs])
+
+  const libraryPick = useRef(0)
+  const allowWordExit = useCallback(() => {
+    if (!wordContainerRef.current?.querySelector('[data-word-host]') || !hasUnsavedWordChanges()) return true
+    setNotice({ kind: 'error', text: t('Save the open Word document before switching documents.') })
+    return false
+  }, [t])
+  const changesActivePath = (path: string) =>
+    !!wordDoc && (wordDoc.path === path || wordDoc.path.startsWith(path + '/'))
+  useEffect(() => {
+    const el = wordContainerRef.current
+    if (!el || !wordDoc) return
+    const closed = () => { ++libraryPick.current; setWordDoc(null) }
+    el.addEventListener('word-owner-closed', closed)
+    return () => el.removeEventListener('word-owner-closed', closed)
+  }, [wordDoc])
+  const closeWord = async () => {
+    if (!allowWordExit()) return
+    const token = ++libraryPick.current
+    if (!(await closeWordOwner('library')) || token !== libraryPick.current) return
+    setWordDoc(null)
+  }
+  useEffect(() => () => { ++libraryPick.current }, [])
+
   // ---- 打开文档 ----
 
   const openEntry = useCallback(async (entry: LibraryEntry) => {
@@ -236,11 +288,16 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
       void refresh(entry.path)
       return
     }
+    const id = ++libraryPick.current
+    if (!allowWordExit()) return
+    if (entry.ext.toLowerCase() === 'pdf' && window.electronAPI?.paperReader) {
+      setPaper(entry)
+      return
+    }
     if (entry.ext === 'docx') {
       try {
         const abs = await window.electronAPI?.libraryAbsPath?.(entry.path)
-        if (!abs) return
-        addRecentWordFile(abs)
+        if (!abs || id !== libraryPick.current || !allowWordExit()) return
         setTextDoc(null)
         setInfoDoc(null)
         setWordDoc({ path: entry.path, name: entry.name, abs })
@@ -250,7 +307,7 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
     if (isLibraryTextExt(entry.ext)) {
       try {
         const content = await window.electronAPI?.libraryRead?.(entry.path)
-        if (!content) return
+        if (!content || id !== libraryPick.current || !allowWordExit()) return
         setWordDoc(null)
         setInfoDoc(null)
         setTextDoc({ path: entry.path, name: entry.name, draft: content.content, saved: content.content, updatedAt: content.updatedAt, bytes: content.bytes })
@@ -261,7 +318,7 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
     setWordDoc(null)
     setTextDoc(null)
     setInfoDoc(entry)
-  }, [refresh, showError])
+  }, [refresh, showError, allowWordExit])
 
   // Word 单例宿主:打开时 acquire 进容器并加载文件,离开/关闭时隐藏(保活,语义同 WordWorkbenchView)
   useEffect(() => {
@@ -275,7 +332,11 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
       if (cancelled) return
       release = () => wordHost.hideWordHost(el)
       const result = await wordHost.openWordPath(wordDoc.abs, el, 'library')
-      if (cancelled || result === 'ready' || result === 'cancelled') return
+      if (cancelled || result === 'cancelled') return
+      if (result === 'ready') {
+        if (wordHost.getWordCurrentPath() === wordDoc.abs) addRecentWordFile(wordDoc.abs)
+        return
+      }
       setNotice({
         kind: 'error',
         text: result === 'dirty'
@@ -352,7 +413,7 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
       setNotice({ kind: 'error', text: '列表已发生变化,请重新选择后再重命名' })
       return
     }
-    if (current.name === trimmed) return
+    if (current.name === trimmed || (changesActivePath(path) && !allowWordExit())) return
     try {
       const entry = await window.electronAPI?.libraryRename?.(path, trimmed)
       if (entry) {
@@ -380,7 +441,7 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
       : entry.kind === 'folder'
         ? `删除文件夹「${entry.name}」及其全部内容?删除后可在系统回收站找回。${dirtySuffix}`
         : `删除文件「${entry.name}」?删除后可在系统回收站找回。${dirtySuffix}`
-    if (!window.confirm(message)) return
+    if (!window.confirm(message) || (changesActivePath(entry.path) && !allowWordExit())) return
     try {
       await window.electronAPI?.libraryDelete?.(entry.path, opts?.permanent === true)
       pruneListings(entry.path)
@@ -424,6 +485,7 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
   const confirmMove = async () => {
     if (!moveState || pickTarget === null) return
     const { entry } = moveState
+    if (changesActivePath(entry.path) && !allowWordExit()) return
     const target = pickTarget
     setMoveState(null)
     if (target === parentDir(entry.path)) {
@@ -455,6 +517,16 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-[#11100d] text-[#1f1d19] dark:text-[#faf8f5]" data-testid="library-view">
+      {paper && <React.Suspense fallback={<span role="status">正在加载阅读器…</span>}>
+        <Reader key={paper.path} entry={paper} close={() => {
+          setPaper(undefined)
+          // The modal makes the library inert until React commits its removal.
+          requestAnimationFrame(() => {
+            if (opener.current?.isConnected) opener.current.focus()
+            else document.querySelector<HTMLInputElement>('[data-testid="library-search-input"]')?.focus()
+          })
+        }} />
+      </React.Suspense>}
       {/* 工具条 */}
       <div className="h-9 shrink-0 flex items-center gap-1 px-2 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#151410] select-none">
         <button
@@ -668,7 +740,7 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
               )}
               <div className="h-7 shrink-0 flex items-center gap-3 px-3 border-t border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-400">
                 <span>{formatBytes(textDoc.bytes)}</span>
-                <span>更新于 {formatDateTime(textDoc.updatedAt, LIBRARY_TIME_OPTIONS)}</span>
+                <span>更新于 {formatTime(textDoc.updatedAt)}</span>
               </div>
             </div>
           ) : wordDoc ? (
@@ -677,13 +749,13 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
                 <button
                   type="button"
                   data-testid="library-word-close"
-                  onClick={() => setWordDoc(null)}
+                  onClick={closeWord}
                   className="p-1 rounded-md text-neutral-500 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/60"
                   title="关闭 Word 文档"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-xs font-medium truncate max-w-[40%]" title={wordDoc.path}>{wordDoc.name}</span>
+                <span className="text-xs font-medium truncate max-w-[40%]" title={activeWordName || wordDoc.path}>{activeWordName || wordDoc.name}</span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 shrink-0">Word 编辑器</span>
               </div>
               <div ref={wordContainerRef} className="flex-1 min-h-0" data-word-container="library" data-testid="library-word-container" />
@@ -704,7 +776,9 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
               <div className="flex-1 flex flex-col items-center justify-center gap-3 text-neutral-500 px-6">
                 <EntryIcon entry={infoDoc} className="w-10 h-10" />
                 <div className="text-sm">「{infoDoc.name}」已存放在资料库中({formatBytes(infoDoc.bytes)})</div>
-                <div className="text-xs text-neutral-400">该类型暂不支持应用内编辑,可在文件管理器中查看</div>
+                <div className="text-xs text-neutral-400">
+                  {infoDoc.ext.toLowerCase() === 'pdf' ? '阅读服务不可用，请更新后重试' : '该类型暂不支持应用内编辑,可在文件管理器中查看'}
+                </div>
                 <button
                   type="button"
                   data-testid="library-unsupported-reveal"
@@ -745,7 +819,18 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
                           key={entry.path}
                           data-testid={`library-entry-${entry.name}`}
                           onClick={() => setSelectedPath(entry.path)}
-                          onDoubleClick={() => void openEntry(entry)}
+                          tabIndex={0}
+                          onKeyDown={e => {
+                            if (e.target !== e.currentTarget || e.key !== 'Enter' || e.repeat || isRenamingThis) return
+                            opener.current = e.currentTarget
+                            void openEntry(entry)
+                          }}
+                          onDoubleClick={e => {
+                            if (isRenamingThis || (e.target as Element).closest('button,input')) return
+                            opener.current = e.currentTarget
+                            e.currentTarget.focus()
+                            void openEntry(entry)
+                          }}
                           className={`group border-b border-neutral-100 dark:border-neutral-800/60 cursor-default transition-colors ${
                             selectedPath === entry.path
                               ? 'bg-[#f5f1ea] dark:bg-neutral-800/60'
@@ -782,10 +867,21 @@ export function LibraryView({ onBackToChat }: LibraryViewProps) {
                             {entry.kind === 'folder' ? '—' : formatBytes(entry.bytes)}
                           </td>
                           <td className="text-neutral-500 dark:text-neutral-400 whitespace-nowrap text-xs">
-                            {formatDateTime(entry.updatedAt, LIBRARY_TIME_OPTIONS)}
+                            {formatTime(entry.updatedAt)}
                           </td>
                           <td className="pr-2">
-                            <div className="flex items-center justify-end gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <div className="flex items-center justify-end gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                              {entry.kind === 'file' && entry.ext.toLowerCase() === 'pdf' && (
+                                <button
+                                  type="button"
+                                  data-testid={`library-reveal-${entry.name}`}
+                                  onClick={e => { e.stopPropagation(); void revealEntry(entry.path) }}
+                                  className="p-1 rounded text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/60"
+                                  title="在文件管理器中显示"
+                                >
+                                  <Search className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 data-testid={`library-rename-${entry.name}`}

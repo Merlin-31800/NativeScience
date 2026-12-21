@@ -1,3 +1,6 @@
+import type { Block } from '@genoffice/docx-engine'
+import { titleRanges, tocLevels } from './title-toc'
+import { tocSourceBounds } from './toc-source'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import type { Transaction } from '@tiptap/pm/state'
 
@@ -22,17 +25,30 @@ export function applyTocPageDisplays(
   tr: Transaction,
   headings: HeadingRef[],
   displays: Array<string | undefined>,
+  blocks?: Block[],
 ): boolean {
-  const pagesOfTitle = new Map<string, Array<string | undefined>>()
-  headings.forEach((h, i) => {
-    const key = h.text.trim()
-    const list = pagesOfTitle.get(key)
-    if (list) list.push(displays[i])
-    else pagesOfTitle.set(key, [displays[i]])
-  })
-  if (pagesOfTitle.size === 0) return false
+  if (!headings.length) return false
+  function pagesFor(instr: string) {
+    const bounds = tocSourceBounds(doc, blocks ?? [], instr)
+    const levels = tocLevels(instr)
+    const pages = new Map<string, Array<string | undefined>>()
+    if (bounds) headings.forEach((h, i) => {
+      if (h.pos < bounds.from || h.pos >= bounds.to || h.level < levels.from || h.level > levels.to) return
+      const key = h.text.trim()
+      const list = pages.get(key)
+      if (list) list.push(displays[i])
+      else pages.set(key, [displays[i]])
+    })
+    return { pages, seen: new Map<string, number>() }
+  }
+  // Duplicate heading titles must resolve within this field's own source range.
+  const all = pagesFor('')
+  const fields = titleRanges(doc, blocks ?? [], true).map(range => ({
+    ...range,
+    lookup: range.locked || /\\[ac]\b/i.test(range.instr) ? null : pagesFor(range.instr),
+  }))
   let changed = false
-  const seen = new Map<string, number>()
+  let fieldIndex = 0
   doc.forEach((node, offset) => {
     if (node.type.name !== 'docProtected') return
     const field = node.attrs.fieldDisplay as {
@@ -41,8 +57,14 @@ export function applyTocPageDisplays(
       right?: string
     } | null
     if (field?.kind !== 'tocLine') return
+    if (node.attrs.genXml && !/<w:pStyle w:val="TOC\d"/.test(node.attrs.genXml)) return
     const key = (field.left ?? '').trim()
-    const list = pagesOfTitle.get(key)
+    while (fields[fieldIndex]?.to <= offset) fieldIndex++
+    const range = fields[fieldIndex]
+    const lookup = range && range.from <= offset ? range.lookup : all
+    if (!lookup) return
+    const { pages, seen } = lookup
+    const list = pages.get(key)
     if (!list) return
     const nth = seen.get(key) ?? 0
     seen.set(key, nth + 1)

@@ -87,9 +87,9 @@ describe('ApprovalCard — 多语言 i18n 渲染测试', () => {
     render(<ApprovalCard request={askRequest} onRespond={onRespond} lang="zh" />)
 
     expect(screen.queryByText('需要回答')).toBeNull()
-    expect(screen.queryByText('需要您的输入')).toBeNull()
+    expect(screen.getByText('需要您的输入')).toBeTruthy()
     fireEvent.click(screen.getByText('SQLite'))
-    expect(screen.queryByTestId('approval-selected-summary')).toBeNull()
+    fireEvent.click(screen.getByTestId('approval-selected-summary'))
     expect(screen.getByText('提交')).toBeTruthy()
 
     fireEvent.click(screen.getByText('提交'))

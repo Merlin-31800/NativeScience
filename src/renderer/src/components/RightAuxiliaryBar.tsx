@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { collectAllPanes } from '../workspace/layout-model'
+import { showSideTool } from '../workspace/desktopGrid'
 import { useLayoutStore } from '../workspace/layout-store'
 import { SourceFilePanel, type SourceSelection } from './SourceFilePanel'
 import { useSourceText } from './SourceFileText'
@@ -124,7 +125,7 @@ export const RightAuxiliaryBar: React.FC<RightAuxiliaryBarProps> = ({
         return
       }
     }
-    store.openTab({ kind: 'word', path })
+    showSideTool({ kind: 'word', path })
   }, [])
 
   /** 仅聚焦已打开的文档窗格(不弹框;面板说明区的备用入口) */
@@ -138,7 +139,7 @@ export const RightAuxiliaryBar: React.FC<RightAuxiliaryBarProps> = ({
         return
       }
     }
-    store.openTab({ kind: 'word', path: '' })
+    showSideTool({ kind: 'word', path: '' })
   }, [])
 
   // Load persisted width from localStorage or fallback to default

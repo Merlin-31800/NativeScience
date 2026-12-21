@@ -8,6 +8,10 @@ import {
   View,
 } from "react-native";
 import type { GitChange, GitArea } from "../../../src/shared/remoteGit";
+import { Icon } from "./Glass";
+import type { Counts } from "./paseo/DiffStat";
+import { ReviewTree } from "./paseo/ReviewRows";
+import { Glyph } from "./paseo/Glyph";
 import { GlassModal } from "./GlassModal";
 import { Text, TextInput } from "./Typography";
 import { themedStyles, useTheme } from "./Theme";
@@ -23,12 +27,14 @@ import type { StoredReview } from "./MobileReviewStore";
 
 export function SwitchFile({
   files,
+  stats,
   file,
   areas,
   choose,
   close,
 }: {
   files: GitChange[];
+  stats?: ReadonlyMap<GitChange, Counts>;
   file: GitChange;
   areas: Record<GitArea, string>;
   choose(value: GitChange): void;
@@ -37,89 +43,73 @@ export function SwitchFile({
   const s = useStyles();
   const { colors } = useTheme();
   const [query, setQuery] = useState("");
-  const matching = changedFiles(files, query);
+  const [searching, setSearching] = useState(false);
+  const filtered = React.useMemo(()=>changedFiles(files,query),[files,query]);
   return (
     <GlassModal
       testID="git-file-switch"
-      placement="models"
+      placement="edge"
       closeLabel={t("Cancel")}
       onClose={close}
     >
       {(dismiss) => (
         <>
-          <View style={s.row}>
-            <Text style={s.title}>{t("Switch changed file")}</Text>
+          <View style={[s.row, s.treeHeading]}>
+            <Glyph name="folder-tree" size={16} color={colors.muted} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="查找变更文件"
+              accessibilityState={{expanded:searching}}
+              style={{flex:1,minHeight:44, justifyContent:"center"}}
+              onPress={() => {
+                setQuery("");
+                setSearching(!searching);
+              }}
+            >
+              <Text style={[s.title, {fontSize:14, fontWeight:"500"}]}>{searching ? "收起搜索" : "跳转文件"}</Text>
+            </Pressable>
             <Pressable
               accessibilityRole="button"
               style={s.control}
+              accessibilityLabel={t("Done")}
               onPress={dismiss}
             >
-              <Text style={s.label}>{t("Done")}</Text>
+              <Icon name="close" size={18} />
             </Pressable>
           </View>
-          <View style={s.searchRow}>
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              autoCorrect={false}
-              autoCapitalize="none"
-              accessibilityLabel={t("Search changed files")}
-              placeholder={t("Search changed files")}
-              placeholderTextColor={colors.muted}
-              style={[s.field, s.search]}
-            />
-            {!!query && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("Clear changed file search")}
-                style={s.control}
-                onPress={() => setQuery("")}
-              >
-                <Text style={s.label}>×</Text>
-              </Pressable>
-            )}
-          </View>
-          <FlatList
-            data={matching}
-            style={s.list}
-            keyboardShouldPersistTaps="handled"
-            keyExtractor={(item) => item.area + ":" + item.path}
-            ListEmptyComponent={<Text style={s.note}>{t("No matches")}</Text>}
-            renderItem={({ item }) => {
-              const current =
-                item.area === file.area && item.path === file.path;
-              return (
+          {searching && (
+            <View style={s.searchRow}>
+              <TextInput
+                autoFocus
+                value={query}
+                onChangeText={setQuery}
+                autoCorrect={false}
+                autoCapitalize="none"
+                accessibilityLabel={t("Search changed files")}
+                placeholder={t("Search changed files")}
+                placeholderTextColor={colors.muted}
+                style={[s.field, s.search]}
+              />
+              {!!query && (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={
-                    t("Switch to") + areas[item.area] + "：" + item.path
-                  }
-                  accessibilityState={{ selected: current }}
-                  style={({ pressed }) => [
-                    s.option,
-                    (pressed || current) && s.active,
-                  ]}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    close();
-                    if (!current) choose(item);
-                  }}
+                  accessibilityLabel={t("Clear changed file search")}
+                  style={s.control}
+                  onPress={() => setQuery("")}
                 >
-                  <Text
-                    numberOfLines={1}
-                    ellipsizeMode="middle"
-                    style={s.label}
-                  >
-                    {item.path}
-                  </Text>
-                  <Text style={s.caption} numberOfLines={1}>
-                    {areas[item.area]} · {item.status}
-                    {current ? " ✓" : ""}
-                  </Text>
+                  <Text style={s.label}>×</Text>
                 </Pressable>
-              );
-            }}
-          />
+              )}
+            </View>
+          )}
+          <View style={[s.list,{flex:1,marginLeft:2,marginRight:14,marginTop:8}]}>
+            <ReviewTree files={filtered} stats={stats} areas={areas} filtering={!!query.trim()}
+              empty={<Text style={s.note}>{t("No matches")}</Text>} choose={item=>{
+                Keyboard.dismiss();
+                close();
+                if(item.area!==file.area || item.path!==file.path) choose(item);
+              }}/>
+          </View>
         </>
       )}
     </GlassModal>
@@ -428,6 +418,10 @@ const useStyles = themedStyles((c) => ({
   dim: { opacity: 0.45 },
   remove: { color: c.error, fontSize: 14 },
   list: { minHeight: 0, flexGrow: 0, flexShrink: 1, marginVertical: 6 },
+  treeHeading: {
+    borderBottomWidth: 1, borderColor: c.line, paddingTop:4, paddingBottom:10,
+    marginHorizontal: -10, paddingLeft: 24,paddingRight:16,
+  },
   option: {
     minHeight: 54,
     paddingHorizontal: 10,

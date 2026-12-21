@@ -1,0 +1,15 @@
+
+const restrictedSpawn=cp.spawn
+cp.spawn=(exe,args,opts)=>{
+ if(exe!==process.env.QA_CLI)return restrictedSpawn(exe,args,opts)
+ const assert=require('node:assert/strict')
+ assert.equal(opts.cwd,path.join(root,'tmp'))
+ assert.equal(opts.windowsHide,true)
+ assert(!opts.shell)
+ assert.deepEqual(opts.stdio,['pipe','pipe','pipe'])
+ const disabled=['apps','plugins','memories','view_image','shell_tool','unified_exec','shell_snapshot','image_generation','multi_agent','code_mode','code_mode_host','hooks']
+ assert.deepEqual(args,['app-server','--listen','stdio://','-c','web_search="disabled"','-c','mcp_servers={}',...disabled.flatMap(key=>['--disable',key]),'--enable','skip_host_skill_discovery'])
+ const child=spawn(exe,args,{...opts,env:{...opts.env,CODEX_HOME:process.env.QA_HOME}})
+ log('appServerLaunched',{pidChild:child.pid})
+ return child
+}

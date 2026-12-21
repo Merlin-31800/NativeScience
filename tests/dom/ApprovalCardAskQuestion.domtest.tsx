@@ -78,25 +78,23 @@ function renderCard(request: ApprovalRequest = askRequest) {
 }
 
 describe('ApprovalCard — AskUserQuestion 选项与 answers 回填', () => {
-  it('渲染紧凑问题区、header 标签、选项和底部操作；单题不显示分页，未作答时主按钮禁用', () => {
+  it('渲染参考图中的问题区、分页、选项和底部操作；未作答时主按钮禁用', () => {
     renderCard()
-    expect(screen.getByText('Database')).toBeTruthy()
     expect(screen.getByText('Which database should we use?')).toBeTruthy()
-    expect(screen.queryByTestId('approval-prev-page')).toBeNull()
-    expect(screen.queryByTestId('approval-next-page')).toBeNull()
+    expect(screen.getByText('1 / 1')).toBeTruthy()
     expect(screen.getAllByTestId('approval-option-choice')).toHaveLength(2)
     expect(screen.getAllByTestId('approval-single-radio')).toHaveLength(3)
     expect(screen.getByPlaceholderText('Type your answer…')).toBeTruthy()
     expect(screen.getByText('Skip')).toBeTruthy()
     expect(screen.getByText('Submit')).toBeTruthy()
     expect((screen.getByTestId('approval-confirm') as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.queryByText('Input needed')).toBeNull()
+    expect(screen.getByText('Input needed')).toBeTruthy()
   })
 
-  it('选择选项后直接高亮并可提交，携带完整原参数和 answers', () => {
+  it('选择选项后提交，并携带完整原参数和 answers', () => {
     const { onRespond } = renderCard()
     fireEvent.click(screen.getByText('Postgres'))
-    expect(screen.queryByTestId('approval-selected-summary')).toBeNull()
+    fireEvent.click(screen.getByTestId('approval-selected-summary'))
     expect((screen.getByTestId('approval-confirm') as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByTestId('approval-confirm'))
     const [approved, , updatedInput] = onRespond.mock.calls[0]
@@ -105,16 +103,13 @@ describe('ApprovalCard — AskUserQuestion 选项与 answers 回填', () => {
     expect((updatedInput as any).answers).toEqual({ 'Which database should we use?': 'Postgres' })
   })
 
-  it('单选后保持卡片展开并在原位高亮所选项，可直接切换选项', () => {
+  it('单选后切换为 597x84 摘要卡，点击摘要可重新编辑', () => {
     renderCard()
-    const choices = screen.getAllByTestId('approval-option-choice')
     fireEvent.click(screen.getByText('Postgres'))
-    expect(screen.queryByTestId('approval-selected-summary')).toBeNull()
+    expect(screen.getByTestId('approval-selected-summary')).toBeTruthy()
+    expect(screen.queryByTestId('approval-option-choice')).toBeNull()
+    fireEvent.click(screen.getByTestId('approval-selected-summary'))
     expect(screen.getAllByTestId('approval-option-choice')).toHaveLength(2)
-    expect(choices[1].getAttribute('aria-selected')).toBe('true')
-    fireEvent.click(screen.getByText('SQLite'))
-    expect(choices[0].getAttribute('aria-selected')).toBe('true')
-    expect(choices[1].getAttribute('aria-selected')).toBe('false')
   })
 
   it('显式提供“其他”时不重复添加自定义输入选项', () => {
@@ -151,6 +146,7 @@ describe('ApprovalCard — AskUserQuestion 选项与 answers 回填', () => {
   it('自定义回答覆盖已选选项（以最后一次输入为准）', () => {
     const { onRespond } = renderCard()
     fireEvent.click(screen.getByText('SQLite'))
+    fireEvent.click(screen.getByTestId('approval-selected-summary'))
     fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'DuckDB' } })
     fireEvent.click(screen.getByTestId('approval-confirm'))
     const [, , updatedInput] = onRespond.mock.calls[0]
@@ -160,13 +156,12 @@ describe('ApprovalCard — AskUserQuestion 选项与 answers 回填', () => {
   it('多问题分页：底部下一步切换后，最后一页提交合并答案', () => {
     const { onRespond } = renderCard(twoQuestionRequest)
     expect(screen.getByText('1 / 2')).toBeTruthy()
-    expect((screen.getByTestId('approval-prev-page') as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByText('SQLite'))
     fireEvent.click(screen.getByTestId('approval-next-page'))
     expect(screen.getByText('2 / 2')).toBeTruthy()
-    expect((screen.getByTestId('approval-next-page') as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText('Which language for the server?')).toBeTruthy()
     fireEvent.click(screen.getByText('Go'))
+    fireEvent.click(screen.getByTestId('approval-selected-summary'))
     fireEvent.click(screen.getByTestId('approval-confirm'))
     const [, , updatedInput] = onRespond.mock.calls[0]
     expect((updatedInput as any).answers).toEqual({
@@ -175,9 +170,10 @@ describe('ApprovalCard — AskUserQuestion 选项与 answers 回填', () => {
     })
   })
 
-  it('单问题不渲染分页控件', () => {
+  it('单问题显示 1 / 1，前后箭头均禁用', () => {
     renderCard()
-    expect(screen.queryByTestId('approval-prev-page')).toBeNull()
-    expect(screen.queryByTestId('approval-next-page')).toBeNull()
+    expect(screen.getByText('1 / 1')).toBeTruthy()
+    expect((screen.getByTestId('approval-prev-page') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('approval-next-page') as HTMLButtonElement).disabled).toBe(true)
   })
 })

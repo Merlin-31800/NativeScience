@@ -1,0 +1,23 @@
+// Adapted from GenOffice Docs 0688a850, Copyright 2026 Mainfunc, Inc., Apache-2.0.
+export const tocLevelLabels = {
+  'ar': ['إضافة نص', 'عدم الإظهار في جدول المحتويات', 'المستوى {n}'],
+  'cs': ['Přidat text', 'Nezobrazovat v obsahu', 'Úroveň {n}'],
+  'de': ['Text hinzufügen', 'Nicht im Inhaltsverzeichnis anzeigen', 'Ebene {n}'],
+  'en': ['Add Text', 'Do Not Show in Table of Contents', 'Level {n}'],
+  'es': ['Agregar texto', 'No mostrar en la tabla de contenido', 'Nivel {n}'],
+  'fr': ['Ajouter le texte', 'Ne pas afficher dans la table des matières', 'Niveau {n}'],
+  'he': ['הוספת טקסט', 'אל תציג בתוכן העניינים', 'רמה {n}'],
+  'hi': ['पाठ जोड़ें', 'विषय-सूची में न दिखाएँ', 'स्तर {n}'],
+  'id': ['Tambahkan Teks', 'Jangan Tampilkan di Daftar Isi', 'Tingkat {n}'],
+  'it': ['Aggiungi testo', 'Non mostrare nel sommario', 'Livello {n}'],
+  'ja': ['テキストの追加', '目次に表示しない', 'レベル {n}'],
+  'ko': ['텍스트 추가', '목차에 표시 안 함', '수준 {n}'],
+  'ms': ['Tambah Teks', 'Jangan Tunjukkan dalam Jadual Kandungan', 'Tahap {n}'],
+  'nl': ['Tekst toevoegen', 'Niet weergeven in inhoudsopgave', 'Niveau {n}'],
+  'pl': ['Dodaj tekst', 'Nie pokazuj w spisie treści', 'Poziom {n}'],
+  'pt': ['Adicionar Texto', 'Não mostrar no sumário', 'Nível {n}'],
+  'ru': ['Добавить текст', 'Не показывать в оглавлении', 'Уровень {n}'],
+  'th': ['เพิ่มข้อความ', 'ไม่แสดงในสารบัญ', 'ระดับ {n}'],
+  'zh-TW': ['新增文字', '不在目錄中顯示', '第 {n} 層'],
+  'zh': ['添加文字', '不在目录中显示', '{n} 级'],
+} as const

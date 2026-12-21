@@ -27,6 +27,10 @@ export const LayoutUndoExtension = Extension.create<{ onRestore: (snap: any) => 
         types: ['doc'],
         attributes: {
           layoutUndo: { default: null, keepOnSplit: false },
+          // Native Science DW-001. History stores a snapshot ID only, never image bytes.
+          writingMedia: { default: null, keepOnSplit: false, rendered: false },
+          writingComments: { default: null, keepOnSplit: false, rendered: false },
+          writingStory: { default: null, keepOnSplit: false, rendered: false },
         },
       },
     ]

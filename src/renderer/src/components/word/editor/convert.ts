@@ -1,4 +1,19 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0. Modified by Native Science for DW-001 DOCX integrity.
+import { isTocBookmarkXml } from './toc-source'
+import { frameTextSide } from './para-frame'
+import { patchMathTypeRuns } from '@genoffice/docx-engine/math-type-anchor'
+import type { Editor } from '@tiptap/core'
+import { NodeSelection } from '@tiptap/pm/state'
 import {
+  inspectTableGrid,
+  logicalTableRows,
+  sameTableGeometry,
+  restoreContinuationBorders,
+  tableDirectBorders,
+  type TableGrid,
+  patchAlignedText,
+  patchAlignedSizes,
+  unsafeRoundtrip,
   mergePPrFormat,
   parseLazyMediaUrl,
   setPPrChange,
@@ -8,8 +23,13 @@ import {
   applyImageWrap,
   applyImageZOrder,
   patchImageParagraphXml,
+  setDrawingAltText,
+  runPictureSizeChanged,
   patchMathTokens,
   patchTableCellTexts,
+  patchTableBorders,
+  generateTableWithLayout,
+  clearTableStyleXml,
   type CellParaPatch,
   type CellTextsPatch,
   patchDrawingExtent,
@@ -18,7 +38,10 @@ import {
   type ShapeStylePatch,
   type TextboxSizePatch,
   patchTextboxParas,
-  generateTableModelXml,
+  patchTextboxRevisions,
+  type RevisionResolution,
+  decodeSymbolChar,
+  decodeSymbolText,
   symbolGlyph,
   symbolPuaChar,
   type Block,
@@ -97,14 +120,20 @@ export function blocksToPmDoc(
   const content: PmNode[] = []
   for (const block of blocks) {
     if (block.hidden) continue
-    content.push(
-      blockToPmNode(
-        block,
-        sectionRowCapTwips(sections, block.docxIndex),
-        sectionWidthBudget(sections, block.docxIndex),
-        options,
-      ),
+    const budget = sectionWidthBudget(sections, block.docxIndex)
+    const node = blockToPmNode(
+      block,
+      sectionRowCapTwips(sections, block.docxIndex),
+      budget,
+      options,
     )
+    const frame = block.type === 'table' ? undefined : block.format?.frame
+    if (frame && budget && node.attrs)
+      node.attrs.frameTextSide = frameTextSide(frame, {
+        widthTwips: budget.fit,
+        marginLeftTwips: budget.paper - budget.avail,
+      })
+    content.push(node)
   }
   if (content.length === 0) {
     content.push({
@@ -142,6 +171,8 @@ function formatAttrs(format: ParaFormat | undefined, runs?: Run[]): Record<strin
     contextualSpacing: format?.contextualSpacing ?? null,
     pageBreakBefore: format?.pageBreakBefore ?? false,
     shadingFill: format?.shadingFill ?? null,
+    shadingPattern: format?.shadingPattern ? JSON.stringify(format.shadingPattern) : null,
+    borderPad: format?.borderPad ? JSON.stringify(format.borderPad) : null,
     shadingDisplay: format?.shadingDisplay ?? null,
     shadingClear: format?.shadingClear ?? null,
     borderReset: format?.borderReset ?? null,
@@ -153,7 +184,8 @@ function formatAttrs(format: ParaFormat | undefined, runs?: Run[]): Record<strin
     frameBox: format?.frameBox ? JSON.stringify(format.frameBox) : null,
     textDirection: format?.textDirection ?? null,
     bidi: format?.bidi ?? false,
-    bidiInferred: inferredBidi(format, runs),
+    bidiInherited: format?.bidiInherited ?? false,
+    bidiInferred: inferredBidi(format, runs) || format?.bidiInherited === true,
     autoSpaceDE: format?.autoSpaceDE ?? null,
     autoSpaceDN: format?.autoSpaceDN ?? null,
     wordWrap: format?.wordWrap ?? null,
@@ -205,7 +237,7 @@ function sectionWidthBudget(
 
 /** centered tables spill both margins, so their growth bound is the paper width */
 function budgetAvail(model: TableModel, budget: TableWidthBudget): number {
-  return model.align === 'center' ? budget.paper : budget.avail
+  return model.align === 'center' || model.floatPos?.xSpec === 'center' ? budget.paper : budget.avail
 }
 
 /** Cap declared row heights (incl. nested tables); returns the input model when nothing exceeds the cap */
@@ -700,6 +732,8 @@ function blockToPmNode(
           label: block.label ?? block.type,
           previewText: block.previewText ?? '',
           imageDataUrl: block.imageDataUrl ?? null,
+          imageAlt: block.imageAlt ?? null,
+          imageDrawingId: block.imageDrawingId ?? null,
           oleProgId: block.oleProgId ?? null,
           imageWidthPx: block.imageWidthPx ?? null,
           imageHeightPx: block.imageHeightPx ?? null,
@@ -723,6 +757,7 @@ function blockToPmNode(
           imageZOrder: block.imageZOrder ?? null,
           imageOffsetXEmu: block.imageOffsetXEmu ?? null,
           imageOffsetYEmu: block.imageOffsetYEmu ?? null,
+          imageRelH: block.imageRelH ?? null,
           imageRelV: block.imageRelV ?? null,
           imageAnchorLocked: block.imageAnchorLocked ?? false,
           imagePosH: block.imagePosH ?? null,
@@ -733,6 +768,13 @@ function blockToPmNode(
           imageBorder: block.imageBorder ?? null,
           table: displayTable(block.table ?? null, rowCapTwips, budget, options),
           fieldDisplay: block.fieldDisplay ?? null,
+          // Protected SEQ captions still own the paragraph's explicit page turn.
+          pageBreakBefore: block.fieldDisplay?.kind === 'text' &&
+            /<w:instrText\b[^>]*>\s*SEQ\s/i.test(block.originalXml ?? '') &&
+            (block.format?.pageBreakBefore ??
+              /<w:pageBreakBefore\b(?![^>]*\bw:val=["'](?:0|false|off)["'])[^>]*>/i.test(
+                /<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>/.exec(block.originalXml ?? '')?.[0] ?? '',
+              )),
           diagramDisplay: block.diagramDisplay ?? null,
           decorative: block.decorative ?? false,
           ruleColorHex: block.ruleColorHex ?? null,
@@ -744,6 +786,8 @@ function blockToPmNode(
             ? { styleId: block.anchorLine.styleId ?? null, ...formatAttrs(block.anchorLine.format) }
             : null,
           textboxes: block.textboxes ?? null,
+          // A VML-only box has no DrawingML transform we can save.
+          textboxCanTurn: !!block.textboxes && !!block.originalXml?.includes('<wps:spPr'),
           anchorSnapToGrid: block.anchorSnapToGrid ?? null,
           strayRuns: block.strayRuns ?? null,
           strayStyleId: block.strayStyleId ?? null,
@@ -751,7 +795,7 @@ function blockToPmNode(
           strayAlign: block.strayAlign ?? null,
           strayList: block.strayList ?? null,
           formulaDisplay: block.formulaDisplay ?? null,
-          chartDisplay: block.chartDisplay ?? null,
+          chartDisplay: block.chartDisplay ? structuredClone(block.chartDisplay) : null,
         },
       }
   }
@@ -821,6 +865,20 @@ export function tableModelToPmNode(
     )
     model = clampTableColWidths(model, paperTwips ?? availTwips)
   }
+  // A ragged source is not an instruction to create a real w:tc. Represent
+  // the absent tail as an explicit display gap before ProseMirror's fixTables
+  // can invent editable cells. Keep the parser model and its issue unchanged.
+  const widths = model.rows.map((row) => row.reduce((sum, c) => sum + (c.colSpan ?? 1), 0))
+  const columns = widths.reduce((n, width) => Math.max(n, width), model.borderContext?.columns ?? 0)
+  if (columns <= 16384 && columns * widths.length <= 1000000 && widths.some((w) => w < columns)) {
+    model = {
+      ...model,
+      rows: model.rows.map((row, r) => widths[r] === columns ? row : [
+        ...row, { paras: [], gridGap: true, colSpan: columns - widths[r] },
+      ]),
+    }
+  }
+  const logicalRows = logicalTableRows(model)
   const positions = model.rows.map((row) => {
     let column = 0
     return row.map((cell) => {
@@ -877,7 +935,11 @@ export function tableModelToPmNode(
       colWidthsPct: model.colWidthsPct ?? null,
       widthPx:
         !model.widthPct && model.colWidthsTwips && widthPx && model.autoFit !== 'window'
-          ? widthPx.reduce((sum, width) => sum + width, 0)
+          ? Math.max(
+              // Round the whole grid once. Per-column ceilings make narrow cells wrap too late.
+              widthPx.length,
+              Math.ceil(model.colWidthsTwips.reduce((sum, width) => sum + width, 0) / 15 - 1e-6),
+            )
           : null,
       widthPct: model.widthPct ?? null,
       cellMar: model.cellMarTwips ?? null,
@@ -910,46 +972,51 @@ export function tableModelToPmNode(
       originalStructure: null,
       originalFormatting: null,
     },
-    content: model.rows.map((row, rowIndex) => ({
-      type: 'docTableRow',
-      attrs: {
-        heightTwips: model.rowHeightsTwips?.[rowIndex] ?? null,
-        heightRule: model.rowHeightRules?.[rowIndex] ?? null,
-        repeatHeader: model.repeatHeaderRows?.[rowIndex] ?? false,
-        repeatHeaderEdited: false,
-        rawTrPr: model.rawTrPrs?.[rowIndex] ?? null,
-        rowRevision: model.rowRevisions?.[rowIndex] ?? null,
-      },
-      content: row.flatMap((cell, cellIndex) => {
-        if (cell.vMerge === 'continue') return []
-        const start = positions[rowIndex][cellIndex]
-        const colspan = cell.colSpan ?? 1
-        const rowspan = cellRowSpan(model, rowIndex, cellIndex, positions)
-        return [
-          {
-            type: hasHeaderRow && rowIndex === 0 ? 'docTableHeader' : 'docTableCell',
-            attrs: {
-              colspan,
-              rowspan,
-              clipHeightTwips: cellClipTwips(model, rowIndex, cell, rowspan),
-              colwidth: widthPx ? widthPx.slice(start, start + colspan) : null,
-              gridGap: cell.gridGap ?? false,
-              cellMar: cell.cellMarTwips ?? null,
-              textDirection: cell.textDirection ?? null,
-              fill: cell.fill ?? null,
-              color: cell.styleColor ?? null,
-              bold: cell.styleBold ?? false,
-              align: cell.align ?? null,
-              vAlign: cell.vAlign ?? null,
-              borders: cell.borders ?? null,
-              rawTcPr: cell.rawTcPr ?? null,
-              cellRevision: cell.cellRevision ?? null,
+    content: model.rows.map((row, rowIndex) => {
+      let masterIndex = 0
+      return {
+        type: 'docTableRow',
+        attrs: {
+          heightTwips: model.rowHeightsTwips?.[rowIndex] ?? null,
+          heightRule: model.rowHeightRules?.[rowIndex] ?? null,
+          repeatHeader: model.repeatHeaderRows?.[rowIndex] ?? false,
+          cantSplit: model.rowCantSplit?.[rowIndex] ?? false,
+          repeatHeaderEdited: false,
+          rawTrPr: model.rawTrPrs?.[rowIndex] ?? null,
+          rowRevision: model.rowRevisions?.[rowIndex] ?? null,
+        },
+        content: row.flatMap((cell, cellIndex) => {
+          if (cell.vMerge === 'continue') return []
+          const start = positions[rowIndex][cellIndex]
+          const colspan = cell.colSpan ?? 1
+          const rowspan = cellRowSpan(model, rowIndex, cellIndex, positions)
+          return [
+            {
+              type: hasHeaderRow && rowIndex === 0 ? 'docTableHeader' : 'docTableCell',
+              attrs: {
+                colspan,
+                rowspan,
+                clipHeightTwips: cellClipTwips(model, rowIndex, cell, rowspan),
+                colwidth: widthPx ? widthPx.slice(start, start + colspan) : null,
+                gridGap: cell.gridGap ?? false,
+                cellMar: cell.cellMarTwips ?? null,
+                textDirection: cell.textDirection ?? null,
+                fitText: cell.fitText ?? null,
+                fill: cell.fill ?? null,
+                color: cell.styleColor ?? null,
+                bold: cell.styleBold ?? false,
+                align: cell.align ?? null,
+                vAlign: cell.vAlign ?? null,
+                borders: logicalRows[rowIndex][masterIndex++].borders ?? null,
+                rawTcPr: cell.rawTcPr ?? null,
+                cellRevision: cell.cellRevision ?? null,
+              },
+              content: cellContentNodes(cell),
             },
-            content: cellContentNodes(cell),
-          },
-        ]
-      }),
-    })),
+          ]
+        }),
+      }
+    }),
   }
   table.attrs!.originalStructure = tableStructureSignature(table)
   table.attrs!.originalFormatting = tableFormattingSignature(table)
@@ -1017,8 +1084,11 @@ function cellContentNodes(cell: TableCell): PmNode[] {
   return content
 }
 
-export function tableStructureSignature(table: PmNode): string {
+export function tableStructureSignature(table: PmNode, resetBorders?: TableModel, resetStyle = false): string {
+  const source = resetBorders && logicalTableRows(resetBorders)
+  const resetRows = !resetStyle && resetBorders
   return JSON.stringify({
+    borders: resetBorders ? resetBorders.borders ?? null : table.attrs?.borders ?? null,
     widths: table.attrs?.colWidthsPct ?? null,
     widthPx: table.attrs?.widthPx ?? null,
     widthPct: table.attrs?.widthPct ?? null,
@@ -1026,7 +1096,7 @@ export function tableStructureSignature(table: PmNode): string {
     autoFitEdited: table.attrs?.tblAutoFitEdited ?? false,
     cellMar: table.attrs?.cellMar ?? null,
     cellMarEdited: table.attrs?.cellMarEdited ?? false,
-    tblStyle: table.attrs?.tblStyleId ?? null,
+    tblStyle: resetStyle ? resetBorders?.tblStyleId ?? null : table.attrs?.tblStyleId ?? null,
     tblAlign: table.attrs?.tblAlign ?? null,
     tblFloat: table.attrs?.tblFloat ?? null,
     tblFloatXTwips: table.attrs?.tblFloatXTwips ?? null,
@@ -1037,24 +1107,29 @@ export function tableStructureSignature(table: PmNode): string {
     tblFloatEdited: table.attrs?.tblFloatEdited ?? false,
     tblLook: table.attrs?.tblLook ?? null,
     tblLookEdited: table.attrs?.tblLookEdited ?? false,
-    rows: (table.content ?? []).map((row) => [
+    // Keep the five row tuple fields stable for validTableRows' span check.
+    cantSplit: (table.content ?? []).map((row, r) =>
+      resetRows ? !!resetRows.rowCantSplit?.[r] : !!row.attrs?.cantSplit,
+    ),
+    rows: (table.content ?? []).map((row, r) => [
       row.attrs?.heightTwips ?? null,
-      row.attrs?.repeatHeader ?? false,
-      row.attrs?.repeatHeaderEdited ?? false,
+      resetRows ? !!resetRows.repeatHeaderRows?.[r] : row.attrs?.repeatHeader ?? false,
+      resetRows ? false : row.attrs?.repeatHeaderEdited ?? false,
       // accepting/rejecting revisions strips records from trPr/tcPr: include them in the signature to trigger regeneration (works for empty rows too)
       row.attrs?.rawTrPr ?? null,
       row.attrs?.rowRevision ?? null,
-      ...(row.content ?? []).map((cell) => [
+      ...(row.content ?? []).map((cell, c) => [
         cell.type,
         cell.attrs?.colspan ?? 1,
         cell.attrs?.rowspan ?? 1,
         cell.attrs?.colwidth ?? null,
-        cell.attrs?.fill ?? null,
-        cell.attrs?.color ?? null,
-        cell.attrs?.bold ?? false,
+        cell.attrs?.gridGap ?? false,
+        resetStyle ? source?.[r]?.[c]?.fill ?? null : cell.attrs?.fill ?? null,
+        resetStyle ? source?.[r]?.[c]?.styleColor ?? null : cell.attrs?.color ?? null,
+        resetStyle ? source?.[r]?.[c]?.styleBold ?? false : cell.attrs?.bold ?? false,
         cell.attrs?.align ?? null,
         cell.attrs?.vAlign ?? null,
-        cell.attrs?.borders ?? null,
+        source ? source[r]?.[c]?.borders ?? null : cell.attrs?.borders ?? null,
         cell.attrs?.rawTcPr ?? null,
         cell.attrs?.cellRevision ?? null,
       ]),
@@ -1074,7 +1149,10 @@ function inlineFormattingSignature(content: PmNode[] | undefined): string[] {
               .map((mark) => [mark.type, mark.attrs ?? null]),
           )
         : node.type
-    if (styles[styles.length - 1] !== style) styles.push(style)
+    // Adjacent inserted pictures must not collapse to the same formatting signature.
+    if (node.type === 'docInlineImage' && node.attrs?.xml === 'dw001:cell-picture')
+      styles.push('new-cell-picture')
+    else if (styles[styles.length - 1] !== style) styles.push(style)
   }
   return styles
 }
@@ -1107,8 +1185,107 @@ function unwrapBlockRevisionXml(xml: string): string {
   return match ? match[2] : xml
 }
 
+// Read only logical geometry and edge formatting. Never use a row's PM child
+// count as a column count: the complete row can consist of continuation cells.
+export function inspectPmTable(table: PmNode, original?: TableModel, depth = 0): TableGrid {
+  const invalid = (row: number, col: number, reason: string): TableGrid => ({
+    rows: table.content?.length ?? 0,
+    cols: 0,
+    depth,
+    headerRows: 0,
+    cells: [],
+    covered: [],
+    missing: [],
+    issues: [{ row, col, reason }],
+  })
+  if (table.type !== 'docTable') return invalid(0, 0, 'expected docTable')
+  const bad = invalidPmSpan(table)
+  if (bad) return invalid(bad.row, bad.col, bad.reason)
+  return inspectConvertedTable(table, physicalTableModel(table), original, depth)
+}
+
+function invalidPmSpan(table: PmNode) {
+  const invalid = (row: number, col: number, reason: string) => ({ row, col, reason })
+  const occupiedUntil: number[] = []
+  const rows = table.content ?? []
+  let slots = 0
+  for (const [r, row] of rows.entries()) {
+    if (row.type !== 'docTableRow') return invalid(r, 0, 'expected docTableRow')
+    let col = 0
+    for (const cell of row.content ?? []) {
+      while (occupiedUntil[col] > r) col++
+      if (cell.attrs?.gridGap && (cell.content ?? []).some(
+        (p) => p.type !== 'docParagraph' || p.content?.length,
+      )) return invalid(r, col, 'content in grid gap')
+      if (cell.type !== 'docTableCell' && cell.type !== 'docTableHeader')
+        return invalid(r, col, 'expected table cell')
+      const width = cell.attrs?.colspan ?? 1
+      const height = cell.attrs?.rowspan ?? 1
+      if (
+        typeof width !== 'number' ||
+        !Number.isSafeInteger(width) ||
+        width < 1 ||
+        col + width > 16384 ||
+        typeof height !== 'number' ||
+        !Number.isSafeInteger(height) ||
+        height < 1 ||
+        height + r > rows.length
+      )
+        return invalid(r, col, 'invalid colspan/rowspan')
+      slots += width * height
+      if (slots > 1000000) return invalid(r, col, 'grid exceeds inspection limit')
+      for (let i = 0; i < width; i++) {
+        if (occupiedUntil[col + i] > r) return invalid(r, col + i, 'intersecting spans')
+        occupiedUntil[col + i] = r + height
+      }
+      col += width
+    }
+  }
+  return null
+}
+
+function inspectConvertedTable(
+  table: PmNode,
+  model: TableModel,
+  original: TableModel | undefined,
+  depth: number,
+): TableGrid {
+  model.repeatHeaderRows = (table.content ?? []).map((row) => !!row.attrs?.repeatHeader)
+  model.tableLook = table.attrs?.tblLook as TableModel['tableLook']
+  model.borders = (table.attrs?.borders as TableModel['borders']) ?? undefined
+  if (original) {
+    const previous = inspectTableGrid(original, depth)
+    if (previous.issues.some((i) => i.reason !== 'gridBefore/gridAfter')) return previous
+    if (sameTableGeometry(original, model)) {
+      const sameStyle = model.tblStyleId === original.tblStyleId
+      model.borderContext = {
+        ...original.borderContext,
+        ...(!sameStyle ? { rules: undefined, styleKnown: false } : {}),
+        direct: tableDirectBorders(model.borders, original),
+      }
+      restoreContinuationBorders(model, original)
+    }
+  }
+  const grid = inspectTableGrid(model, depth)
+  const declared = (table.attrs?.colWidthsPct as number[] | undefined)?.length
+  if (declared && declared !== grid.cols)
+    grid.issues.push({
+      row: 0,
+      col: Math.min(declared, grid.cols),
+      reason: 'PM grid width mismatch',
+    })
+  return grid
+}
+
+
 /** Convert native table cells back to the physical OOXML-style TableModel grid. */
 export function pmTableToModel(table: PmNode): TableModel {
+  const issue = invalidPmSpan(table)
+  if (issue) unsafeRoundtrip('表格行 ' + issue.row + ' 列 ' + issue.col + ' ' + issue.reason)
+  return physicalTableModel(table)
+}
+
+function physicalTableModel(table: PmNode): TableModel {
   type ActiveSpan = {
     remaining: number
     span: number
@@ -1156,8 +1333,8 @@ export function pmTableToModel(table: PmNode): TableModel {
     let cursor = 0
     for (const cellNode of rowNode.content ?? []) {
       while (occupied.has(cursor)) cursor++
-      const colspan = Math.max(1, Number(cellNode.attrs?.colspan) || 1)
-      const rowspan = Math.max(1, Number(cellNode.attrs?.rowspan) || 1)
+      const colspan = Number(cellNode.attrs?.colspan ?? 1)
+      const rowspan = Number(cellNode.attrs?.rowspan ?? 1)
       const style = {
         fill: (cellNode.attrs?.fill as string | null) ?? undefined,
         color: (cellNode.attrs?.color as string | null) ?? undefined,
@@ -1293,6 +1470,7 @@ export function pmTableToModel(table: PmNode): TableModel {
       : {}),
     ...(table.attrs?.tblFill ? { fill: String(table.attrs.tblFill) } : {}),
     ...(rowHeightsTwips.some((h) => h !== null) ? { rowHeightsTwips, rowHeightRules } : {}),
+    rowCantSplit: (table.content ?? []).map((row) => !!row.attrs?.cantSplit),
     ...(repeatHeaderRows.some((value) => value !== null) ? { repeatHeaderRows } : {}),
     ...(rawTrPrs.some((r) => r !== null) ? { rawTrPrs } : {}),
     ...(rowRevisions.some((revision) => revision !== null) ? { rowRevisions } : {}),
@@ -1319,17 +1497,32 @@ export function pmTableToModel(table: PmNode): TableModel {
 export function runsToInline(runs: Run[]): PmNode[] {
   const nodes: PmNode[] = []
   for (const run of runs) {
+    if (run.mathTypeFieldXml !== undefined) {
+      nodes.push({
+        type: 'docMathTypeField',
+        attrs: { xml: run.mathTypeFieldXml, text: run.text },
+      })
+      continue
+    }
     if (run.math) {
+      const mathml = inlineMathML(run.math.omml)
+      const tall = run.math.oleRunXml && /<m:(?:f|nary)\b/.test(run.math.omml)
       nodes.push({
         type: 'docInlineMath',
         attrs: {
           omml: run.math.omml,
-          mathml: inlineMathML(run.math.omml),
+          mathml: tall ? mathml.replace(' display="inline"', ' display="inline" displaystyle="true"') : mathml,
+          oleRunXml: run.math.oleRunXml ?? null,
+          oleSizeHalfPoints: run.math.oleSizeHalfPoints ?? null,
           // recovered LaTeX makes parsed formulas re-editable; null = atom only
           latex: ommlToLatex(run.math.omml),
           text: run.text,
         },
       })
+      continue
+    }
+    if (run.eqLayout) {
+      nodes.push({ type: 'docEqLayout', attrs: { ...run.eqLayout }, marks: runMarks(run) })
       continue
     }
     if (run.ruby) {
@@ -1345,12 +1538,50 @@ export function runsToInline(runs: Run[]): PmNode[] {
         attrs: {
           kind: run.noteRef.kind,
           id: run.noteRef.id,
-          num: parseInt(run.text, 10) || 1,
+          num: Number.isFinite(parseInt(run.text, 10)) ? parseInt(run.text, 10) : 1,
+          fmt: run.noteRef.numFmt ?? null,
+          mark: run.noteRef.customMark ?? null,
+          rawRPr: run.rawRPr ?? null,
         },
       })
       continue
     }
     const marks = runMarks(run)
+    // Keep the source w:t in the model. Each display glyph carries its own
+    // code, so deleting or formatting one cannot change its neighbours.
+    const src = run.symbolSource
+    if (
+      run.symbolFallbackFont ||
+      (src && decodeSymbolText(src.fontAscii ?? src.font, src.text) === run.text)
+    ) {
+      const font = src?.fontAscii ?? src?.font ?? run.symbolFallbackFont!
+      for (const ch of src?.text ?? run.text) {
+        const code = ch.codePointAt(0)!
+        const whitespace = code <= 0x20 || code === 0xa0
+        const glyph = whitespace
+          ? ('\n\f\v'.includes(ch) ? null : ch)
+          : decodeSymbolChar(src ? font : 'symbol', code)
+        if (glyph === null) {
+          if ('\n\f\v'.includes(ch)) {
+            const attrs = ch === '\f' ? { pageBreak: true } : ch === '\v' ? { colBreak: true } : {}
+            nodes.push({ type: 'hardBreak', attrs, marks })
+          } else nodes.push({ type: 'text', text: ch, marks })
+          continue
+        }
+        const attrs = {
+          font,
+          char: code.toString(16).toUpperCase(),
+          textCode: whitespace && !src ? 'space' : true,
+          ...(src ? { source: { ...src, text: ch } } : {}),
+        }
+        nodes.push({
+          type: 'text',
+          text: !src && symbolFontCovers(font, ch) ? ch : glyph,
+          marks: [...marks, { type: 'docSym', attrs }],
+        })
+      }
+      continue
+    }
     // \n = soft line break, \f = in-paragraph page break, \v = column break
     const breakMarks = marks.length > 0 ? { marks } : {}
     for (const segment of symDisplayText(run).split(/([\n\f\v])/)) {
@@ -1397,7 +1628,7 @@ export function runsToInline(runs: Run[]): PmNode[] {
       })
     }
     if (run.xeTerm !== undefined) {
-      nodes.push({ type: 'docXeMark', attrs: { term: run.xeTerm } })
+      nodes.push({ type: 'docXeMark', attrs: { term: run.xeTerm, tc: run.tcField ?? null, ta: run.taField ?? null } })
     }
   }
   markLeadRule(nodes)
@@ -1434,7 +1665,16 @@ function runMarks(run: Run): PmMark[] {
   if (run.link)
     marks.push({
       type: 'link',
-      attrs: { href: run.link.href, rId: run.link.rId ?? null, tooltip: run.link.tooltip ?? null },
+      attrs: {
+        href: run.link.href,
+        rId: run.link.rId ?? null,
+        anchor: run.link.anchor ?? null,
+        history: run.link.history ?? null,
+        targetFrame: run.link.targetFrame ?? null,
+        docLocation: run.link.docLocation ?? null,
+        tooltip: run.link.tooltip ?? null,
+        plain: run.link.plain === true,
+      },
     })
   if (run.refField !== undefined)
     marks.push({
@@ -1734,12 +1974,35 @@ export function normalizeZoteroFieldParts(doc: PmNode): PmNode {
   return rebuild(doc)
 }
 
+// Only the editor knows whether an empty paragraph was created for navigation.
+// A missing flag is never evidence of a disposable paragraph.
+function withoutTableExit(doc: PmNode): PmNode {
+  const nodes = doc.content
+  if (!nodes || nodes.length < 2 || nodes[nodes.length - 2].type !== 'docTable') return doc
+  const last = nodes[nodes.length - 1]
+  const attrs = last.attrs
+  if (
+    last.type !== 'docParagraph' ||
+    attrs?.tableExitPlaceholder !== true ||
+    attrs.docxIndex != null ||
+    last.content?.length ||
+    last.marks?.length ||
+    last.text
+  ) return doc
+  // Preserve page breaks, style, annotations and unknown metadata.
+  if (Object.entries(attrs).some(([key, value]) =>
+    key !== 'tableExitPlaceholder' && value != null && value !== false,
+  )) return doc
+  return { ...doc, content: nodes.slice(0, -1) }
+}
+
 export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): SavePlan {
-  const doc = normalizeZoteroFieldParts(inputDoc)
   const originalByIndex = new Map<number, Block>()
   for (const block of originalBlocks) {
     if (!block.hidden && block.docxIndex !== null) originalByIndex.set(block.docxIndex, block)
   }
+
+  const doc = withoutTableExit(normalizeZoteroFieldParts(inputDoc))
 
   // Mixed-encoding guard: parse compresses wild producer relativeHeight values
   // (LibreOffice writes 1, 2, …) to compact ranks, but the raw XML keeps the
@@ -1840,7 +2103,11 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
     } | null
     const pushBlock = (block: SaveBlock) => {
       recordSdtEmit(node, block, saveBlocks.length)
-      saveBlocks.push(revision ? { ...block, revision } : block)
+      // The untouched source XML already contains its revision wrapper.
+      const prior = block.kind === 'original' ? originalByIndex.get(block.docxIndex)?.blockRevision : null
+      const same = prior && revision && prior.kind === revision.kind && prior.id === revision.id &&
+        prior.author === revision.author && prior.date === revision.date
+      saveBlocks.push(revision && !same ? { ...block, revision } : block)
     }
     if (node.type === 'docTable') {
       const idx = node.attrs?.docxIndex as number | null
@@ -1848,6 +2115,8 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
         idx !== null && idx !== undefined && !usedIndexes.has(idx)
           ? originalByIndex.get(idx)
           : undefined
+      if (idx != null && (!Number.isSafeInteger(idx) || idx < 0 || original?.type !== 'table'))
+        unsafeRoundtrip('表格锚点已失效 ' + idx)
       const model = pmTableToModel(node)
       if (original?.type === 'table') {
         usedIndexes.add(idx!)
@@ -1867,25 +2136,101 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
           pushBlock({ kind: 'xml', xml: unwrapBlockRevisionXml(original.originalXml) })
           continue
         }
+        // A plain style clear must not rebuild cell contents. Only use the
+        // surgical path if no subsequent edits replaced the cleared values.
+        const cleared = node.attrs?.tblStyleCleared && original.originalXml
+          ? clearTableStyleXml(original.originalXml) : undefined
+        if (cleared && formattingUnchanged && original.table && !node.attrs?.tblStyleId &&
+            !Object.keys(node.attrs?.borders ?? {}).length &&
+            node.content?.every(row => row.content?.every(cell =>
+              !cell.attrs?.fill && !cell.attrs?.bold && !cell.attrs?.color &&
+              !Object.keys(cell.attrs?.borders ?? {}).length)) &&
+            node.attrs?.originalStructure === tableStructureSignature(node, original.table, true)) {
+          const edits = tableTextsPatchFromModel(model, original)
+          const xml = edits ? patchTableCellTexts(cleared, edits) : cleared
+          if (edits && xml === cleared) unsafeRoundtrip('表格文字无法映射回原单元格')
+          changedCount++
+          pushBlock({ kind: 'xml', docxIndex: idx!, xml })
+          continue
+        }
+        // Border and row flag changes must not rebuild grids, runs, drawings, fields or
+        // continuation tcPr. Validate against the load-time signature before
+        // using a physical row/cell address. Text edits use their normal path.
+        const bordersOrRowFlags =
+          !structurallyUnchanged &&
+          formattingUnchanged &&
+          original.table &&
+          node.attrs?.originalStructure === tableStructureSignature(node, original.table)
+        if (bordersOrRowFlags && original.table) {
+          if (!original.originalXml) unsafeRoundtrip('原表内容不可用，无法原位写边框')
+          let xml = patchTableBorders(
+            original.originalXml,
+            original.table,
+            model,
+            (node.attrs?.borders as TableModel['borders']) ?? undefined,
+          )
+          const edits = tableTextsPatchFromModel(model, original)
+          if (edits) {
+            const patched = patchTableCellTexts(xml, edits)
+            if (patched === xml) unsafeRoundtrip('表格文字无法映射回原单元格')
+            xml = patched
+          }
+          if (xml === original.originalXml) {
+            pushBlock({ kind: 'original', docxIndex: idx! })
+          } else {
+            changedCount++
+            pushBlock({ kind: 'xml', docxIndex: idx!, xml })
+          }
+          continue
+        }
         const tableTexts =
           structurallyUnchanged && formattingUnchanged
             ? tableTextsPatchFromModel(model, original)
             : null
+        if (tableTexts && original.table && !sameTableGeometry(original.table, model))
+          unsafeRoundtrip('表格 ' + idx + ' 缺格，无法可靠映射文字')
         if (structurallyUnchanged && formattingUnchanged && tableTexts && original.originalXml) {
           changedCount++
-          pushBlock({ kind: 'xml', xml: patchTableCellTexts(original.originalXml, tableTexts) })
+          const xml = patchTableCellTexts(original.originalXml, tableTexts)
+          if (xml === original.originalXml) unsafeRoundtrip('表格文字无法映射回原单元格')
+          pushBlock({ kind: 'xml', docxIndex: idx!, xml })
         } else if (structurallyUnchanged && formattingUnchanged) {
           pushBlock({ kind: 'original', docxIndex: idx! })
         } else {
+          const source = original.table
+          if (!cleared) model.borders = (node.attrs?.borders as TableModel['borders']) ?? undefined
+          // Integer CSS px in PM are lossy. A row-only change should preserve
+          // the original twips when every displayed column still matches.
+          const widths = source?.colWidthsTwips
+          const current = model.colWidthsTwips
+          if (
+            widths && current && widths.length === current.length &&
+            widths.every((w, i) => Math.ceil(w / 15) * 15 === current[i])
+          ) model.colWidthsTwips = widths
+          if (source && !sameTableGeometry(source, model)) {
+            // null in the save model means preserve the original trPr, not
+            // a disabled header. Validate the effective flags from live rows.
+            const display = {
+              ...model,
+              repeatHeaderRows: (node.content ?? []).map((row) => !!row.attrs?.repeatHeader),
+            }
+            const problem = [source, display]
+              .flatMap((t) => inspectTableGrid(t).issues)
+              .find((i) => i.reason !== 'gridBefore/gridAfter')
+            if (problem) unsafeRoundtrip('表格 ' + idx + ' 行 ' + problem.row + ' 列 ' + problem.col + ' ' + problem.reason)
+            if (/<w:(?:drawing|pict|object|fldSimple|fldChar|instrText|sdt|altChunk|commentRangeStart|bookmarkStart|hyperlink)\b/.test(original.originalXml ?? ''))
+              unsafeRoundtrip('表格 ' + idx + ' 含无法随结构重建的对象')
+          }
           changedCount++
           pushBlock({
             kind: 'xml',
-            xml: generateTableModelXml(model, original.originalXml ?? undefined),
+            xml: generateTableWithLayout(model, cleared ?? original.originalXml ?? undefined, source),
           })
         }
       } else {
         changedCount++
-        pushBlock({ kind: 'xml', xml: generateTableModelXml(model) })
+        model.borders = (node.attrs?.borders as TableModel['borders']) ?? undefined
+        pushBlock({ kind: 'xml', xml: generateTableWithLayout(model) })
       }
       continue
     }
@@ -1895,6 +2240,8 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
         usedIndexes.add(idx)
         mapAnchor(idx)
         const original = originalByIndex.get(idx)!
+        if (node.attrs?.blockType !== original.type || original.originalXml == null)
+          unsafeRoundtrip('保护块与原始锚点不符')
         if (original.blockRevision && !revision && original.originalXml) {
           changedCount++
           pushBlock({ kind: 'xml', xml: unwrapBlockRevisionXml(original.originalXml) })
@@ -1902,7 +2249,10 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
         }
         const imagePatch = imagePatchOf(node, original)
         const tableTexts = tableTextsPatch(node, original)
-        const textboxTexts = textboxParasPatch(node, original)
+        const boxDecisions = textboxReview(node,original)
+        const textboxTexts = boxDecisions.size ? null : textboxParasPatch(node, original)
+        if (boxDecisions.size && (!original.originalXml || imagePatch || tableTexts || node.attrs?.imageReplace))
+          unsafeRoundtrip('文本框修订与其他对象改动冲突')
         const textboxSizes = textboxSizesPatch(node, original)
         const textboxStyles = textboxStylesPatch(node, original)
         const textboxOffsetX =
@@ -1941,6 +2291,8 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
           let xml = imagePatch
             ? patchImageParagraphXml(original.originalXml, imagePatch)
             : original.originalXml
+          if (imagePatch?.altText !== undefined)
+            xml = setDrawingAltText(xml, imagePatch.altText)
           if (imagePatch?.wrap !== undefined) {
             const posOffset =
               imagePatch.posOffsetX !== undefined && imagePatch.posOffsetY !== undefined
@@ -2000,11 +2352,12 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
           changedCount++
           pushBlock({ kind: 'xml', xml: patchTableCellTexts(original.originalXml, tableTexts) })
         } else if (
-          (textboxTexts || textboxSizes || textboxStyles || textboxPositionChanged) &&
+          (boxDecisions.size || textboxTexts || textboxSizes || textboxStyles || textboxPositionChanged) &&
           original.originalXml
         ) {
           changedCount++
           let xml = original.originalXml
+          if (boxDecisions.size) xml = patchTextboxRevisions(xml,boxDecisions)
           if (textboxTexts) xml = patchTextboxParas(xml, textboxTexts)
           if (textboxSizes) xml = patchTextboxSizes(xml, textboxSizes)
           if (textboxStyles) xml = patchShapeStyles(xml, textboxStyles)
@@ -2049,6 +2402,8 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
       } else if (idx !== null && idx !== undefined && originalByIndex.has(idx)) {
         // pasted copy: the anchor is consumed by the first occurrence, so clone from the block's own data
         const original = originalByIndex.get(idx)!
+        if (node.attrs?.blockType !== original.type || original.type === 'passthrough')
+          unsafeRoundtrip('无法安全复制原始保护块')
         const image = imageFromProtectedAttrs(node)
         if (image) {
           changedCount++
@@ -2057,12 +2412,17 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
           changedCount++
           pushBlock({ kind: 'xml', xml: stripAnchorMarkers(original.originalXml) })
         } else {
-          console.warn('dropping unclonable copy of protected block', node.attrs?.label)
+          unsafeRoundtrip('无法重建保护块副本')
         }
+      } else if (idx != null) {
+        unsafeRoundtrip('保护块引用失效')
       } else if (node.attrs?.genXml) {
         // editor-created table or other self-contained fragment
         changedCount++
         let xml = String(node.attrs.genXml)
+        if (!/^\s*<w:(?:p|tbl|sdt|ins|del|altChunk|customXml)\b/.test(xml) &&
+            !(node.attrs.invisibleMarker && isTocBookmarkXml(xml)))
+          unsafeRoundtrip('保护块缺少有效 XML')
         const table = node.attrs?.table as TableModel | null
         if (table && node.attrs?.blockType === 'table') {
           xml = patchTableCellTexts(
@@ -2104,7 +2464,11 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
         }
         if (genBox) {
           xml = patchShapeStyles(xml, [
-            { fillHex: genBox.fill ?? null, borderHex: genBox.borderColor ?? null },
+            {
+              fillHex: genBox.fill ?? null,
+              borderHex: genBox.borderColor ?? null,
+              rotDeg: genBox.rotDeg ?? undefined,
+            },
           ])
         }
         // apply wrap changes for floating textboxes/shapes
@@ -2128,8 +2492,7 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
         if (node.attrs.imageHeightPx) image.heightPx = Number(node.attrs.imageHeightPx)
         const align = node.attrs.imageAlign as NewImage['align'] | null
         if (align) image.align = align
-        const wrap = node.attrs.imageWrap as ImageWrap | null
-        if (wrap) image.wrap = wrap
+        applyGeneratedPictureAttrs(image, node.attrs)
         if (node.attrs.imageZOrder != null) image.zOrder = Number(node.attrs.imageZOrder)
         if (node.attrs.imageRotDeg) image.rotDeg = Number(node.attrs.imageRotDeg)
         if (node.attrs.imageFlipH) image.flipH = true
@@ -2163,9 +2526,8 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
         if (image) {
           changedCount++
           pushBlock({ kind: 'image', image })
-        }
+        } else unsafeRoundtrip('保护块缺少有效锚点或可重建内容')
       }
-      // any other protected node without an anchor or generated payload cannot be regenerated; drop it
       continue
     }
 
@@ -2189,6 +2551,65 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
       if (original && !usedIndexes.has(idx!)) {
         usedIndexes.add(idx!)
         mapAnchor(idx!)
+        const before = mergeRuns(original.runs ?? [])
+        const after = mergeRuns(generated.runs)
+        if (original.altChunk) unsafeRoundtrip('嵌入内容无法局部重建')
+        // Compare physical runs before a size-only change can be mistaken for
+        // a general rebuild. Keep the exact source text and whitespace bytes.
+        const runs = original.runs
+        if (
+          original.originalXml &&
+          !original.sdtShell &&
+          !generated.sdtShell &&
+          runs &&
+          runs.length === generated.runs.length &&
+          runs.some((r, i) => r.sizeHalfPoints !== generated.runs[i].sizeHalfPoints)
+        ) {
+          const restored = generated.runs.map((r, i) => ({
+            ...r,
+            sizeHalfPoints: runs[i].sizeHalfPoints,
+          }))
+          if (signatureOfBlock(original) === signatureOfGenerated({ ...generated, runs: restored })) {
+            const xml = patchAlignedSizes(original.originalXml, runs, generated.runs)
+            if (xml !== null) {
+              pushBlock({ kind: 'xml', docxIndex: idx!, xml })
+              continue
+            }
+          }
+        }
+        if (original.originalXml && before.length === after.length && before.some((r) => r.math?.oleRunXml)) {
+          const replacements = new Map<string, string>()
+          const restored = after.map((run, i) => {
+            const source = before[i].math?.oleRunXml
+            if (!source || !run.math || run.math.oleRunXml) return run
+            replacements.set(source, run.math.omml)
+            return before[i]
+          })
+          const unchanged = restored.map((run, i) => ({ ...run, text: before[i].text }))
+          if (replacements.size && signatureOfBlock(original) === signatureOfGenerated({ ...generated, runs: unchanged })) {
+            const aligned = restored.every((run, i) => run.text === before[i].text)
+              ? original.originalXml
+              : patchAlignedText(original.originalXml, before, restored)
+            const xml = aligned && patchMathTypeRuns(aligned, replacements)
+            if (xml) {
+              pushBlock({ kind: 'xml', docxIndex: idx!, xml })
+              continue
+            }
+          }
+        }
+        if (original.originalXml && before.length === after.length &&
+            signatureOfBlock(original) === signatureOfGenerated({
+              ...generated, runs: after.map((run,i) => ({ ...run, text: before[i].text })),
+            })) {
+          const xml = patchAlignedText(original.originalXml, before, after)
+          if (xml !== null && xml !== original.originalXml) {
+            pushBlock({ kind: 'xml', docxIndex: idx!, xml })
+            continue
+          }
+        }
+        if (original.originalXml &&
+            /<(?:w:(?:object|permStart|permEnd|customXml|altChunk|fldSimple)|mc:AlternateContent|(?!(?:w|m|a|wp|pic|v|o|wps|wpg|w14|w15):)[\w.-]+:[\w.-]+)\b/.test(original.originalXml))
+          unsafeRoundtrip('该段含无法无损重建的对象或扩展')
         applyRawPPr(generated, original)
       } else if (original) {
         // A split twin inherits the source node's attrs, but pPrChange and
@@ -2298,6 +2719,22 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
   }
 }
 
+// GenOffice Docs 0688a850 applyImageFloatAttrs, adapted to this engine's offset model.
+// The editor attrs hold the latest edits. In particular, an inline picture must
+// not inherit the initial floating position recorded in genImage at insertion.
+function applyGeneratedPictureAttrs(image: NewImage, attrs: Record<string, unknown>): void {
+  if (attrs.imageAlt) image.altText = String(attrs.imageAlt)
+  else if (attrs.imageAlt !== undefined) delete image.altText
+  const wrap = attrs.imageWrap as ImageWrap | null
+  if (wrap) image.wrap = wrap
+  else delete image.wrap
+  if (wrap && attrs.imageOffsetXEmu != null && attrs.imageOffsetYEmu != null) {
+    const bases = [attrs.imageRelH, attrs.imageRelV]
+    const relativeTo = bases.includes('page') ? 'page' : bases.includes('margin') ? 'margin' : undefined
+    image.posOffsetEmu = { x: Number(attrs.imageOffsetXEmu), y: Number(attrs.imageOffsetYEmu), relativeTo }
+  } else delete image.posOffsetEmu
+}
+
 /** rebuild a pasted image copy from its preview bytes; null when not materializable */
 function imageFromProtectedAttrs(node: PmNode): NewImage | null {
   if (node.attrs?.blockType !== 'image') return null
@@ -2312,8 +2749,7 @@ function imageFromProtectedAttrs(node: PmNode): NewImage | null {
     : { base64: m![2], mime: m![1] as NewImage['mime'], widthPx, heightPx }
   const align = node.attrs?.imageAlign as NewImage['align'] | null
   if (align) image.align = align
-  const wrap = node.attrs?.imageWrap as ImageWrap | null
-  if (wrap) image.wrap = wrap
+  applyGeneratedPictureAttrs(image, node.attrs)
   if (node.attrs?.imageZOrder != null) image.zOrder = Number(node.attrs.imageZOrder)
   if (node.attrs?.imageRotDeg) image.rotDeg = Number(node.attrs.imageRotDeg)
   if (node.attrs?.imageFlipH) image.flipH = true
@@ -2336,12 +2772,14 @@ function chartPatchOf(
 ): { partPath: string; patch: ChartPatch } | null {
   const current = node.attrs?.chartDisplay as ChartDisplay | null
   const initial = original.chartDisplay
-  if (!current || !initial || current.partPath !== initial.partPath) return null
+  if (!current && !initial) return null
+  if (!current || !initial || current.partPath !== initial.partPath)
+    unsafeRoundtrip('图表原始部件无法定位')
   if (
     current.series.length !== initial.series.length ||
     current.categories.length !== initial.categories.length
   ) {
-    return null
+    unsafeRoundtrip('图表序列或分类数量已改变')
   }
   const patch: ChartPatch = {}
   if (initial.title !== undefined && (current.title ?? '') !== initial.title) {
@@ -2357,13 +2795,14 @@ function chartPatchOf(
   let serChanged = false
   const series = current.series.map((ser, i): ChartSeriesPatch | null => {
     const orig = initial.series[i]
-    if (ser.values.length !== orig.values.length) return null
+    if (ser.values.length !== orig.values.length) unsafeRoundtrip('图表数据长度已改变')
     const serPatch: ChartSeriesPatch = {}
     if (orig.name !== undefined && (ser.name ?? '') !== orig.name) serPatch.name = ser.name ?? ''
     let valChanged = false
     const values = ser.values.map((value, j) => {
       // gaps in the cache have no pt to patch; they stay read-only
-      if (value === orig.values[j] || orig.values[j] === null) return null
+      if (value === orig.values[j]) return null
+      if (orig.values[j] === null || !Number.isFinite(value)) unsafeRoundtrip('图表缓存缺少可编辑数据点')
       valChanged = true
       return value
     })
@@ -2378,6 +2817,7 @@ function chartPatchOf(
 }
 
 interface ImageBlockPatch {
+  altText?: string
   widthPx?: number
   heightPx?: number
   align?: 'left' | 'center' | 'right' | null
@@ -2402,6 +2842,8 @@ interface ImageBlockPatch {
 function imagePatchOf(node: PmNode, original: Block): ImageBlockPatch | null {
   if (original.type !== 'image' || node.attrs?.blockType !== 'image') return null
   const patch: ImageBlockPatch = {}
+  const alt = String(node.attrs?.imageAlt ?? '')
+  if (alt !== (original.imageAlt ?? '')) patch.altText = alt
   const crop =
     (node.attrs?.imageCrop as { l: number; t: number; r: number; b: number } | null) ?? null
   const origCrop = original.imageCrop ?? null
@@ -2417,9 +2859,15 @@ function imagePatchOf(node: PmNode, original: Block): ImageBlockPatch | null {
   if (cropChanged) {
     patch.crop = crop
   }
-  const w = node.attrs?.imageWidthPx ? Number(node.attrs.imageWidthPx) : null
-  const h = node.attrs?.imageHeightPx ? Number(node.attrs.imageHeightPx) : null
+  const w = node.attrs?.imageWidthPx != null ? Number(node.attrs.imageWidthPx) : null
+  const h = node.attrs?.imageHeightPx != null ? Number(node.attrs.imageHeightPx) : null
+  if ((w !== null && (!Number.isFinite(w) || w <= 0)) ||
+      (h !== null && (!Number.isFinite(h) || h <= 0)))
+    unsafeRoundtrip('图片尺寸无效')
   if (w && h && (w !== (original.imageWidthPx ?? null) || h !== (original.imageHeightPx ?? null))) {
+    if (node.attrs?.imageDataUrl && original.imageDataUrl &&
+        node.attrs.imageDataUrl !== original.imageDataUrl && !node.attrs.imageReplace)
+      unsafeRoundtrip('图片来源与原锚不一致')
     patch.widthPx = w
     patch.heightPx = h
   }
@@ -2428,7 +2876,14 @@ function imagePatchOf(node: PmNode, original: Block): ImageBlockPatch | null {
     patch.align = align
   }
   const wrap = (node.attrs?.imageWrap as ImageWrap | null) ?? null
-  if (wrap !== (original.imageWrap ?? null)) {
+  // Picking the same side as an offset-based anchor still changes its
+  // position. Rebuild the anchor instead of silently keeping the old offsets.
+  const resetPlacement = wrap && node.attrs?.imageOffsetXEmu == null &&
+    node.attrs?.imageOffsetYEmu == null && node.attrs?.imagePosH == null &&
+    node.attrs?.imagePosV == null && (
+      original.imageOffsetXEmu != null || original.imagePosH != null || original.imagePosV != null
+    )
+  if (wrap !== (original.imageWrap ?? null) || resetPlacement) {
     patch.wrap = wrap
   }
   const zOrder = node.attrs?.imageZOrder != null ? Number(node.attrs.imageZOrder) : undefined
@@ -2528,7 +2983,9 @@ function tableTextsPatchFromModel(
       if (rich && rich.length === cell.paras.length) {
         if (rich.length === origTexts.length) {
           return rich.map((p, i): CellParaPatch =>
-            p.runs.map((run) => run.text).join('') === origTexts[i] ? null : { runs: p.runs },
+            p.runs.map((run) => run.text).join('') === origTexts[i]
+              ? null
+              : { runs: p.runs, originalRuns: originalCell.richParas?.[i]?.runs },
           )
         }
         return rich.map((p): CellParaPatch => ({ runs: p.runs }))
@@ -2575,6 +3032,67 @@ function nestedTextsDiff(
     })
   })
   return changed ? grid : null
+}
+
+// The host may attach explicit decisions. Older story models carry only the
+// resulting runs. Infer a decision only if its retained text is unambiguous.
+function textboxReview(node: PmNode, block: Block): Map<number, RevisionResolution[]> {
+  const decisions = new Map<number, RevisionResolution[]>()
+  const boxes = node.attrs?.textboxes as TextboxDisplay[] | undefined
+  if (!boxes) return decisions
+  let unrelatedEdit = false
+  for (const [i, box] of boxes.entries()) {
+    const original = block.textboxes?.[i]
+    if (!original && box.revisionsResolved?.length) unsafeRoundtrip('文本框修订锚点不存在')
+    if (!original || (!box.revisionsResolved?.length && JSON.stringify(original.paras) === JSON.stringify(box.paras))) continue
+    const list = box.revisionsResolved?.slice() ?? []
+    const infer = !list.length
+    const known = new Map<string,'accept'|'reject'>()
+    const choose = (id: string | undefined, mode: 'accept'|'reject') => {
+      if (!id || (known.has(id) && known.get(id) !== mode)) unsafeRoundtrip('文本框修订缺少唯一标识')
+      known.set(id,mode)
+    }
+    if (infer && original.reviewSource) {
+      for (const [p, para] of original.paras.entries()) {
+        const next = box.paras[p]
+        if (!next) unsafeRoundtrip('文本框已重新分段')
+        if (next.pPrResolved) choose(para.pPrChangeInfo?.id,next.pPrResolved)
+        const groups = (v: typeof para) => [v.runs,...(v.cells ?? []).flatMap(cell=>cell.paras)]
+        const after = groups(next)
+        for (const [j,runs] of groups(para).entries()) {
+          const live = after[j]
+          if (!live) unsafeRoundtrip('文本框单元格已改变')
+          let at = 0
+          for (const run of runs) {
+            const kept = live[at]?.text === run.text
+            for (const type of ['ins','del','rPrChange'] as const) {
+              const rec = run[type]
+              if (!rec || (kept && live[at][type]?.id === rec.id)) continue
+              if (type === 'rPrChange') {
+                if (!kept) unsafeRoundtrip('文本框格式决定不明确')
+                choose(rec.id, JSON.stringify({...run,rPrChange:undefined}) === JSON.stringify(live[at]) ? 'accept':'reject')
+              } else choose(rec.id, (type === 'ins') === kept ? 'accept':'reject')
+            }
+            if (kept) at++
+            else if (!run.ins && !run.del) unrelatedEdit = true
+          }
+          if (at !== live.length) unrelatedEdit = true
+        }
+      }
+      for (const [id,mode] of known) list.push({mode, filter:{ids:[id]}})
+    }
+    if (!list.length) {
+      if (original.reviewSource) unsafeRoundtrip('文本框仍有修订，无法安全重建')
+      unrelatedEdit = true
+      continue
+    }
+    if (!original.reviewSource || original.reviewSource !== box.reviewSource ||
+        original.txbxIndex === undefined || box.txbxIndex !== original.txbxIndex ||
+        decisions.has(original.txbxIndex)) unsafeRoundtrip('文本框修订来自其他位置或旧会话')
+    decisions.set(original.txbxIndex,list)
+  }
+  if (unrelatedEdit && decisions.size) unsafeRoundtrip('文本框修订与文本改动须分别保存')
+  return decisions
 }
 
 /** rich-run signature of one textbox paragraph, for per-paragraph change detection */
@@ -2660,9 +3178,11 @@ function textboxStylesPatch(node: PmNode, original: Block): (ShapeStylePatch | n
       (box.borderColor ?? null) !== (initial[index].borderColor ?? null)
         ? (box.borderColor ?? null)
         : undefined
-    if (fillHex === undefined && borderHex === undefined) return null
+    const angle = box.rotDeg ?? 0
+    const rotDeg = angle === (initial[index].rotDeg ?? 0) ? undefined : angle
+    if (fillHex === undefined && borderHex === undefined && rotDeg === undefined) return null
     changed = true
-    return { fillHex, borderHex }
+    return { fillHex, borderHex, rotDeg }
   })
   return changed ? styles : null
 }
@@ -2749,8 +3269,10 @@ function nodeFormat(node: PmNode): ParaFormat | undefined {
     format.spaceAfterAuto = node.attrs.spaceAfterAuto as boolean
   if (node.attrs?.contextualSpacing != null)
     format.contextualSpacing = node.attrs.contextualSpacing as boolean
+  if (typeof node.attrs?.snapToGrid === 'boolean') format.snapToGrid = node.attrs.snapToGrid
   if (node.attrs?.pageBreakBefore) format.pageBreakBefore = true
   if (node.attrs?.bidi) format.bidi = true
+  else if (node.attrs?.bidiInherited) format.bidiInherited = true
   if (node.attrs?.autoSpaceDE != null) format.autoSpaceDE = node.attrs.autoSpaceDE as boolean
   if (node.attrs?.autoSpaceDN != null) format.autoSpaceDN = node.attrs.autoSpaceDN as boolean
   // legacy single-switch attr (sessions before the DE/DN split): both flags follow it
@@ -2762,6 +3284,14 @@ function nodeFormat(node: PmNode): ParaFormat | undefined {
   }
   if (node.attrs?.eaLang) format.eastAsiaLang = String(node.attrs.eaLang)
   if (node.attrs?.shadingFill) format.shadingFill = String(node.attrs.shadingFill)
+  if (node.attrs?.shadingPattern) {
+    try {
+      const pattern = JSON.parse(String(node.attrs.shadingPattern))
+      if (typeof pattern?.val === 'string') format.shadingPattern = pattern
+    } catch {
+      /* Ignore malformed pattern attributes. */
+    }
+  }
   if (node.attrs?.borders) format.borders = String(node.attrs.borders)
   if (node.attrs?.borderLines) {
     try {
@@ -2776,7 +3306,7 @@ function nodeFormat(node: PmNode): ParaFormat | undefined {
   if (node.attrs?.tabStops) {
     try {
       const parsed = JSON.parse(String(node.attrs.tabStops))
-      if (Array.isArray(parsed) && parsed.length > 0) format.tabStops = parsed
+      if (Array.isArray(parsed)) format.tabStops = parsed
     } catch {
       /* ignore malformed */
     }
@@ -2914,7 +3444,9 @@ export function inlineToRuns(content: PmNode[]): Run[] {
         (prev.noteRef ||
           prev.xeTerm !== undefined ||
           prev.math ||
+          prev.mathTypeFieldXml !== undefined ||
           prev.sym ||
+          prev.eqLayout ||
           prev.ruby ||
           prev.image)
       if (node.marks?.length) runs.push(runFromMarks(ch, node.marks))
@@ -2924,8 +3456,11 @@ export function inlineToRuns(content: PmNode[]): Run[] {
     }
     if (node.type === 'docNoteRef') {
       runs.push({
-        text: String(node.attrs?.num ?? 1),
+        text: String(node.attrs?.mark ?? node.attrs?.num ?? 1),
+        ...(node.attrs?.rawRPr ? { rawRPr: String(node.attrs.rawRPr) } : {}),
         noteRef: {
+          ...(node.attrs?.mark != null ? { customMark: String(node.attrs.mark) } : {}),
+          ...(node.attrs?.fmt ? { numFmt: String(node.attrs.fmt) } : {}),
           kind: (node.attrs?.kind as 'footnote' | 'endnote') ?? 'footnote',
           id: String(node.attrs?.id ?? ''),
         },
@@ -2933,12 +3468,47 @@ export function inlineToRuns(content: PmNode[]): Run[] {
       continue
     }
     if (node.type === 'docXeMark') {
-      runs.push({ text: '', xeTerm: String(node.attrs?.term ?? '') })
+      const { tc, ta } = node.attrs ?? {}
+      runs.push({
+        text: '',
+        xeTerm: String(node.attrs?.term ?? ''),
+        ...(typeof tc === 'string' ? { tcField: tc } : {}),
+        ...(typeof ta === 'string' ? { taField: ta } : {}),
+      })
+      continue
+    }
+    if (node.type === 'docMathTypeField') {
+      const xml = String(node.attrs?.xml ?? '')
+      if (xml) runs.push({ text: String(node.attrs?.text ?? ''), mathTypeFieldXml: xml })
       continue
     }
     if (node.type === 'docInlineMath') {
       const omml = String(node.attrs?.omml ?? '')
-      if (omml) runs.push({ text: String(node.attrs?.text ?? ''), math: { omml } })
+      const oleRunXml = String(node.attrs?.oleRunXml ?? '')
+      const oleSizeHalfPoints = Number(node.attrs?.oleSizeHalfPoints)
+      if (omml) runs.push({
+        text: String(node.attrs?.text ?? ''),
+        math: {
+          omml,
+          ...(oleRunXml ? { oleRunXml } : {}),
+          ...(oleSizeHalfPoints > 0 ? { oleSizeHalfPoints } : {}),
+        },
+      })
+      continue
+    }
+    if (node.type === 'docEqLayout') {
+      const kind = node.attrs?.kind === 'combine' ? 'combine' : 'enclose'
+      const a = String(node.attrs?.a ?? '')
+      const b = String(node.attrs?.b ?? '')
+      const style = node.attrs?.style
+      const xml = String(node.attrs?.xml ?? '')
+      const text = kind === 'combine' ? a + b : b
+      const run = runFromMarks(text, node.marks ?? [])
+      if (xml) run.eqLayout = {
+        kind, a, b, xml,
+        ...(style === 'enlarge' || style === 'shrink' ? { style } : {}),
+      }
+      runs.push(run)
       continue
     }
     if (node.type === 'docRuby') {
@@ -2953,8 +3523,25 @@ export function inlineToRuns(content: PmNode[]): Run[] {
     }
     if (node.type === 'docInlineImage') {
       const dataUrl = String(node.attrs?.dataUrl ?? '')
-      const xml = String(node.attrs?.xml ?? '')
+      let xml = String(node.attrs?.xml ?? '')
+      if (xml === 'dw001:cell-picture') {
+        const width = Number(node.attrs?.widthPx)
+        const height = Number(node.attrs?.heightPx)
+        if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 ||
+            !/^data:image\/(png|jpeg|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(dataUrl))
+          unsafeRoundtrip('Invalid new cell picture')
+        // The table serializer has no relationship allocator. saveDocx resolves
+        // this private token before writing the table to the package.
+        xml = '<dw001-cell-picture w="' + width + '" h="' + height + '" src="' + dataUrl + '"/>'
+      }
       const rule = node.attrs?.rule as NonNullable<Run['image']>['rule'] | null | undefined
+      if (xml && !rule && /<wp:(?:inline|anchor)\b/.test(xml)) {
+        const widthPx = Number(node.attrs?.widthPx)
+        const heightPx = Number(node.attrs?.heightPx)
+        if (runPictureSizeChanged(xml, widthPx, heightPx))
+          xml = patchImageParagraphXml(xml, { widthPx, heightPx })
+        if (node.attrs?.altText != null) xml = setDrawingAltText(xml, String(node.attrs.altText))
+      }
       if ((dataUrl || rule) && xml) {
         runs.push({
           text: '',
@@ -3014,13 +3601,49 @@ function runFromMarks(text: string, marks: PmMark[]): Run {
       run.link = {
         href: String(mark.attrs?.href ?? ''),
         rId: (mark.attrs?.rId as string) ?? undefined,
+        ...(typeof mark.attrs?.anchor === 'string' ? { anchor: mark.attrs.anchor } : {}),
+        ...(typeof mark.attrs?.history === 'string' ? { history: mark.attrs.history } : {}),
+        ...(typeof mark.attrs?.targetFrame === 'string'
+          ? { targetFrame: mark.attrs.targetFrame }
+          : {}),
+        ...(typeof mark.attrs?.docLocation === 'string'
+          ? { docLocation: mark.attrs.docLocation }
+          : {}),
         tooltip: (mark.attrs?.tooltip as string) ?? undefined,
+        ...(mark.attrs?.plain ? { plain: true } : {}),
       }
     } else if (mark.type === 'refField') {
       run.refField = String(mark.attrs?.name ?? '')
       if (mark.attrs?.instr) run.refInstr = String(mark.attrs.instr)
       if (mark.attrs?.dirty === true) run.fldDirty = true
     } else if (mark.type === 'docSym') {
+      if (mark.attrs?.textCode === 'space') {
+        if (!text.trim()) run.symbolFallbackFont = String(mark.attrs.font)
+        continue
+      }
+      if (mark.attrs?.textCode === true) {
+        const src = mark.attrs.source as Run['symbolSource']
+        if (src) {
+          const ch = decodeSymbolText(src.fontAscii ?? src.font, src.text)
+          if (ch && [...text].every((c) => c === ch)) {
+            run.symbolSource = { ...src, text: src.text.repeat(text.length / ch.length) }
+          }
+          continue
+        }
+        // Reverse only the original stand-in. New text under the mark is literal.
+        const code = parseInt(String(mark.attrs.char), 16)
+        if (code >= 0xf020 && code <= 0xf0ff) {
+          const glyph = decodeSymbolChar('symbol', code)
+          if (glyph) {
+            const raw = String.fromCodePoint(code)
+            run.text = run.text.split(glyph).join(raw)
+            if ([...run.text].every((c) => c === raw)) {
+              run.symbolFallbackFont = String(mark.attrs.font)
+            }
+          }
+        }
+        continue
+      }
       run.sym = { font: String(mark.attrs?.font ?? ''), char: String(mark.attrs?.char ?? '') }
       if (run.text === symbolPuaChar(run.sym.char))
         run.text = symbolGlyph(run.sym.font, run.sym.char) ?? run.text
@@ -3121,7 +3744,9 @@ function mergeRuns(runs: Run[]): Run[] {
       run.instrField !== undefined ||
       run.sdtCheckboxXml !== undefined ||
       run.math ||
+      run.mathTypeFieldXml !== undefined ||
       run.sym ||
+      run.eqLayout ||
       run.ruby ||
       run.image ||
       prev?.noteRef ||
@@ -3129,11 +3754,20 @@ function mergeRuns(runs: Run[]): Run[] {
       prev?.instrField !== undefined ||
       prev?.sdtCheckboxXml !== undefined ||
       prev?.math ||
+      prev?.mathTypeFieldXml !== undefined ||
       prev?.sym ||
+      prev?.eqLayout ||
       prev?.ruby ||
       prev?.image
-    if (prev && !atomic && runStyleKey(prev) === runStyleKey(run)) prev.text += run.text
-    else merged.push({ ...run })
+    if (prev && !atomic && runStyleKey(prev) === runStyleKey(run)) {
+      prev.text += run.text
+      if (prev.symbolSource && run.symbolSource) {
+        prev.symbolSource = {
+          ...prev.symbolSource,
+          text: prev.symbolSource.text + run.symbolSource.text,
+        }
+      }
+    } else merged.push({ ...run })
   }
   return merged
 }
@@ -3155,19 +3789,38 @@ function runStyleKey(run: Run): string {
     run.shading ?? null,
     run.textOutline ? JSON.stringify(run.textOutline) : null,
     run.vertAlign ?? null,
-    run.link?.href ?? null,
-    run.link?.rId ?? null,
+    run.link
+      ? [
+          run.link.href,
+          run.link.rId,
+          run.link.anchor,
+          run.link.history,
+          run.link.targetFrame,
+          run.link.docLocation,
+          run.link.tooltip,
+          !!run.link.plain,
+        ]
+      : null,
     run.commentIds?.join(' ') ?? null,
     revisionKey(run),
     run.noteRef ? [run.noteRef.kind, run.noteRef.id] : null,
     run.xeTerm ?? null,
+    run.tcField ?? null,
+    run.taField ?? null,
     run.refField ?? null,
     run.instrField ?? null,
     run.fldBeginXml ?? null,
     run.fldDirty ?? null,
     run.sdtCheckboxXml ?? null,
     run.math?.omml ?? null,
+    run.math?.oleRunXml ?? null,
+    run.mathTypeFieldXml ?? null,
     run.sym ? [run.sym.font, run.sym.char] : null,
+    run.eqLayout?.xml ?? null,
+    run.symbolSource
+      ? [run.symbolSource.font, run.symbolSource.fontAscii, run.symbolSource.fontCs]
+      : null,
+    run.symbolFallbackFont ?? null,
     run.ruby?.xml ?? null,
   ])
 }
@@ -3212,6 +3865,8 @@ function normalizedRuns(runs: Run[]): unknown[] {
           revisionKey(r),
           r.noteRef ? [r.noteRef.kind, r.noteRef.id] : null,
           r.xeTerm ?? null,
+          r.tcField ?? null,
+          r.taField ?? null,
           r.refField ?? null,
           r.instrField ?? null,
           r.zoteroFieldPart ?? null,
@@ -3219,7 +3874,10 @@ function normalizedRuns(runs: Run[]): unknown[] {
           r.fldDirty ?? null,
           r.sdtCheckboxXml ?? null,
           r.math?.omml ?? null,
+          r.math?.oleRunXml ?? null,
+          r.mathTypeFieldXml ?? null,
           r.sym ? [r.sym.font, r.sym.char] : null,
+          r.eqLayout?.xml ?? null,
           r.ruby?.xml ?? null,
           r.image?.xml ?? null,
         ],
@@ -3251,6 +3909,7 @@ function normalizedFormat(format: ParaFormat | undefined): unknown {
     format.spaceAfter ?? null,
     format.pageBreakBefore ?? false,
     format.shadingFill ?? null,
+    format.shadingPattern ? JSON.stringify(format.shadingPattern) : null,
     format.borders ?? null,
     format.borderLines ? JSON.stringify(format.borderLines) : null,
     format.tabStops ? JSON.stringify(format.tabStops) : null,
@@ -3260,6 +3919,7 @@ function normalizedFormat(format: ParaFormat | undefined): unknown {
     format.wordWrap ?? null,
     format.overflowPunct ?? null,
     format.emptyRunSizeHalfPoints ?? null,
+    ...(format.snapToGrid === undefined ? [] : [format.snapToGrid]),
   ]
 }
 
@@ -3297,4 +3957,33 @@ export function signatureOfGenerated(block: GeneratedBlock): string {
     pPrChange: block.pPrChange ?? null,
     blockRevision: block.blockRevision ?? null,
   })
+}
+
+// Adapted from GenOffice 0688a850 page-objects.ts. Selection never edits chart data.
+function chartForData(editor: Editor): number | undefined {
+  const { state } = editor
+  const charts: number[] = []
+  state.doc.descendants((node, pos) => {
+    if (node.type.name === 'docProtected' && node.attrs.chartDisplay) charts.push(pos)
+  })
+  if (charts.length === 0) return undefined
+  const { selection } = state
+  const pos =
+    selection instanceof NodeSelection && charts.includes(selection.from)
+      ? selection.from
+      : (charts.find((at) => at >= selection.from) ?? charts[0])
+  return pos
+}
+
+export function canSelectChartData(editor: Editor): boolean {
+  return chartForData(editor) !== undefined
+}
+
+export function selectChartForData(editor: Editor): boolean {
+  const pos = chartForData(editor)
+  if (pos === undefined) return false
+  const { state } = editor
+  editor.view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, pos)).scrollIntoView())
+  editor.view.focus()
+  return true
 }

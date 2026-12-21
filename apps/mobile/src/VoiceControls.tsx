@@ -305,7 +305,7 @@ export function VoiceControls({
         style={({ pressed }) => [s.touch, pressed && !reduced && s.pressed]}
       >
         <View style={s.wave}>
-          <Icon name="wave" size={21} color={colors.liveText} />
+          <Icon name="wave" size={21} color={colors.muted} />
         </View>
       </Pressable>
       {live && (
@@ -410,7 +410,7 @@ const useStyles = themedStyles((c) => ({
     width: 42,
     height: 42,
     borderRadius: 21,
-    backgroundColor: c.live,
+    backgroundColor: "transparent",
     alignItems: "center",
     justifyContent: "center",
   },

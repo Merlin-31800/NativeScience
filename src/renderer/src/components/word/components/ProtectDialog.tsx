@@ -62,7 +62,7 @@ export function ProtectDialog({
   protection: DocProtection | null
   removePersonalInfo: boolean
   onCancel: () => void
-  onApply: (result: ProtectDialogResult) => void
+  onApply: (result: ProtectDialogResult, unlockPassword?: string) => void
 }) {
   const { t } = useI18n()
   const hadModifyPwd = !!writeProtection?.hash
@@ -141,7 +141,9 @@ export function ProtectDialog({
         result.removePersonalInfo = removePersonal
       }
 
-      onApply(result)
+      // Native Science DW-001: transient callback only. Never store the unlock password in the diff.
+      onApply(result, locked && protectionChanged ? unlockPwd : undefined)
+      setUnlockPwd('')
     } finally {
       setBusy(false)
     }

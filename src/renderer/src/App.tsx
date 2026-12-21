@@ -1,27 +1,23 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import {
   AgentEvent,
   FileTreeNode,
   ModelProvider,
   ReasoningEffort,
   PermissionMode,
-  SessionSummary,
   normalizePermissionMode
 } from '@shared/types'
 import { shouldAutoApproveOnDesktop } from '@shared/approvalQueue'
 import { DesktopTitlebar } from './components/DesktopTitlebar'
-import { BrowserDock } from './components/BrowserDock'
 import { Sidebar } from './components/Sidebar'
-import { TerminalView } from './components/TerminalView'
 import { SettingsModal } from './components/SettingsModal'
 import { ArtifactsModal } from './components/ArtifactsModal'
 import { ArtifactsGalleryView } from './components/ArtifactsGalleryView'
 import { ScheduledTasksView } from './components/ScheduledTasksView'
 import { SubagentsView } from './components/SubagentsView'
+import { hasUnsavedWordChanges, boundWordSession, activeWordTab } from './workspace/wordHost'
 import { WordWorkbenchView } from './components/WordWorkbenchView'
 import { LibraryView } from './components/LibraryView'
-import { CatsWorkbench, type CatsNavigationTarget } from './components/cats'
-import { CatRightSidebar } from './components/cats/CatRightSidebar'
 import { ToastHost } from './components/word/components/toast'
 import { RightAuxiliaryBar } from './components/RightAuxiliaryBar'
 import { ArtifactCanvas } from './components/ArtifactCanvas'
@@ -34,19 +30,16 @@ import type { WorkspaceRecord } from '@shared/workspaceCatalog'
 import {
   useLayoutStore, switchWorkspaceLayout
 } from './workspace/layout-store'
-import { SplitRenderer } from './workspace/SplitRenderer'
+import { DesktopPanes } from './workspace/DesktopPanes'
+import { addDesktopPane, migrateDesktopGrid, showMainChat, showSideTool, toggleMaximize } from './workspace/desktopGrid'
 import { registerBuiltinTabs } from './workspace/pane-content'
 
 // 注册内置 tab kind(必须在模块加载期执行:注册表驱动标题/内容/落地页卡片。
 // 回归教训:此前该调用被误删,所有 tab 标题回退 "Untitled" 且 pane 内容渲染为空)
 registerBuiltinTabs()
-
-// R4: pending Cat settings signals expire after 10s so a delayed sidebar mount
-// can never surprise-open the settings view much later.
-const CAT_SETTINGS_PENDING_TTL_MS = 10_000
 import { PaneHostContext } from './workspace/pane-host-context'
 import { sessionEventBus } from './utils/sessionEventBus'
-import { collectAllPanes, visibleWordTab } from './workspace/layout-model'
+import { collectAllPanes } from './workspace/layout-model'
 import { installFrameProbe, uninstallFrameProbe } from './utils/perfProbe'
 import { WorkspaceDnd, SidebarDropZone } from './workspace/WorkspaceDnd'
 import { useLinkageStore } from './workspace/linkage-store'
@@ -57,7 +50,6 @@ import { normalizeKeyPath } from '@shared/paths'
 // - chat 状态全部下沉到 ChatPane(每 pane 独立 useReducer + sessionEventBus 按 sessionId 投递)
 // - App 保留:布局开关、provider 配置、Sidebar、Word dock、全局副作用(自动批准 responder/
 //   文件刷新去抖/Word 联动雏形)、批量事件管道接线
-// - RightAuxiliaryBar/TerminalView 原样保留(阶段三才退役 word dock)
 
 /** 全局自动批准 responder(§8.1:bypass 模式下 pane 收回也不丢审批) */
 function installAutoApprover(permissionModeRef: React.RefObject<PermissionMode>) {
@@ -86,7 +78,6 @@ export default function App() {
   const t = useDesktopText()
   const layoutKey = useLayoutStore(s => s.layoutKey)
   const workspaceId = useLayoutStore(s => s.workspaceId) ?? undefined
-  const workspaceCatalog = useWorkspaceCatalog(s => s.catalog)
   const selection = useRef(0)
   const [workspace, setWorkspace] = useState<string>('')
   const [, setFiles] = useState<FileTreeNode[]>([])
@@ -94,29 +85,18 @@ export default function App() {
   const [isWordDrawerOpen, setIsWordDrawerOpen] = useState<boolean>(false)
   // 设置弹窗深链目标 tab(侧栏「模型设置/记忆管理」入口):key 强制重挂载让 initialTab 每次生效
   const [settingsOpenTab, setSettingsOpenTab] = useState<string>('model')
-  const [currentModelId, setCurrentModelId] = useState<string>('deepseek-chat')
-  const [currentProviderId, setCurrentProviderId] = useState<string>('deepseek')
+  const [currentModelId, setCurrentModelId] = useState<string>('')
+  const [currentProviderId, setCurrentProviderId] = useState<string>('')
   const [providers, setProviders] = useState<ModelProvider[]>([])
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort | undefined>(undefined)
+  const reasoningEffort = providers.find(p => p.id === currentProviderId)?.models.find(m => m.id === currentModelId)?.reasoningEffort
 
   const [, setCurrentProject] = useState<string>('Agent')
   const [sidebarRefreshTrigger, setSidebarRefreshTrigger] = useState<number>(0)
-  const catsNavKeyRef = useRef(0)
-  const catsSettingsSeqRef = useRef(0)
-  const [catsNavTarget, setCatsNavTarget] = useState<CatsNavigationTarget | undefined>(undefined)
-  const [pendingCatSettings, setPendingCatSettings] = useState<{ catId: string; key: number } | null>(null)
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() => {
     try {
       return localStorage.getItem('nexus_sidebar_open') !== 'false'
     } catch {
       return true
-    }
-  })
-  const [catsRightSidebarOpen, setCatsRightSidebarOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('nexus_cat_right_sidebar_open') === 'true'
-    } catch {
-      return false
     }
   })
   const [workMode, setWorkMode] = useState<'cowork' | 'code'>('cowork')
@@ -129,15 +109,21 @@ export default function App() {
   const toolsOpen = workMode==='code' && isWordDrawerOpen
   const reserveForTools = compact && toolsOpen
   const showSidebar = isSidebarOpen && !reserveForTools
-  const [browserOpen, setBrowserOpen] = useState(false)
-  const [browserExpanded, setBrowserExpanded] = useState(false)
-  const browserVisible = browserOpen && !toolsOpen
   const [searchRequest, setSearchRequest] = useState(0)
-  const [mainView, setCurrentView] = useState<'workspace' | 'artifacts' | 'scheduled' | 'subagents' | 'word' | 'library' | 'cats'>('workspace')
+  const [mainView, setCurrentView] = useState<'workspace' | 'artifacts' | 'scheduled' | 'subagents' | 'word' | 'library'>('workspace')
+  const currentView = useRef(mainView)
+  currentView.current = mainView
+  const mayLeaveWord = useCallback(() => {
+    if (!hasUnsavedWordChanges()) return true
+    showToast(t('Save the open Word document before switching documents.'), 'error')
+    return false
+  }, [t])
   const setMainView = useCallback((view: typeof mainView) => {
-    setBrowserExpanded(false)
+    if (view !== currentView.current && document.querySelector('[data-word-container] [data-word-host]') &&
+        !mayLeaveWord()) return
+    if (view !== 'workspace') useLayoutStore.setState({maximized:null})
     setCurrentView(view)
-  }, [])
+  }, [mayLeaveWord])
 
   // Artifacts 总开关：关闭时画布与视图入口全部隐藏
   const artifactsEnabled = useArtifactStore((s) => s.enabled)
@@ -150,134 +136,18 @@ export default function App() {
   const [sessionReady, setSessionReady] = useState(false)
   const setHydrated = useLayoutStore((s) => s.setHydrated)
   const bootstrapSession = useLayoutStore((s) => s.bootstrapSession)
-  const openTab = useLayoutStore((s) => s.openTab)
-
-  const catsAvailableProjects = useMemo(() => {
-    const list: Array<{ id: string; name: string; path: string }> = []
-    const seen = new Set<string>()
-    for (const ws of workspaceCatalog?.workspaces ?? []) {
-      if (ws.archivedAt || !ws.path || seen.has(ws.path)) continue
-      seen.add(ws.path)
-      list.push({ id: ws.id, name: ws.name, path: ws.path })
-    }
-    if (workspace && !seen.has(workspace)) {
-      const name = workspace.split(/[\\/]/).filter(Boolean).pop() || workspace
-      list.push({ id: 'current-workspace', name, path: workspace })
-    }
-    return list
-  }, [workspaceCatalog, workspace])
-
-  const handleNavigateCats = useCallback((target: Omit<CatsNavigationTarget, 'key'>) => {
-    // Batch O3-M: group/cat routes always open the native full-screen chat tabs.
-    // The legacy 7-tab CatsWorkbench config/groups views are no longer reachable.
-    if (target.groupId) {
-      setMainView('workspace')
-      openTab({ kind: 'cat_group_chat', groupId: target.groupId, title: target.title })
-      return
-    }
-    if (target.catId && !target.openNewCat) {
-      setMainView('workspace')
-      openTab({ kind: 'cat_chat', catId: target.catId, title: target.title })
-      return
-    }
-    catsNavKeyRef.current += 1
-    setCatsNavTarget({ ...target, key: catsNavKeyRef.current })
-    setMainView('cats')
-  }, [openTab, setMainView])
-
-  useEffect(() => {
-    const groupHandler = (event: Event) => {
-      const detail = (event as CustomEvent<{ groupId?: string; title?: string }>).detail
-      if (!detail?.groupId) return
-      handleNavigateCats({ view: 'cats', groupId: detail.groupId, title: detail.title })
-    }
-    const catChatHandler = (event: Event) => {
-      const detail = (event as CustomEvent<{ catId?: string; title?: string }>).detail
-      if (!detail?.catId) return
-      handleNavigateCats({
-        view: 'cats',
-        tab: 'chat',
-        catId: detail.catId,
-        title: detail.title,
-      })
-    }
-    window.addEventListener('cats:open-group-chat', groupHandler)
-    window.addEventListener('cats:open-cat-chat', catChatHandler)
-    return () => {
-      window.removeEventListener('cats:open-group-chat', groupHandler)
-      window.removeEventListener('cats:open-cat-chat', catChatHandler)
-    }
-  }, [handleNavigateCats])
-
-  // Batch O3-M: direct "Cat 设置..." signal → open that Cat's full-screen chat tab,
-  // auto-expand the right sidebar, and ask CatRightSidebar to enter `< Cat / 设置`.
-  useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ catId?: string; title?: string; fromApp?: boolean }>).detail
-      if (!detail?.catId || detail.fromApp) return
-      setMainView('workspace')
-      openTab({ kind: 'cat_chat', catId: detail.catId, title: detail.title })
-      setCatsRightSidebarOpen(true)
-      catsSettingsSeqRef.current += 1
-      setPendingCatSettings({ catId: detail.catId, key: catsSettingsSeqRef.current })
-    }
-    window.addEventListener('cats:open-cat-settings', handler)
-    return () => window.removeEventListener('cats:open-cat-settings', handler)
-  }, [openTab, setMainView])
-
-  // 派生"聚焦会话"(Sidebar 高亮/Word 绑定/breadcrumb 过渡期用)
-  const layout = useLayoutStore((s) => s.layout)
-  const focusedSessionId = React.useMemo(() => {
-    for (const p of collectAllPanes(layout.root)) {
-      if (p.id === layout.focusedPaneId) {
-        const focused = p.tabs.find((t) => t.tabId === p.focusedTabId)
-        if (focused && focused.target.kind === 'chat') return focused.target.sessionId
-      }
-    }
-    return null
-  }, [layout])
-
-  const focusedCatChat = React.useMemo(() => {
-    for (const p of collectAllPanes(layout.root)) {
-      if (p.id === layout.focusedPaneId) {
-        const focused = p.tabs.find((t) => t.tabId === p.focusedTabId)
-        if (focused && focused.target.kind === 'cat_chat') return focused.target
-      }
-    }
-    return null
-  }, [layout])
-
-  // Re-dispatch only after the Cat chat has focus and the right sidebar is mounted,
-  // so the settings signal cannot be dropped during the same render tick.
-  useEffect(() => {
-    if (!pendingCatSettings) return
-    if (mainView !== 'workspace' || !catsRightSidebarOpen || !focusedCatChat) return
-    if (focusedCatChat.catId !== pendingCatSettings.catId) return
-    window.dispatchEvent(
-      new CustomEvent('cats:open-cat-settings', {
-        detail: { catId: pendingCatSettings.catId, fromApp: true, key: pendingCatSettings.key },
-      })
-    )
-    setPendingCatSettings(null)
-  }, [pendingCatSettings, mainView, catsRightSidebarOpen, focusedCatChat])
-
-  // R4: 10s TTL — discard stale pending settings requests if the sidebar never mounts.
-  useEffect(() => {
-    if (!pendingCatSettings) return
-    const pendingKey = pendingCatSettings.key
-    const timer = window.setTimeout(() => {
-      setPendingCatSettings(prev => (prev?.key === pendingKey ? null : prev))
-    }, CAT_SETTINGS_PENDING_TTL_MS)
-    return () => window.clearTimeout(timer)
-  }, [pendingCatSettings])
+  const layout = useLayoutStore(s => s.layout)
+  const maximized = useLayoutStore(s => s.maximized)
+  const panes = collectAllPanes(layout.root)
+  const primary = panes[0]
+  const mainTarget = primary.tabs.find(t => t.tabId === primary.focusedTabId)?.target
+  const focusedSessionId = mainTarget?.kind === 'chat' ? mainTarget.sessionId : null
+  React.useLayoutEffect(() => { if (hydrated && sessionReady) migrateDesktopGrid() }, [hydrated,sessionReady,layout])
 
   const workspaceRef = useRef<string>('')
   workspaceRef.current = workspace
 
-  const focusedSessionIdRef = useRef<string>('')
-  focusedSessionIdRef.current = focusedSessionId ?? ''
 
-  const [isTerminalOpen, setIsTerminalOpen] = useState<boolean>(false)
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false)
   const [hostStatus, setHostStatus] = useState<{ available: boolean; message?: string } | null>(null)
 
@@ -286,24 +156,11 @@ export default function App() {
     return window.electronAPI?.onAgentHostStatus?.(status => setHostStatus(status))
   }, [])
 
-  // AI Browser：任务开始时切到多 pane 视图，聚焦已有 agent pane，否则右侧分屏新开。
   useEffect(() => {
     const off = window.electronAPI?.browser?.onStarted?.(() => {
       setWorkMode('code')
-      const store = useLayoutStore.getState()
-      const panes = collectAllPanes(store.layout.root)
-      const existing = panes
-        .flatMap(pane => pane.tabs.map(tab => ({ paneId: pane.id, tab })))
-        .find(({ tab }) => tab.target.kind === 'browser_agent')
-      if (existing) {
-        store.selectTab(existing.paneId, existing.tab.tabId)
-        return
-      }
-      const focusedPaneId = store.layout.focusedPaneId ?? panes[0]?.id
-      const split = focusedPaneId
-        ? store.splitPane(focusedPaneId, 'right', { target: { kind: 'browser_agent' } })
-        : null
-      if (!split) store.openTab({ kind: 'browser_agent' })
+      setMainView('workspace')
+      showSideTool({ kind: 'browser_agent' })
     })
     return () => off?.()
   }, [])
@@ -442,6 +299,7 @@ export default function App() {
   const switchToWorkspace = useCallback(async (space: WorkspaceRecord | null, sessionId?: string) => {
     const state = useWorkspaceCatalog.getState()
     if (!state.catalog || !window.electronAPI?.activateWorkspace) return
+    if (!mayLeaveWord()) return
     const revision = ++selection.current
     const previous = useLayoutStore.getState().workspaceId
     const next = space?.id ?? null
@@ -451,13 +309,15 @@ export default function App() {
       if (revision !== selection.current) return
       const sessions = space ? await window.electronAPI.listSessions?.(folder, space.id) : undefined
       if (revision !== selection.current) return
+      if (!mayLeaveWord()) {
+        state.select(previous)
+        await window.electronAPI.activateWorkspace(previous).catch(() => undefined)
+        return
+      }
       const allowed = sessions ? new Set(sessions.map(s => s.id)) : undefined
       workspaceRef.current = folder
       setWorkspace(folder)
       setCurrentProject(space?.name ?? getProjectName(folder))
-      setIsTerminalOpen(false)
-      setBrowserOpen(false)
-      setBrowserExpanded(false)
       switchWorkspaceLayout(state.catalog.hostId, next, allowed)
       if (!next) {
         const layout = useLayoutStore.getState()
@@ -469,7 +329,7 @@ export default function App() {
           }
         }
       }
-      if (sessionId && (!allowed || allowed.has(sessionId))) openTab({kind:'chat',sessionId})
+      if (sessionId && (!allowed || allowed.has(sessionId))) showMainChat(sessionId)
       setMainView('workspace')
       setSidebarRefreshTrigger(v=>v+1)
       void refreshFiles(folder)
@@ -488,7 +348,7 @@ export default function App() {
       }
       showToast(t('Could not open this workspace. Check that its directory is available.'),'error')
     }
-  }, [openTab,refreshFiles,setMainView,t])
+  }, [refreshFiles,setMainView,t,mayLeaveWord])
 
   // Session moves can invalidate a visible tab without switching the directory.
   useEffect(() => {
@@ -502,10 +362,16 @@ export default function App() {
         if (useLayoutStore.getState().workspaceId === scope) switchWorkspaceLayout(host,scope,new Set(list.map(s=>s.id)))
       }).catch(error=>console.error('Workspace refresh failed',error))
     }
-    const focusSource = () => {
-      setWorkMode('code')
-      setBrowserExpanded(false)
-      setIsWordDrawerOpen(true)
+    const focusSource = (event: Event) => {
+      const detail = (event as CustomEvent).detail
+      const store = useLayoutStore.getState()
+      if (detail?.workspace && detail.workspace !== workspaceRef.current) return
+      if (detail?.workspaceId !== undefined && detail.workspaceId !== (store.workspaceId ?? undefined)) return
+      setMainView('workspace')
+      setIsWordDrawerOpen(false)
+      showSideTool(detail?.tab === 'changes' ? { kind: 'changes' } : {
+        kind: 'files', path: detail?.path, line: detail?.line, directory: !!detail?.directory
+      })
     }
     window.addEventListener('nexus-sessions-changed',update)
     window.addEventListener('nexus-source-focus',focusSource)
@@ -521,26 +387,10 @@ export default function App() {
     let cancelled = false
     void (async () => {
       let folder: string | null = null
-      let folderResolved = false
-      // 本轮启动内为当前 folder 拉取的会话列表：boot 选会话与空白会话落地页共享，避免重复 IPC。
-      let startupSessions: SessionSummary[] | null = null
-      let startupSessionsLoaded = false
-      let createdBlankSessionId: string | null = null
-      const resolveDefaultFolder = async (): Promise<string | null> => {
-        if (folderResolved) return folder
-        folderResolved = true
-        try {
-          folder = (await window.electronAPI?.getCurrentWorkspace?.()) ?? null
-        } catch {}
-        return folder
-      }
-      const loadStartupSessions = async (): Promise<SessionSummary[]> => {
-        if (startupSessionsLoaded) return startupSessions ?? []
-        startupSessionsLoaded = true
-        startupSessions = folder ? (await window.electronAPI?.listSessions?.(folder)) || [] : []
-        return startupSessions
-      }
-
+      try {
+        folder = (await window.electronAPI?.getCurrentWorkspace?.()) ?? null
+      } catch {}
+      if (cancelled) return
       await useWorkspaceCatalog.getState().refresh()
       if (cancelled || selection.current) return
       const state = useWorkspaceCatalog.getState()
@@ -560,16 +410,9 @@ export default function App() {
         } catch {
           if (cancelled || selection.current) return
           state.select(null)
-          try {
-            folder = await window.electronAPI.activateWorkspace(null)
-            folderResolved = true
-          } catch {
-            folder = await resolveDefaultFolder()
-          }
+          folder = await window.electronAPI.activateWorkspace(null).catch(()=>folder)
         }
       }
-      // 仅在未命中 restored（或 activateWorkspace(restored.id) 失败回退）时才按需取默认工作区。
-      if (!folderResolved) folder = await resolveDefaultFolder()
       if (state.catalog) switchWorkspaceLayout(state.catalog.hostId,null)
       if (folder) {
         workspaceRef.current = folder
@@ -597,12 +440,11 @@ export default function App() {
       if (!bootTarget && realSessions.length === 0) {
         // 无持久化、无旧 key → 找/建一个会话
         try {
-          const sessions = await loadStartupSessions()
+          const sessions = folder ? (await window.electronAPI?.listSessions?.(folder)) || [] : []
           if (sessions.length > 0) bootTarget = sessions[0].id
           else if (folder) {
             const created = await window.electronAPI?.createSession?.('New Conversation', folder)
             bootTarget = created?.id ?? null
-            createdBlankSessionId = created?.id ?? null
           }
         } catch (e) {
           console.error('Failed to initialize session:', e)
@@ -613,7 +455,7 @@ export default function App() {
       if (hasBoot && bootTarget) {
         bootstrapSession(bootTarget)
       } else if (!hasBoot && realSessions.length === 0 && bootTarget) {
-        openTab({ kind: 'chat', sessionId: bootTarget })
+        showMainChat(bootTarget)
       }
 
       // 3) 首次 persist 落盘成功后删旧 key(只读保留一版);落盘由 zustand persist 自动发生
@@ -627,13 +469,11 @@ export default function App() {
       migrateLegacyRef.current = null
 
       // 启动默认展示 You're here! 落地页（对齐 Claude Desktop 初次开启状态）
-      // 复用本轮启动已拉取/新建的会话列表，不再对同一 folder 第二次调用 listSessions。
       try {
-        const emptyId = createdBlankSessionId
-          ?? (await loadStartupSessions()).find((s) => s.messageCount === 0)?.id
-          ?? null
-        if (emptyId && !cancelled && !selection.current) {
-          openTab({ kind: 'chat', sessionId: emptyId })
+        const sessions = folder ? (await window.electronAPI?.listSessions?.(folder)) || [] : []
+        const empty = sessions.find((s) => s.messageCount === 0)
+        if (empty && !realSessions.length && !cancelled && !selection.current) {
+          showMainChat(empty.id)
         }
       } catch {}
     })().finally(() => {
@@ -643,7 +483,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [hydrated, bootstrapSession, openTab, refreshFiles])
+  }, [hydrated, bootstrapSession, refreshFiles])
 
   // Provider 配置装载
   useEffect(() => {
@@ -653,12 +493,6 @@ export default function App() {
         if (config.activeModelId) setCurrentModelId(config.activeModelId)
         else if ((config as { model?: string }).model) setCurrentModelId((config as { model?: string }).model!)
         if (config.activeProviderId) setCurrentProviderId(config.activeProviderId)
-        const configuredEffort = config.reasoningEffort
-        setReasoningEffort(
-          configuredEffort === 'low' || configuredEffort === 'medium' || configuredEffort === 'high'
-            ? configuredEffort
-            : undefined,
-        )
       }
     })
   }, [])
@@ -667,8 +501,8 @@ export default function App() {
   useEffect(() => {
     const handleWordFileOpened = (e: Event) => {
       const detail = (e as CustomEvent<{ filePath: string }>).detail
-      const selected = focusedSessionIdRef.current
-      const tab = visibleWordTab(useLayoutStore.getState().layout)
+      const selected = boundWordSession()
+      const tab = activeWordTab(useLayoutStore.getState())
       if (tab?.target.kind!=='word' || !detail?.filePath || normalizeKeyPath(tab.target.path)!==normalizeKeyPath(detail.filePath)) return
       if (detail?.filePath && selected && selected !== '__boot__') {
         import('./components/word/persistence').then(({ setSessionWordDoc }) => {
@@ -682,42 +516,26 @@ export default function App() {
         localStorage.setItem('nexus_word_drawer_open', 'true')
       } catch {}
     }
+    // The pane owns opening, parsing and committing the requested path. A focus
+    // request cannot mark a path as opened or retarget an existing lease.
+    const offWordFocus = window.electronAPI?.onWordFocus?.(({ filePath }) => {
+      if (!filePath || !/\.docx$/i.test(filePath) || !mayLeaveWord()) return
+      const store = useLayoutStore.getState()
+      if (!store.hydrated) return
+      setMainView('workspace')
+      store.openTab({ kind: 'word', path: filePath })
+    })
     window.addEventListener('nexus-word-file-opened', handleWordFileOpened)
     window.addEventListener('nexus-word-focus', handleWordFocus)
     return () => {
+      offWordFocus?.()
       window.removeEventListener('nexus-word-file-opened', handleWordFileOpened)
       window.removeEventListener('nexus-word-focus', handleWordFocus)
     }
-  }, [])
+  }, [mayLeaveWord, setMainView])
 
-  // Word 编辑器"问 AI":反向路由(§6.4)——lastTouch[path] 优先,聚焦该会话 pane 并发送;
-  // 无记忆 → 聚焦会话兜底;发送后写 lastTouch(发送后记忆)
-  useEffect(() => {
-    const handleWordAskAi = (e: Event) => {
-      const detail = (e as CustomEvent).detail
-      if (!detail) return
-      const { instruction, filePath } = detail
-      const promptText = filePath
-        ? `请对 Word 文档（${filePath}）执行以下修改：${instruction}`
-        : `请执行：${instruction}`
-      const link = useLinkageStore.getState()
-      const previous = filePath ? link.lastTouch[normalizeKeyPath(filePath)] : undefined
-      const current = useLayoutStore.getState().workspaceId
-      const owners = useWorkspaceCatalog.getState().catalog?.sessionWorkspaces
-      const expected = current ?? owners?.[focusedSessionIdRef.current]
-      const remembered = previous && (previous===focusedSessionIdRef.current || (expected && owners?.[previous]===expected)) ? previous : undefined
-      const target = remembered || focusedSessionIdRef.current
-      if (!target || target==='__boot__') return
-      if (remembered) {
-        // 聚焦被记忆的会话 pane(去重:已开则只聚焦)
-        useLayoutStore.getState().openTab({ kind: 'chat', sessionId: target })
-      }
-      void window.electronAPI?.sendMessage?.(promptText, workspaceRef.current || undefined, target)
-      if (filePath) link.setLastTouch(filePath, target)
-    }
-    window.addEventListener('nexus-word-ask-ai', handleWordAskAi)
-    return () => window.removeEventListener('nexus-word-ask-ai', handleWordAskAi)
-  }, [])
+  // DW-001: no implicit lastTouch/chat fallback for document-scoped requests.
+  // A policy-checked R8 adapter must own the target, permission and terminal result.
 
   // 系统通知点击 / 聊天内任务卡「去定时任务」→ 跳转自动化视图并选中对应任务
   const gotoScheduledTask = useCallback((target: string | { cronId: string }) => {
@@ -743,13 +561,18 @@ export default function App() {
       const owner = state.catalog?.sessionWorkspaces[id]
       if (owner && owner !== useLayoutStore.getState().workspaceId) {
         const target = state.catalog?.workspaces.find(w=>w.id===owner && !w.archivedAt)
-        if (target) { void switchToWorkspace(target,id); return }
+        // On initial launch the default folder has a layout but no explicit
+        // workspace selection. Its sessions already have a catalog owner.
+        const sameFolder = !useLayoutStore.getState().workspaceId && workspaceRef.current &&
+          state.catalog?.workspaces.filter(w => !w.archivedAt && w.path === workspaceRef.current)
+        const inDefaultFolder = sameFolder && sameFolder.length === 1 && sameFolder[0].id === owner
+        if (target && !inDefaultFolder) { void switchToWorkspace(target,id); return }
       }
       setMainView('workspace')
       setCurrentProject(projectName)
-      openTab({ kind: 'chat', sessionId: id }) // 去重:已开则只聚焦(S2 openTabInLayout)
+      showMainChat(id)
     },
-    [openTab, setMainView, switchToWorkspace]
+    [setMainView, switchToWorkspace]
   )
 
   const handleNewConversation = useCallback(async () => {
@@ -759,13 +582,15 @@ export default function App() {
       const scope = useLayoutStore.getState().workspaceId ?? undefined
       const sessions = workspaceRef.current ? (await window.electronAPI?.listSessions?.(workspaceRef.current,scope)) || [] : []
       if (start !== selection.current) return
-      const existingEmpty = sessions.find((s) => s.messageCount === 0)
+      const sideChats = new Set(collectAllPanes(useLayoutStore.getState().layout.root).slice(1)
+        .flatMap(p => p.tabs).flatMap(t => t.target.kind === 'chat' ? [t.target.sessionId] : []))
+      const existingEmpty = sessions.find(s => s.messageCount === 0 && !sideChats.has(s.id))
       if (existingEmpty) {
-        openTab({ kind: 'chat', sessionId: existingEmpty.id })
+        showMainChat(existingEmpty.id)
       } else {
         const newSess = await window.electronAPI?.createSession?.('New Task', workspaceRef.current,scope)
         if (newSess && start === selection.current) {
-          openTab({ kind: 'chat', sessionId: newSess.id })
+          showMainChat(newSess.id)
         }
       }
       setSidebarRefreshTrigger((prev) => prev + 1)
@@ -773,28 +598,28 @@ export default function App() {
       console.error('Failed to handle new conversation:', err)
       showToast(t('Choose a workspace to start a new chat.'),'error')
     }
-  }, [openTab, setSidebarRefreshTrigger, setMainView,t])
-
-  // 分割语义(§5.4 + "打开标签页"落地页):新格子先显示内容选择卡,点卡决定变成什么。
-  // 同步瞬时、不急切创建会话;创建失败无副作用。
-  const handleSplitPane = useCallback((position: 'left' | 'right' | 'top' | 'bottom', paneId: string) => {
-    useLayoutStore.getState().splitPane(paneId, position, { target: { kind: 'new_tab' } })
-  }, [])
+  }, [setSidebarRefreshTrigger, setMainView,t])
 
   // 快捷键(§5.4 最小集):Ctrl+\ 右侧分割、Ctrl+Shift+\ 下方分割、Ctrl+W 关 tab、Ctrl+] 重开最近产物
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (mainView !== 'workspace' || isSettingsOpen || e.defaultPrevented || e.isComposing) return
+      if (e.key === 'Escape' && useLayoutStore.getState().maximized) {
+        toggleMaximize()
+        return
+      }
       if (e.ctrlKey && !e.altKey && (e.key === '\\' || e.code === 'Backslash')) {
         e.preventDefault()
-        const focused = useLayoutStore.getState().layout.focusedPaneId
-        if (focused) void handleSplitPane(e.shiftKey ? 'bottom' : 'right', focused)
+        addDesktopPane(e.shiftKey)
         return
       }
       if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'w' || e.key === 'W')) {
         e.preventDefault()
         const st = useLayoutStore.getState()
         const pane = collectAllPanes(st.layout.root).find((p) => p.id === st.layout.focusedPaneId)
-        if (pane?.focusedTabId) st.closeTab(pane.focusedTabId) // R3 守门:最后可见 pane 拒绝
+        if (pane?.tabs.some(tab => tab.tabId === pane.focusedTabId && tab.target.kind === 'word') &&
+            !mayLeaveWord()) return
+        if (pane?.focusedTabId && pane !== collectAllPanes(st.layout.root)[0]) st.closeTab(pane.focusedTabId)
         return
       }
       // Ctrl+] 重开最近 artifact（输入焦点在文本框时不触发；列表模态自身有 Esc/Enter 键位，不叠加）
@@ -809,7 +634,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [handleSplitPane])
+  }, [mainView, isSettingsOpen, mayLeaveWord])
 
   const handleDeleteConversation = useCallback(
     async (id: string) => {
@@ -820,7 +645,9 @@ export default function App() {
         for (const p of collectAllPanes(st.layout.root)) {
           for (const t of p.tabs) {
             if (t.target.kind === 'chat' && t.target.sessionId === id) {
-              st.closeTab(t.tabId)
+              if (p === collectAllPanes(st.layout.root)[0] && p.tabs.length === 1) {
+                st.retargetTab(t.tabId, { kind: 'new_tab' })
+              } else st.closeTab(t.tabId)
             }
           }
         }
@@ -835,13 +662,13 @@ export default function App() {
   const handleModelChange = useCallback((modelId: string, providerId?: string) => {
     setCurrentModelId(modelId)
     if (providerId) setCurrentProviderId(providerId)
-    window.electronAPI?.switchModel?.(modelId, providerId)
   }, [])
 
-  const handleEffortChange = useCallback((effort: ReasoningEffort | undefined) => {
-    setReasoningEffort(effort)
-    window.electronAPI?.setReasoningEffort?.(effort)
-  }, [])
+  const handleEffortChange = useCallback(async (effort?: ReasoningEffort) => {
+    if (await window.electronAPI?.setReasoningEffort?.(effort) === false) return
+    setProviders(list => list.map(p => p.id !== currentProviderId ? p : {...p,
+      models:p.models.map(m => m.id !== currentModelId ? m : {...m,reasoningEffort:effort})}))
+  }, [currentProviderId,currentModelId])
 
   const handleChangeWorkspace = useCallback(async () => {
     try {
@@ -876,34 +703,6 @@ export default function App() {
       setIsSidebarOpen(true)
     } else setIsSidebarOpen(previous => !previous)
   }, [reserveForTools])
-  const toggleCatsRightSidebar = useCallback(() => {
-    setCatsRightSidebarOpen(previous => !previous)
-  }, [])
-  const handleCatDeleted = useCallback((catId: string) => {
-    const store = useLayoutStore.getState()
-    for (const pane of collectAllPanes(store.layout.root)) {
-      for (const tab of pane.tabs) {
-        if (tab.target.kind === 'cat_chat' && tab.target.catId === catId) {
-          const closed = store.closeTab(tab.tabId)
-          if (!closed) store.retargetTab(tab.tabId, { kind: 'new_tab' })
-        }
-      }
-    }
-    setCatsRightSidebarOpen(false)
-  }, [])
-  useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ catId?: unknown }>).detail
-      if (detail && typeof detail.catId === 'string' && detail.catId) {
-        handleCatDeleted(detail.catId)
-      }
-    }
-    window.addEventListener('cats:cat-deleted', handler)
-    return () => window.removeEventListener('cats:cat-deleted', handler)
-  }, [handleCatDeleted])
-  useEffect(() => {
-    try { localStorage.setItem('nexus_cat_right_sidebar_open', String(catsRightSidebarOpen)) } catch {}
-  }, [catsRightSidebarOpen])
   const findConversation = useCallback(() => {
     if (reserveForTools) setIsWordDrawerOpen(false)
     setIsSidebarOpen(true)
@@ -923,40 +722,27 @@ export default function App() {
       } else if (e.key.toLowerCase() === 'k') {
         e.preventDefault()
         findConversation()
-      } else if (e.key.toLowerCase() === 'l' && mainView === 'workspace' && focusedCatChat) {
-        e.preventDefault()
-        toggleCatsRightSidebar()
       }
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [toggleSidebar, findConversation, isSettingsOpen, mainView, focusedCatChat, toggleCatsRightSidebar])
+  }, [toggleSidebar, findConversation, isSettingsOpen])
 
-  const toggleBrowser = useCallback(() => {
-    setBrowserExpanded(false)
-    if (toolsOpen) setIsWordDrawerOpen(false)
-    setBrowserOpen(open => toolsOpen || !open)
-  }, [toolsOpen])
+  const openTool = (kind: 'terminal' | 'browser') => {
+    setMainView('workspace')
+    setIsWordDrawerOpen(false)
+    showSideTool({ kind })
+  }
   const openSettings = (tab = 'general') => {
     setSettingsOpenTab(tab)
     setIsSettingsOpen(true)
   }
-
-  useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ tab?: string }>).detail
-      openSettings(detail?.tab || 'model')
-    }
-    window.addEventListener('nexus:open-settings', handler)
-    return () => window.removeEventListener('nexus:open-settings', handler)
-  }, [])
 
   // —— 渲染 ——
   const hostValue = React.useMemo(
     () => ({
       workspace,
       workspaceId,
-      onToggleBrowser: browserVisible ? undefined : toggleBrowser,
       providers,
       currentModelId,
       currentProviderId,
@@ -966,7 +752,7 @@ export default function App() {
       onChangeWorkspace: handleChangeWorkspace,
       permissionMode,
       onPermissionModeChange: handlePermissionModeChange,
-      onOpenSettings: () => setIsSettingsOpen(true),
+      onOpenSettings: () => openSettings('model'),
       onRequestWordDrawer: () => setIsWordDrawerOpen(true),
       notifyFilesDirty,
       workMode
@@ -974,8 +760,6 @@ export default function App() {
     [
       workspace,
       workspaceId,
-      browserVisible,
-      toggleBrowser,
       providers,
       currentModelId,
       currentProviderId,
@@ -995,17 +779,14 @@ export default function App() {
       <div className="ns-shell font-sans">
         <DesktopTitlebar expanded={showSidebar} toggleSidebar={toggleSidebar}
           newChat={() => void handleNewConversation()} workspace={handleChangeWorkspace}
-          settings={openSettings} browser={() => { setMainView('workspace'); toggleBrowser() }}
-          terminal={() => setIsTerminalOpen(true)} find={findConversation}
+          settings={openSettings} browser={() => openTool('browser')}
+          terminal={() => openTool('terminal')} find={findConversation}
           word={() => { setWorkMode('code'); setIsWordDrawerOpen(v => !v) }}
-          showWorkspace={() => setMainView('workspace')}
-          catsSidebarAvailable={Boolean(focusedCatChat) && mainView === 'workspace'}
-          catsSidebarOpen={catsRightSidebarOpen}
-          onToggleCatsSidebar={toggleCatsRightSidebar} />
+          showWorkspace={() => setMainView('workspace')} />
       {/* Main Workspace Body(统一拖拽域:Sidebar 与 SplitRenderer 同域互拖) */}
-      <WorkspaceDnd>
+      <WorkspaceDnd desktop>
         <div className="flex flex-1 min-h-0 w-full overflow-hidden relative">
-          <SidebarDropZone>
+          <SidebarDropZone hidden={!!maximized}>
             {showSidebar && (
               <Sidebar
                 currentConversationId={focusedSessionId ?? ''}
@@ -1017,20 +798,19 @@ export default function App() {
                 onNewConversation={() => void handleNewConversation()}
                 onDeleteConversation={(id) => void handleDeleteConversation(id)}
                 onOpenSettings={openSettings}
-                onOpenTerminal={() => setIsTerminalOpen(true)}
+                onOpenTerminal={() => openTool('terminal')}
                 workMode={workMode}
                 pendingApprovalCounts={pendingApprovalCounts}
                 onWorkModeChange={setWorkMode}
                 activeMainView={mainView}
                 onNavigateMainView={setMainView}
-                onNavigateCats={handleNavigateCats}
               />
             )}
           </SidebarDropZone>
 
           {/* Right Main Column: Top Bar + SplitRenderer / Content */}
-          <div className="ns-surface" data-testid="desktop-surface" data-view={mainView} data-split={browserVisible && mainView === 'workspace'}>
-           <div className="ns-primary" hidden={browserVisible && browserExpanded && mainView === 'workspace'}>
+          <div className="ns-surface" data-testid="desktop-surface" data-view={mainView} data-split={panes.length > 1 && mainView === 'workspace'}>
+           <div className="ns-primary">
             {hostStatus && !hostStatus.available && (
               <div className="flex items-center gap-2 px-4 py-1.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs">
                 <span className="font-medium">Agent 宿主不可用(降级模式)</span>
@@ -1049,7 +829,7 @@ export default function App() {
                   onBackToChat={() => setMainView('workspace')}
                   onOpenSession={(sessionId) => {
                     setMainView('workspace')
-                    openTab({ kind: 'chat', sessionId })
+                    showMainChat(sessionId)
                   }}
                 />
               ) : mainView === 'subagents' ? (
@@ -1058,59 +838,39 @@ export default function App() {
                 <WordWorkbenchView onBackToChat={() => setMainView('workspace')} />
               ) : mainView === 'library' ? (
                 <LibraryView onBackToChat={() => setMainView('workspace')} />
-              ) : mainView === 'cats' ? (
-                <CatsWorkbench navigationTarget={catsNavTarget} availableProjects={catsAvailableProjects} />
               ) : hydrated && sessionReady ? (
                 <PaneHostContext.Provider value={hostValue}>
-                  <SplitRenderer
-                    key={layoutKey}
-                    onCreateChat={() => void handleNewConversation()}
-                    onSplit={(position, paneId) => void handleSplitPane(position, paneId)}
-                  />
+                  <DesktopPanes key={layoutKey} onNewChat={() => void handleNewConversation()}
+                    onAdd={() => { setIsWordDrawerOpen(false); addDesktopPane() }} />
                 </PaneHostContext.Provider>
               ) : (
                 <div className="flex-1" aria-busy="true" data-testid="layout-hydrating" />
               )}
-              {/* Bottom Embedded Terminal Drawer */}
-              <TerminalView workspace={workspace} workspaceId={workspaceId} isOpen={isTerminalOpen} onClose={() => setIsTerminalOpen(false)} />
               {/* 全局 toast 宿主(唯一实例):ChatPane 分支/Fork 反馈等经 showToast 触发。
                   word 子应用原有实例已移除——模块级 emitter 单槽,双实例会"最后挂载者胜",
                   word 宿主隐藏时 toast 会落进不可见容器。 */}
               <ToastHost />
             </main>
            </div>
-          <BrowserDock open={browserVisible && mainView === 'workspace'} expanded={browserExpanded}
-             onHide={toggleBrowser} onExpand={() => setBrowserExpanded(v => !v)} />
           </div>
-
-          {focusedCatChat && mainView === 'workspace' && catsRightSidebarOpen && (
-            <CatRightSidebar
-              catId={focusedCatChat.catId}
-              onClose={toggleCatsRightSidebar}
-              onDeleted={handleCatDeleted}
-              settingsRequestKey={
-                pendingCatSettings?.catId === focusedCatChat.catId ? pendingCatSettings.key : undefined
-              }
-            />
-          )}
 
           <RightAuxiliaryBar
             workspace={workspace}
             onNavigate={setMainView}
-            isOpen={toolsOpen}
+            isOpen={toolsOpen && !maximized}
             onClose={() => {
               setIsWordDrawerOpen(false)
               try {
                 localStorage.setItem('nexus_word_drawer_open', 'false')
               } catch {}
             }}
-            onOpenTerminal={() => setIsTerminalOpen(true)}
+            onOpenTerminal={() => openTool('terminal')}
           />
 
           {/* 交互式产物画板 (Claude-style Artifact Canvas)
               仅在对话工作区与 Artifacts 视图显示：切到自动化/子代理等无关视图时隐藏，
               store 状态保留，切回即恢复 */}
-          {(mainView === 'workspace' || mainView === 'artifacts') && artifactsEnabled && <ArtifactCanvas />}
+          {!maximized && (mainView === 'workspace' || mainView === 'artifacts') && artifactsEnabled && <ArtifactCanvas />}
         </div>
       </WorkspaceDnd>
 
@@ -1123,8 +883,8 @@ export default function App() {
         onClose={() => setIsSettingsOpen(false)}
         onConfigUpdated={(cfg) => {
           if (cfg.providers) setProviders(cfg.providers)
-          if (cfg.activeModelId) setCurrentModelId(cfg.activeModelId)
-          if (cfg.activeProviderId) setCurrentProviderId(cfg.activeProviderId)
+          setCurrentModelId(cfg.activeModelId ?? '')
+          setCurrentProviderId(cfg.activeProviderId ?? '')
         }}
       />
     </div>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Copy, Files, ListOrdered, MessageSquarePlus, RotateCw, Save, WrapText, X } from 'lucide-react'
+import { closeGuards } from '../workspace/layout-store'
+import { FolderOpen, Copy, Files, ListOrdered, MessageSquarePlus, RotateCw, Save, WrapText, X } from 'lucide-react'
 import { FILE_TEXT_LIMIT, parentFilePath } from '@shared/remoteFiles'
 import { SOURCE_COPY_LIMIT, SOURCE_EDIT_LIMIT, type SourceFile, type SourceFileApi } from '@shared/sourceFiles'
 import { AUTOSAVE_DELAY_MS, SourceFileBuffer } from './sourceFileBuffer'
@@ -11,7 +12,7 @@ import { sourceErrors, useSourceText } from './SourceFileText'
 import './SourceFilePanel.css'
 
 export type SourceSelection = { workspace: string; workspaceId?: string; path: string; directory: boolean; line?: number }
-type Props = { workspace: string; workspaceId?: string; active: boolean; selection?: SourceSelection }
+type Props = { tabId?: string; images?: boolean; onPath?: (path?: string) => void; workspace: string; workspaceId?: string; active: boolean; selection?: SourceSelection }
 
 export function SourceFilePanel(props: Props) {
   const drafts = useRef(new Map<string, SourceFileBuffer>())
@@ -27,6 +28,12 @@ export function SourceFilePanel(props: Props) {
     window.addEventListener('beforeunload', guard)
     return () => window.removeEventListener('beforeunload', guard)
   }, [t])
+  useEffect(() => {
+    const id = props.tabId
+    if (!id) return
+    closeGuards.set(id, () => !drafts.current.size || window.confirm(t('Discard unsaved changes?')))
+    return () => { closeGuards.delete(id) }
+  }, [props.tabId,t])
   const api = window.electronAPI?.sourceFiles
   return <section className="source-files" data-testid="source-files" hidden={!props.active}>
     {props.workspace && api
@@ -35,7 +42,7 @@ export function SourceFilePanel(props: Props) {
   </section>
 }
 
-function WorkspaceFiles({ workspace, workspaceId, active, selection, api, drafts, scope }: Props & { api: SourceFileApi; drafts: Map<string, SourceFileBuffer>; scope: string }) {
+function WorkspaceFiles({ workspace, workspaceId, active, images, onPath, tabId, selection, api, drafts, scope }: Props & { api: SourceFileApi; drafts: Map<string, SourceFileBuffer>; scope: string }) {
   const t = useSourceText()
   const [buffer] = useState(() => drafts.get(scope) ?? new SourceFileBuffer(api, workspace, current => {
     if (current) drafts.set(scope, current)
@@ -43,6 +50,8 @@ function WorkspaceFiles({ workspace, workspaceId, active, selection, api, drafts
   }))
   const { file, draft, dirty, saving, saved, composition, destination, error: saveError, disk } =
     useSyncExternalStore(buffer.subscribe, buffer.snapshot)
+  const [treeOpen, setTreeOpen] = useState(false)
+  useEffect(() => { onPath?.(file?.path) }, [file?.path,onPath])
   const [folder, setFolder] = useState(() => parentFilePath(file?.path ?? ''))
   const [notice, setNotice] = useState('')
   const [failed, setFailed] = useState(false)
@@ -92,6 +101,7 @@ function WorkspaceFiles({ workspace, workspaceId, active, selection, api, drafts
   const changeFile = (next?: SourceFile) => {
     if (!alive.current) return
     buffer.load(next)
+    setTreeOpen(false)
     setPreview(undefined)
     setShowPreview(false)
     setJump(undefined)
@@ -175,9 +185,9 @@ function WorkspaceFiles({ workspace, workspaceId, active, selection, api, drafts
     if (disk || !canPreview) setShowPreview(false)
   }, [disk, canPreview])
   return <>
-    <SourceFileExplorer api={api} workspace={workspace} active={active} selected={file?.path}
+    <SourceFileExplorer images={images} api={api} workspace={workspace} active={active} selected={file?.path}
       folder={folder} browse={setFolder} open={openFromTree} onDirectoryChange={buffer.checkDisk} />
-    <div className="source-files-body"
+    <div className="source-files-body" data-selected-file={file?.path} data-tree-open={treeOpen}
       onCompositionStart={event => {
         if (canSave && event.target instanceof HTMLTextAreaElement) buffer.compose(event.target.value)
       }}
@@ -196,6 +206,7 @@ function WorkspaceFiles({ workspace, workspaceId, active, selection, api, drafts
       }}>
       {file && <>
         <div className="source-files-tools">
+          {tabId && <button type="button" data-testid="toggle-file-tree" aria-pressed={treeOpen} title={t('Files')} onClick={() => setTreeOpen(v=>!v)}><FolderOpen/></button>}
           <span title={file.path} className="source-files-name">{file.path}</span>
           <small>{file.bytes.toLocaleString()} B</small>
           <button type="button" title={t('Add to chat')} data-testid="source-file-chat" onClick={()=>{

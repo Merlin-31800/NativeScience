@@ -1,19 +1,28 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science, 2026-12-19 DW-001: scoped authorization and atomic editing.
 import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { closeHistory } from '@tiptap/pm/history'
 import { TextSelection } from '@tiptap/pm/state'
 import {
   TABLE_HEADER_FILL,
   type Block,
   type CommentInfo,
   type TableCell,
-  type TableModel,
 } from '@genoffice/docx-engine'
 import { pmTableToModel, tableModelToPmNode, type PmMark, type PmNode } from '../editor/convert'
+import { wordTableCell, wordTableModel } from '../editor/new-table'
 import { equationBlockJson, inlineEquationNodeJson } from '../editor/equation'
 import { inheritFrom, inheritTableFormatting, sameBlockRole } from './inherit-formatting'
 import { TRACK_IGNORE, type RevisionRange } from '../editor/revisions'
-import { countWords } from '../word-count'
-import { blockRangePositions, isTrackedDeleted, liveText } from './doc-utils'
+import { countWords, leafTextForWordCount, listLabelText } from '../word-count'
+import {
+  blockRangePositions,
+  isTrackedDeleted,
+  isWithheldPicture,
+  liveText,
+  shownPictures,
+} from './doc-utils'
 import { opSignatures } from './ops'
 import { pageSetupContextLines, type AiSectionState } from './page-setup'
 import { listRevisionEntries } from './revision-ops'
@@ -65,8 +74,13 @@ export const OPS_GUIDE = [
   '- "Demote the \'Risk Notice\' level-2 heading to level 3" → ops: [{"op":"setHeadingLevel","target":{"nodeType":"docHeading","headingLevel":2,"containsText":"Risk Notice"},"level":3}]',
   '- "Delete blocks 3 to 5" → ops: [{"op":"deleteBlocks","target":{"blockIndexes":[3,4,5]}}]',
   '- "Turn blocks 2 to 4 into a numbered list" → ops: [{"op":"setList","target":{"blockIndexes":[2,3,4]},"kind":"number"}]',
+  '- For a picture in text use setImageProperties with target {blockIndexes:[B]} and pictureIndex:I (zero-based doc:B.I). widthPx or heightPx scales proportionally. altText sets the description, null clears it.',
+  '- For standalone image blocks use target {nodeType:"image"}. To change just the second standalone picture use {"op":"setImageProperties","target":{"nodeType":"image"},"imageNumber":2,"wrap":"square","align":"right"}. Omit imageNumber for all. Use wrap:"inline" to return to the text flow.',
   '- "Center all images" → ops: [{"op":"setImageProperties","target":{"nodeType":"image"},"align":"center"}]',
   '- "In block 5, change 8% to 9%" → ops: [{"op":"findReplace","find":"8%","replace":"9%","target":{"blockIndexes":[5]}}]',
+  '- "Subscript only the 2 in TiO2" → ops: [{"op":"setMatchedFont","text":"2","within":"TiO2","baseline":"subscript"}]',
+  '- "Apply three rules to the table in block 8 and repeat its header" → ops: [{"op":"setTableLayout","target":{"blockIndexes":[8]},"headerRows":1,"threeLine":true,"repeatHeader":true,"cantSplit":true}]',
+  '- "List figures after block 4" → ops: [{"op":"insertToc","afterBlockIndex":4,"captionLabel":"图"}] for SEQ 图 captions. For a three-level heading TOC use levels:3 instead of captionLabel. Check page numbers after pagination.',
   '- "Bold every TODO:" → ops: [{"op":"setMatchedFont","text":"TODO:","bold":true}]',
   '- "Make the selected words 14 pt blue" (partial selection) → ops: [{"op":"setFont","target":{"scope":"selection"},"fontSize":14,"color":"#1A73E8"}]',
   '- "Two-character first-line indent for the whole document" (11 pt font) → one setParagraphFormat for docParagraph with "indentFirstLine":440',
@@ -88,10 +102,12 @@ export const OPS_GUIDE = [
 
 export const HTML_RULES = [
   'The html tool input is a restricted HTML fragment. Rules:',
-  '- Only these tags are allowed: h1 h2 h3 h4 h5 h6 p ul ol li strong em u s a br table thead tbody tr th td pre code blockquote',
-  '- Tables: use <th> for the first (header) row; cells contain plain text only (<br> may split lines); nested tables / merged cells are not supported; once inserted the table is protected as a whole, only cell text remains editable',
+  '- Only these tags are allowed: h1 h2 h3 h4 h5 h6 p ul ol li strong em u s a br table thead tbody tr th td pre code blockquote formula img',
+  '- Tables: use <th> for the first (header) row; cells contain plain text, <br> line breaks and existing inline picture references; nested tables / merged cells are not supported; once inserted the table is protected as a whole, only cell text remains editable',
+  '- <img src="doc:B.I"> names visible picture I of block B, zero-based. Copy each exact tag back into its own paragraph or table cell to keep the picture. Only use references in your approved range; use insert_picture for new images.',
   '- Use <pre> for code samples (monospace font + shading, line breaks preserved); use <blockquote> for quotations (indent + left bar)',
   '- Use <formula>LaTeX</formula> for math (produces native Word equations): as a top-level block it becomes its own centered paragraph; placed inside <p>/<li>/<h*> text it is an inline formula flowing with the text, e.g. <p>From <formula>E = mc^2</formula> we know…</p>; supports the common subset of \\frac \\sqrt super/subscripts \\sum \\int \\lim matrix environments Greek letters etc., the align environment is not supported; invalid LaTeX fails the whole call — fix and retry',
+  '- Numbered math: top-level <formula data-chapter="3" data-bookmark="Eq3a" data-restart="1" data-width-cm="15">E=mc^2</formula> centers the equation with a right-aligned (3-1) Word SEQ. Set the available text width in cm (default 15), a positive chapter and a unique ASCII bookmark. Omit data-restart to continue. Use insertField REF for the bookmark and updateFields all after edits.',
   '- Do not include <html>/<body>, markdown code fences, or explanatory text',
   "- <sel>…</sel> appears only in the context to mark the user's selection; it is not a tag you may write",
   '- Organize long content into sections with h2/h3 (unless the user only wants a single paragraph)',
@@ -141,7 +157,7 @@ export const AGENT_SYSTEM_PROMPT = [
   '',
   '# Fields, footnotes & endnotes',
   '- insertField writes real Word fields (SEQ caption numbers, DATE/TIME, REF/PAGEREF to a bookmark, MERGEFIELD, PAGE/NUMPAGES, AUTHOR…). Results the editor cannot compute (page numbers, document properties) are placeholders marked for Word to recompute when the file opens; mention that when you report. TOC → insertToc, never insertField.',
-  '- insert_footnote / insert_endnote put a superscript reference mark into a block (after afterText, else at its end) and store the note text; read_notes lists notes with ids and anchored blocks; delete_note removes one with its mark. Notes are not document blocks — never reach them via block indexes or rewrite a block just to change its note.',
+  '- insert_footnote / insert_endnote put a superscript reference mark into a block (after afterText, else at its end) and store the note text; read_notes lists notes with ids and anchored blocks; edit_note changes the text of one in place (findReplace inside the note, id kept); delete_note removes one with its mark. Notes are not document blocks — never reach them via block indexes or rewrite a block just to change its note.',
   '',
   '# Headers & footers',
   '- The message context lists the current header/footer text. Change them with set_header_footer: plain text, \\n between lines; the tokens {PAGE} and {NUMPAGES} become live page-number fields (e.g. text "{PAGE} / {NUMPAGES}" renders as "3 / 12"); an empty string clears the text.',
@@ -234,7 +250,55 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function wrapInlineText(raw: string, marks: PmMark[]): string {
+/** The run style a block's text mostly uses; runs that differ from it are the ones worth showing. */
+interface RunStyle {
+  color: string | null
+  sizeHalfPoints: number | null
+}
+
+function runStyleOf(marks: PmMark[]): RunStyle {
+  const ts = marks.find((m: PmMark) => m.type === 'docTextStyle')
+  const color = ts?.attrs?.color
+  const size = ts?.attrs?.sizeHalfPoints
+  return {
+    // 'auto' is Word's explicit automatic color: the same as no color
+    color: typeof color === 'string' && /^[0-9a-f]{6}$/i.test(color) ? color.toUpperCase() : null,
+    sizeHalfPoints: typeof size === 'number' ? size : null,
+  }
+}
+
+function dominantRunStyle(content: PmNode[] | undefined): RunStyle {
+  const colors = new Map<string | null, number>()
+  const sizes = new Map<number | null, number>()
+  for (const node of content ?? []) {
+    if (node.type !== 'text' || !node.text) continue
+    // pending deletions are hidden from the model, so they must not set its baseline
+    if ((node.marks ?? []).some((m: PmMark) => m.type === 'del')) continue
+    const { color, sizeHalfPoints } = runStyleOf(node.marks ?? [])
+    colors.set(color, (colors.get(color) ?? 0) + node.text.length)
+    sizes.set(sizeHalfPoints, (sizes.get(sizeHalfPoints) ?? 0) + node.text.length)
+  }
+  const top = <T>(m: Map<T, number>, fallback: T): T =>
+    [...m.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? fallback
+  return { color: top(colors, null), sizeHalfPoints: top(sizes, null) }
+}
+
+/**
+ * Color / size the model needs to see: only where a run departs from the
+ * block's dominant style, so a uniformly styled document reads as plain text
+ * and a red correction or an oversized word stands out. Read-only markup —
+ * the parser drops <span> styles (formatting goes through apply_ops).
+ */
+function styleAttr(marks: PmMark[], base: RunStyle): string {
+  const { color, sizeHalfPoints } = runStyleOf(marks)
+  const decl: string[] = []
+  if (color !== base.color) decl.push(`color:${color ? `#${color}` : 'auto'}`)
+  if (sizeHalfPoints !== base.sizeHalfPoints)
+    decl.push(`font-size:${sizeHalfPoints === null ? 'default' : `${sizeHalfPoints / 2}pt`}`)
+  return decl.length ? ` style="${decl.join(';')}"` : ''
+}
+
+function wrapInlineText(raw: string, marks: PmMark[], base: RunStyle): string {
   let text = escapeHtml(raw)
   const has = (type: string) => marks.some((m: PmMark) => m.type === type)
   if (has('bold')) text = `<strong>${text}</strong>`
@@ -243,10 +307,42 @@ function wrapInlineText(raw: string, marks: PmMark[]): string {
   if (has('strike')) text = `<s>${text}</s>`
   const link = marks.find((m: PmMark) => m.type === 'link')
   if (link?.attrs?.href) text = `<a href="${escapeHtml(String(link.attrs.href))}">${text}</a>`
+  const style = styleAttr(marks, base)
+  if (style) text = `<span${style}>${text}</span>`
   return text
 }
 
-function inlineAtomToHtml(node: PmNode): string {
+// GenOffice 0688a850. Only explicit export callers can supply a URL mapper.
+// Model-facing exports use opaque block-local ordinals, never image bytes.
+export type ImageSrcMapper = (src: string) => string | null
+interface ImageRefs {
+  block: number
+  next: number
+  image?: ImageSrcMapper
+}
+
+function withheld(node: PmNode): boolean {
+  const a = node.attrs
+  return !!(
+    a?.redact || a?.redacted || a?.hidden || a?.vanish ||
+    ['rowRevision', 'cellRevision', 'blockRevision'].some(
+      (k) => (a?.[k] as { kind?: string } | undefined)?.kind === 'del',
+    ) ||
+    node.marks?.some((m) =>
+      m.type === 'del' || m.type === 'redaction' || m.attrs?.hidden ||
+      m.attrs?.vanish || m.attrs?.redacted,
+    )
+  )
+}
+
+function inlineAtomToHtml(node: PmNode, refs: ImageRefs): string {
+  if (node.type === 'docInlineImage') {
+    if (node.attrs?.rule || withheld(node)) return ''
+    const src = refs.image
+      ? refs.image(String(node.attrs?.dataUrl ?? ''))
+      : `doc:${refs.block}.${refs.next++}`
+    return src ? `<img src="${escapeHtml(src).replace(/"/g, '&quot;')}">` : ''
+  }
   if (node.type === 'hardBreak') return '<br>'
   if (node.type === 'docInlineMath') {
     // editor-created formulas round-trip as LaTeX; parsed-from-docx ones
@@ -269,8 +365,13 @@ export interface InlineSelection {
  * delimited by <sel>…</sel> (text nodes split at the boundaries). Every inline
  * node other than text is an atom, so it occupies exactly one position.
  */
-function inlineToHtml(content: PmNode[] | undefined, sel?: InlineSelection): string {
+function inlineToHtml(
+  content: PmNode[] | undefined,
+  sel: InlineSelection | undefined,
+  refs: ImageRefs,
+): string {
   if (!content) return ''
+  const base = dominantRunStyle(content)
   let html = ''
   let pos = 0
   let open = false
@@ -289,7 +390,7 @@ function inlineToHtml(content: PmNode[] | undefined, sel?: InlineSelection): str
   }
   for (const node of content) {
     // del-marked runs are pending deletions, not current content (but they still occupy positions)
-    const deleted = (node.marks ?? []).some((m: PmMark) => m.type === 'del')
+    const deleted = withheld(node)
     if (node.type === 'text') {
       const text = node.text ?? ''
       const marks = node.marks ?? []
@@ -299,13 +400,13 @@ function inlineToHtml(content: PmNode[] | undefined, sel?: InlineSelection): str
       cuts.push(end)
       for (let i = 0; i < cuts.length - 1; i++) {
         boundary(cuts[i])
-        if (!deleted) html += wrapInlineText(text.slice(cuts[i] - pos, cuts[i + 1] - pos), marks)
+        if (!deleted) html += wrapInlineText(text.slice(cuts[i] - pos, cuts[i + 1] - pos), marks, base)
       }
       pos = end
       continue
     }
     boundary(pos)
-    if (!deleted) html += inlineAtomToHtml(node)
+    if (!deleted) html += inlineAtomToHtml(node, refs)
     pos += 1
   }
   boundary(pos)
@@ -317,7 +418,7 @@ function inlineToHtml(content: PmNode[] | undefined, sel?: InlineSelection): str
 function inlineToPlainText(content: PmNode[] | undefined): string {
   if (!content) return ''
   return content
-    .filter((n) => !(n.marks ?? []).some((m: PmMark) => m.type === 'del'))
+    .filter((n) => !withheld(n))
     .map((n) => (n.type === 'hardBreak' ? '\n' : n.type === 'text' ? (n.text ?? '') : ''))
     .join('')
 }
@@ -334,7 +435,7 @@ function codeToHtml(content: PmNode[] | undefined, sel?: InlineSelection): strin
   let end = -1
   for (const n of content) {
     const size = n.type === 'text' ? (n.text ?? '').length : 1
-    const kept = !(n.marks ?? []).some((m: PmMark) => m.type === 'del')
+    const kept = !withheld(n)
     const width = kept ? (n.type === 'text' ? size : n.type === 'hardBreak' ? 1 : 0) : 0
     if (start < 0 && sel.from < pos + size)
       start = offset + (kept ? Math.max(sel.from - pos, 0) : 0)
@@ -361,15 +462,33 @@ function isQuoteParagraph(node: PmNode): boolean {
 }
 
 /** table block -> restricted <table> HTML so the model can read and rewrite it */
-function tableToHtml(table: TableModel): string {
+// Keep the physical grid (including merged continuations) but read each
+// cell's live runs. TableModel.paras alone has no pictures or visibility info.
+function tableToHtml(node: PmNode, refs: ImageRefs): string {
+  const table = pmTableToModel(node)
   const headerRow =
     table.rows.length > 1 && table.rows[0].every((c) => c.bold || c.fill !== undefined)
   const rows = table.rows.map((row, r) => {
     const tag = headerRow && r === 0 ? 'th' : 'td'
-    const cells = row
-      .map((cell) => `<${tag}>${cell.paras.map(escapeHtml).join('<br>')}</${tag}>`)
-      .join('')
-    return `<tr>${cells}</tr>`
+    const tr = node.content![r]
+    let index = 0
+    const cells = row.map(entry => {
+      if (entry.vMerge === 'continue') return `<${tag}></${tag}>`
+      const cell = tr.content?.[index++]
+      const paras = !cell || withheld(tr) || withheld(cell) ? [] : (cell.content ?? [])
+        .filter(p => p.type === 'docParagraph' || p.type === 'docListItem')
+        .map(p => {
+          if (withheld(p)) return ''
+          if (refs.image) return inlineToHtml(p.content, undefined, refs)
+          return (p.content ?? []).map(n => {
+            if (withheld(n)) return ''
+            if (n.type === 'docInlineImage') return inlineAtomToHtml(n, refs)
+            return escapeHtml(n.text ?? '')
+          }).join('')
+        })
+      return `<${tag}>${paras.join('<br>')}</${tag}>`
+    })
+    return `<tr>${cells.join('')}</tr>`
   })
   return `<table>${rows.join('')}</table>`
 }
@@ -384,17 +503,43 @@ export function serializeRangeToHtml(
   startIndex: number,
   endIndex: number,
   sel?: { from: number; to: number } | null,
+  image?: ImageSrcMapper,
 ): string {
   const json = editor.getJSON() as PmNode
   const children = (json.content ?? []).slice(startIndex, endIndex + 1)
   const parts: string[] = []
-  let listBuffer: { kind: string; items: string[] } | null = null
-
+  // Open lists, outermost first; a deeper Word level (ilvl) nests a list inside the open item,
+  // which is how parseList reads it back.
+  let listHtml = ''
+  let listBase = 0
+  const openLists: string[] = []
+  const listTag = (kind: string) => (kind === 'ordered' ? 'ol' : 'ul')
+  const closeList = () => {
+    listHtml += `</li></${listTag(openLists.pop()!)}>`
+  }
   const flushList = () => {
-    if (!listBuffer) return
-    const tag = listBuffer.kind === 'ordered' ? 'ol' : 'ul'
-    parts.push(`<${tag}>${listBuffer.items.join('')}</${tag}>`)
-    listBuffer = null
+    if (!openLists.length) return
+    while (openLists.length) closeList()
+    parts.push(listHtml)
+    listHtml = ''
+  }
+  const addListItem = (kind: string, ilvl: number, html: string) => {
+    // a range that starts mid-list: the shallowest level seen so far is the top
+    if (!openLists.length || ilvl < listBase) listBase = ilvl
+    const depth = Math.min(Math.max(ilvl - listBase, 0) + 1, openLists.length + 1)
+    while (openLists.length > depth) closeList()
+    if (openLists.length === depth && openLists[depth - 1] !== kind) {
+      if (depth === 1) {
+        flushList()
+        listBase = ilvl
+      } else closeList()
+    }
+    if (openLists.length < depth) {
+      listHtml += `<${listTag(kind)}><li>${html}`
+      openLists.push(kind)
+    } else {
+      listHtml += `</li><li>${html}`
+    }
   }
   const inlineSel = (i: number): InlineSelection | undefined => {
     if (!sel) return undefined
@@ -407,34 +552,40 @@ export function serializeRangeToHtml(
 
   for (let i = 0; i < children.length; i++) {
     const node = children[i]
-    if (isTrackedDeleted(editor.state.doc.child(startIndex + i))) {
+    if (withheld(node) || isTrackedDeleted(editor.state.doc.child(startIndex + i))) {
       // the deleted block still separates the surrounding lists in the document
       flushList()
       continue
     }
+    const refs: ImageRefs = { block: startIndex + i, next: 0, image }
     if (node.type === 'docHeading') {
       flushList()
       const level = Math.min(Math.max(Number(node.attrs?.level) || 1, 1), 6)
-      parts.push(`<h${level}>${inlineToHtml(node.content, inlineSel(i))}</h${level}>`)
+      parts.push(`<h${level}>${inlineToHtml(node.content, inlineSel(i), refs)}</h${level}>`)
     } else if (node.type === 'docListItem') {
       const kind = (node.attrs?.kind as string) ?? 'bullet'
-      if (!listBuffer || listBuffer.kind !== kind) {
-        flushList()
-        listBuffer = { kind, items: [] }
-      }
-      listBuffer.items.push(`<li>${inlineToHtml(node.content, inlineSel(i))}</li>`)
+      addListItem(
+        kind,
+        Number(node.attrs?.ilvl) || 0,
+        inlineToHtml(node.content, inlineSel(i), refs),
+      )
     } else if (node.type === 'docParagraph') {
       flushList()
-      if (isCodeParagraph(node)) {
+      const equation = !inlineSel(i) && numberedEquationHtml(node)
+      if (equation) {
+        parts.push(equation)
+      } else if (isCodeParagraph(node)) {
         parts.push(`<pre>${codeToHtml(node.content, inlineSel(i))}</pre>`)
       } else if (isQuoteParagraph(node)) {
-        parts.push(`<blockquote>${inlineToHtml(node.content, inlineSel(i))}</blockquote>`)
+        parts.push(
+          `<blockquote>${inlineToHtml(node.content, inlineSel(i), refs)}</blockquote>`,
+        )
       } else {
-        parts.push(`<p>${inlineToHtml(node.content, inlineSel(i))}</p>`)
+        parts.push(`<p>${inlineToHtml(node.content, inlineSel(i), refs)}</p>`)
       }
     } else if (node.type === 'docTable') {
       flushList()
-      parts.push(tableToHtml(pmTableToModel(node)))
+      parts.push(tableToHtml(node, refs))
     } else {
       flushList()
       const formula = node.attrs?.formulaDisplay as { tokens?: string[]; latex?: string } | null
@@ -506,6 +657,15 @@ interface ContextEntry {
   preview: string
   isHeading: boolean
   deleted: boolean
+  pictures: number
+}
+
+// GenOffice Docs 0688a850 (Apache-2.0). This hint carries only block and picture ordinals.
+function pictureHint(count: number, index: number, also?: string): string {
+  const which =
+    count === 1 ? `blockIndex ${index}` : `blockIndex ${index} and pictureIndex 0-${count - 1}`
+  const what = `${count} picture${count === 1 ? '' : 's'}${also ? `, ${also}` : ''}`
+  return `(${what} — use analyze_media with ${which} to see ${count === 1 ? 'it' : 'them'})`
 }
 
 /**
@@ -522,25 +682,42 @@ export function buildDocumentContext(
   let index = 0
   let fullText = ''
   let hasPendingDeletions = false
+  // textBetween's blockSeparator: between block units, never leading or trailing
+  let fullTextFirst = true
+  const appendFullText = (text: string) => {
+    fullText += fullTextFirst ? text : ` ${text}`
+    fullTextFirst = false
+  }
   editor.state.doc.forEach((node) => {
     let type: string
     let preview: string
     let isHeading = false
     let deleted: boolean
+    let pictures = 0
     if (node.type.name === 'docProtected') {
       // protected blocks can only be block-level deletions (blockRevision)
       deleted = isTrackedDeleted(node)
       type = String(node.attrs.label || node.attrs.blockType || 'protected')
-      preview = String(node.attrs.previewText ?? '')
+      preview = hiddenNode(node) ? '' : String(node.attrs.previewText ?? '')
+      if (!deleted && !preview && node.attrs.blockType === 'image' && !isWithheldPicture(node)) {
+        preview = `(picture, no text — use analyze_media with blockIndex ${index} to see it)`
+      }
       if (deleted) hasPendingDeletions = true
-      else fullText += node.textContent
+      else if (node.textContent !== '') appendFullText(node.textContent)
     } else {
       deleted = isTrackedDeleted(node)
-      const live = liveText(node)
-      // deleted blocks show their struck text so the model can talk about the
-      // revision, but that text never counts as current content
-      preview = deleted ? node.textContent : live
-      if (!deleted) fullText += live
+      const live = visibleText(node)
+      preview = deleted ? '' : live
+      if (!deleted) {
+        const plain = node.isTextblock && node.childCount === 1 && node.firstChild?.isText
+        if (!plain && !isWithheldPicture(node)) {
+          pictures = shownPictures(node).length
+        }
+        // A plain text run already has its final counting text, including revision filtering.
+        appendFullText(
+          plain ? live : liveText(node, { blockSeparator: ' ', leafText: leafTextForWordCount }),
+        )
+      }
       if (deleted || live !== node.textContent) hasPendingDeletions = true
       if (node.type.name === 'docHeading') {
         type = `h${Math.min(Math.max(Number(node.attrs.level) || 1, 1), 6)}`
@@ -553,14 +730,24 @@ export function buildDocumentContext(
         type = 'p'
       }
     }
-    entries.push({ index, type, preview: preview.replace(/\s+/g, ' ').trim(), isHeading, deleted })
+    entries.push({
+      index,
+      type,
+      preview: preview.replace(/\s+/g, ' ').trim(),
+      isHeading,
+      deleted,
+      pictures,
+    })
     index++
   })
 
   const render = (bodyMax: number) =>
     entries.map((e) => {
       const body = clip(e.preview, e.isHeading ? PREVIEW_MAX_CHARS : bodyMax)
-      return `${e.index}|${e.type}|${e.deleted ? '[tracked deletion] ' : ''}${body}`
+      // after the clip, so a long paragraph still says it holds a picture
+      const held = e.pictures ? pictureHint(e.pictures, e.index, body ? undefined : 'no text') : ''
+      const shown = body && held ? `${body} ${held}` : body || held
+      return `${e.index}|${e.type}|${e.deleted ? '[tracked deletion] ' : ''}${shown}`
     })
   let lines = render(PREVIEW_MAX_CHARS)
   if (lines.join('\n').length > DOC_CONTEXT_MAX_CHARS) lines = render(PREVIEW_TIGHT_CHARS)
@@ -568,14 +755,15 @@ export function buildDocumentContext(
     // keep both ends (numbering must stay verifiable), elide the middle
     let dropStart = Math.floor(lines.length / 3)
     let dropEnd = lines.length - Math.floor(lines.length / 3)
-    while (
-      dropStart > 1 &&
-      dropEnd < lines.length - 1 &&
-      [...lines.slice(0, dropStart), ...lines.slice(dropEnd)].join('\n').length >
-        DOC_CONTEXT_MAX_CHARS
-    ) {
-      dropStart = Math.max(1, dropStart - 10)
-      dropEnd = Math.min(lines.length - 1, dropEnd + 10)
+    // Keep the exact upstream ten-block steps without repeatedly joining the retained lines.
+    let kept = -1 // one newline between retained lines
+    for (let i = 0; i < dropStart; i++) kept += lines[i].length + 1
+    for (let i = dropEnd; i < lines.length; i++) kept += lines[i].length + 1
+    while (dropStart > 1 && dropEnd < lines.length - 1 && kept > DOC_CONTEXT_MAX_CHARS) {
+      const nextStart = Math.max(1, dropStart - 10)
+      const nextEnd = Math.min(lines.length - 1, dropEnd + 10)
+      while (dropStart > nextStart) kept -= lines[--dropStart].length + 1
+      while (dropEnd < nextEnd) kept -= lines[dropEnd++].length + 1
     }
     lines = [
       ...lines.slice(0, dropStart),
@@ -595,7 +783,9 @@ export function buildDocumentContext(
     : `No selection; cursor is in block ${scope.startIndex}`
 
   // authoritative stats for answer mode (previews above may be clipped)
-  const statsLine = `Full-text stats: words ${countWords(fullText)}, characters (no spaces) ${
+  // Numbering labels add words but are not document characters.
+  const labelWords = countWords(listLabelText(editor.state.doc, editor.storage.listNumbering?.defs))
+  const statsLine = `Full-text stats: words ${countWords(fullText) + labelWords}, characters (no spaces) ${
     fullText.replace(/\s/g, '').length
   }, characters (with spaces) ${fullText.length}`
 
@@ -640,15 +830,19 @@ const REVISION_KIND_LABEL: Record<RevisionRange['kind'], string> = {
 }
 
 /** flat listing of every pending tracked change; backs the read_revisions tool */
-export function buildRevisionsContext(editor: Editor): string {
-  const revisions = listRevisionEntries(editor.state.doc)
+export function buildRevisionsContext(
+  editor: Editor,
+  stories?: readonly import('../editor/revisions').StoryRevision[],
+): string {
+  const revisions = listRevisionEntries(editor.state.doc, stories)
   if (revisions.length === 0) return '(the document has no tracked revisions)'
   const shown = revisions.slice(0, REVISIONS_CONTEXT_MAX)
   const lines = shown.map((rev) => {
     const date = rev.date ? ` on ${rev.date.slice(0, 10)}` : ''
     const excerpt = rev.text ? `: "${clip(rev.text, 200)}"` : ''
     const change = rev.change ? ` (${rev.change})` : ''
-    return `- ${rev.id} | block ${rev.blockIndex} | ${REVISION_KIND_LABEL[rev.kind]} by ${rev.author || 'unknown'}${date}${change}${excerpt}`
+    const where = rev.story ? `in ${rev.story.story.kind}` : `block ${rev.blockIndex}`
+    return `- ${rev.id} | ${where} | ${REVISION_KIND_LABEL[rev.kind]} by ${rev.author || 'unknown'}${date}${change}${excerpt}`
   })
   const header = `Tracked revisions (${revisions.length} pending; deleted text shows what will disappear on accept; ids are positional and renumber after every edit):`
   const overflow =
@@ -670,7 +864,12 @@ export function commentAnchors(editor: Editor): Map<string, CommentAnchor> {
   const found = new Map<string, { blockIndex: number; text: string }>()
   let index = 0
   editor.state.doc.forEach((block) => {
+    if (hiddenNode(block)) {
+      index++
+      return
+    }
     block.descendants((node) => {
+      if (hiddenNode(node)) return false
       if (!node.isText) return
       const mark = node.marks.find((m) => m.type.name === 'comment')
       if (!mark) return
@@ -686,7 +885,7 @@ export function commentAnchors(editor: Editor): Map<string, CommentAnchor> {
       ? (block.attrs.commentStarts as string[])
       : []
     for (const id of starts) {
-      if (!found.has(id)) found.set(id, { blockIndex: index, text: block.textContent })
+      if (!found.has(id)) found.set(id, { blockIndex: index, text: visibleText(block) })
     }
     index++
   })
@@ -744,6 +943,69 @@ export function isBlankDocument(editor: Editor): boolean {
   return first.type.name === 'docParagraph' && first.content.size === 0
 }
 
+function hiddenNode(node: ProseMirrorNode): boolean {
+  return !!(
+    isWithheldPicture(node) || node.attrs.redacted ||
+    node.attrs.rowRevision?.kind === 'del' || node.attrs.cellRevision?.kind === 'del' ||
+    node.attrs.blockRevision?.kind === 'del'
+  )
+}
+
+/** Exclude pending deletions and withheld runs even inside a selected cell. */
+function visibleText(
+  node: ProseMirrorNode,
+  from = 0,
+  to = node.content.size,
+  separators = false,
+): string {
+  if (hiddenNode(node)) return ''
+  let out = ''
+  node.nodesBetween(from, to, (child, pos) => {
+    if (hiddenNode(child)) return false
+    if (child.isText) out += child.text!.slice(Math.max(0, from - pos), to - pos)
+    else if (separators && child.isTextblock && out) out += '\n'
+    else if (separators && child.isLeaf) out += ' '
+  })
+  return out
+}
+
+function selectionContextLines(editor: Editor, scope: SelectionScope): string[] {
+  const partial = partialSelection(editor, scope)
+  const selectionHtml = scope.isRange
+    ? clip(
+        serializeRangeToHtml(editor, scope.startIndex, scope.endIndex, partial),
+        SELECTION_MAX_CHARS,
+      )
+    : ''
+  const selectedText = partial
+    ? visibleText(editor.state.doc, partial.from, partial.to, true)
+    : ''
+  if (!selectionHtml) return []
+  return partial
+    ? [
+        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}; ONLY the span inside <sel>…</sel> is selected, the rest of these blocks is shown for context):`,
+        selectionHtml,
+        `Selected text (${selectedText.length} characters): "${clip(selectedText, 1000)}"`,
+      ]
+    : [
+        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}):`,
+        selectionHtml,
+      ]
+}
+
+/** The pinned selection-only projection omits all other blocks and metadata.
+ * It does not grant any read or edit rights. The existing grant remains authoritative. */
+export function buildSelectionOnlyContext(editor: Editor, scope: SelectionScope): string {
+  const total = editor.state.doc.childCount
+  if (!scope.isRange || !Number.isInteger(scope.startIndex) || !Number.isInteger(scope.endIndex) ||
+      scope.startIndex < 0 || scope.startIndex > scope.endIndex || scope.endIndex >= total)
+    return 'No valid selection.'
+  return [
+    `Selection-only request: the user limited this request to their selection. The rest of the document (${total} top-level blocks, indexes 0-${total - 1}) is not shown. Only blocks ${scope.startIndex}-${scope.endIndex} may be changed; edits anywhere else are refused.`,
+    selectionContextLines(editor, scope).join('\n'),
+  ].filter(Boolean).join('\n\n')
+}
+
 /**
  * Per-turn context: fresh document skeleton + selection fragment injected
  * as a selection chip. Passing `scope` freezes the selection the prompt
@@ -758,26 +1020,7 @@ export function buildDocContext(
 ): string {
   const isEmptyDoc = isBlankDocument(editor)
   scope ??= getSelectionScope(editor)
-  const partial = partialSelection(editor, scope)
-  const selectionHtml = scope.isRange
-    ? clip(
-        serializeRangeToHtml(editor, scope.startIndex, scope.endIndex, partial),
-        SELECTION_MAX_CHARS,
-      )
-    : ''
-  const selectedText = partial
-    ? editor.state.doc.textBetween(partial.from, partial.to, '\n', ' ')
-    : ''
-  const selectionLines = partial
-    ? [
-        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}; ONLY the span inside <sel>…</sel> is selected, the rest of these blocks is shown for context):`,
-        selectionHtml,
-        `Selected text (${selectedText.length} characters): "${clip(selectedText, 1000)}"`,
-      ]
-    : [
-        `Content selected by the user (blocks ${scope.startIndex}-${scope.endIndex}):`,
-        selectionHtml,
-      ]
+  const selectionLines = selectionContextLines(editor, scope)
   return [
     isEmptyDoc
       ? 'The document is currently blank.'
@@ -785,7 +1028,7 @@ export function buildDocContext(
     // a blank body can still carry headers/footers (template setup): keep them visible
     isEmptyDoc && hf ? hfContextLines(hf).join('\n') : '',
     sections ? pageSetupContextLines(sections).join('\n') : '',
-    selectionHtml ? selectionLines.join('\n') : '',
+    selectionLines.join('\n'),
     comments && comments.length > 0 ? buildCommentsContext(editor, comments) : '',
   ]
     .filter(Boolean)
@@ -834,7 +1077,58 @@ const INLINE_MARK_TAGS: Record<string, string> = {
   strike: 'strike',
 }
 
-function parseInline(element: Node, marks: PmMark[]): PmNode[] {
+// Resolve only existing pictures, never a URL supplied by the model. Other
+// consumers of the HTML parser (including new drafts) have no such capability.
+type PictureResolver = (block: number, index: number) => PmNode | undefined
+
+/** Match read_blocks' doc:B.I numbering, but keep the frozen source bounds. */
+export function pictureRefs(
+  editor: Editor,
+  start: number,
+  end: number,
+  scope?: SelectionScope | null,
+) {
+  const doc = editor.state.doc
+  const seen = new Map<number, Array<{ node: ProseMirrorNode; offset: number }>>()
+  const kept = new Set<string>()
+  const starts = new Map<number, number>()
+  function pictures(block: number) {
+    const cached = seen.get(block)
+    if (cached) return cached
+    const list = shownPictures(doc.child(block))
+    seen.set(block, list)
+    return list
+  }
+  const resolve: PictureResolver = (block, index) => {
+    if (
+      !Number.isInteger(start) || !Number.isInteger(end) ||
+      block < start || block > end || block < 0 || block >= doc.childCount ||
+      (scope?.isRange && (block < scope.startIndex || block > scope.endIndex))
+    ) {
+      throw new Error('picture reference is outside the approved range')
+    }
+    const picture = pictures(block)[index]
+    if (!picture) return undefined
+    if (scope?.isRange && scope.from !== undefined && scope.to !== undefined) {
+      if (!starts.has(block)) starts.set(block, blockRangePositions(editor, block, block).from + 1)
+      const pos = starts.get(block)! + picture.offset
+      if (pos < scope.from || pos + picture.node.nodeSize > scope.to)
+        throw new Error('picture reference is outside the approved range')
+    }
+    kept.add(block + '.' + index)
+    return picture.node.toJSON() as PmNode
+  }
+  return {
+    resolve,
+    lost() {
+      let total = 0
+      for (let i = start; i <= end; i++) total += pictures(i).length
+      return total - kept.size
+    },
+  }
+}
+
+function parseInline(element: Node, marks: PmMark[], image?: PictureResolver): PmNode[] {
   const nodes: PmNode[] = []
   element.childNodes.forEach((child) => {
     if (child.nodeType === Node.TEXT_NODE) {
@@ -850,12 +1144,28 @@ function parseInline(element: Node, marks: PmMark[]): PmNode[] {
       nodes.push({ type: 'hardBreak' })
       return
     }
+    // HTML whitespace collapsing eats literal tabs, so a tab character needs a marker;
+    // a self-closing <span data-tab /> is an open tag in HTML, so its "children" are the
+    // text that follows and still have to be read
+    if (el.hasAttribute('data-tab')) {
+      nodes.push({ type: 'text', text: '\t', ...(marks.length > 0 ? { marks: [...marks] } : {}) })
+      nodes.push(...parseInline(el, marks, image))
+      return
+    }
     if (tag === 'a') {
       const href = el.getAttribute('href') ?? ''
-      nodes.push(...parseInline(el, [...marks, { type: 'link', attrs: { href, rId: null } }]))
+      nodes.push(...parseInline(el, [...marks, { type: 'link', attrs: { href, rId: null } }], image))
+      return
+    }
+    if (tag === 'img') {
+      // Never request or embed external resources from a returned fragment.
+      const ref = /^doc:(\d+)\.(\d+)$/.exec(el.getAttribute('src') ?? '')
+      const picture = ref && image?.(Number(ref[1]), Number(ref[2]))
+      if (picture) nodes.push(picture)
       return
     }
     if (tag === 'formula') {
+      if (isNumberedEquation(el)) throw new Error('A numbered <formula> must be a top-level block')
       const latex = (el.textContent ?? '').trim()
       if (!latex) return
       try {
@@ -869,11 +1179,11 @@ function parseInline(element: Node, marks: PmMark[]): PmNode[] {
     const markType = INLINE_MARK_TAGS[tag]
     if (markType) {
       const next = marks.some((m) => m.type === markType) ? marks : [...marks, { type: markType }]
-      nodes.push(...parseInline(el, next))
+      nodes.push(...parseInline(el, next, image))
       return
     }
     // unknown inline tag (span etc.): keep its text content
-    nodes.push(...parseInline(el, marks))
+    nodes.push(...parseInline(el, marks, image))
   })
   return nodes
 }
@@ -887,19 +1197,146 @@ function blockNode(type: string, attrs: Record<string, unknown>, content: PmNode
   return node
 }
 
+function isNumberedEquation(el: Element): boolean {
+  return ['data-chapter', 'data-bookmark', 'data-restart', 'data-width-cm'].some((attr) =>
+    el.hasAttribute(attr),
+  )
+}
+
+const EQUATION_SEQUENCE = /^SEQ NSeqEq(\d+)(?: \\r (\d+))?$/
+
+// Preserve the field and bookmark when the model reads and rewrites this block.
+function numberedEquationHtml(node: PmNode): string | undefined {
+  const runs = node.content
+  const names = node.attrs?.bookmarks
+  if (!Array.isArray(names) || names.length !== 1 || !/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(names[0]))
+    return
+  if (
+    runs?.length !== 5 ||
+    runs[0].text !== '\t' ||
+    runs[1].type !== 'docInlineMath' ||
+    runs[4].text !== ')'
+  )
+    return
+  const latex = String(runs[1].attrs?.latex ?? '')
+  const mark = runs[3].marks?.find((m) => m.type === 'instrField')
+  const match = EQUATION_SEQUENCE.exec(String(mark?.attrs?.instr))
+  if (!latex || !match || runs[2].text !== '\t(' + match[1] + '-') return
+  let stops
+  try {
+    stops = JSON.parse(String(node.attrs?.tabStops))
+  } catch {
+    return
+  }
+  if (stops?.[0]?.val !== 'center' || stops?.[1]?.val !== 'right') return
+  const width = Math.max(1, Math.min(55, Number(((stops[1].pos * 2.54) / 1440).toFixed(4))))
+  if (!Number.isFinite(width)) return
+  const restart = match[2] ? ' data-restart="' + match[2] + '"' : ''
+  return `<formula data-chapter="${match[1]}" data-bookmark="${names[0]}"${restart} data-width-cm="${width}">${escapeHtml(latex)}</formula>`
+}
+
+// Inline OMML shares one native paragraph with a centered tab and a right tab.
+// Each chapter owns a distinct Word SEQ counter. Only an explicit restart resets it.
+function numberedEquation(el: Element, latex: string): PmNode {
+  const chapter = el.getAttribute('data-chapter') ?? ''
+  const name = el.getAttribute('data-bookmark') ?? ''
+  const restart = el.getAttribute('data-restart')
+  const width = el.getAttribute('data-width-cm') ?? '15'
+  if (!latex) throw new Error('A numbered <formula> cannot be empty')
+  if (!/^[1-9]\d{0,5}$/.test(chapter)) throw new Error('Invalid <formula> data-chapter')
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(name)) throw new Error('Invalid <formula> data-bookmark')
+  if (restart !== null && !/^[1-9]\d{0,5}$/.test(restart))
+    throw new Error('Invalid <formula> data-restart')
+  if (!/^\d+(?:\.\d+)?$/.test(width) || Number(width) < 1 || Number(width) > 55)
+    throw new Error('Invalid <formula> data-width-cm')
+  const twips = (Number(width) * 1440) / 2.54
+  const instr = 'SEQ NSeqEq' + chapter + (restart ? ' \\r ' + restart : '')
+  return blockNode(
+    'docParagraph',
+    {
+      align: 'left',
+      indentLeft: 0,
+      indentRight: 0,
+      indentFirstLine: 0,
+      bookmarks: [name],
+      tabStops: JSON.stringify([
+        { val: 'center', pos: Math.round(twips / 2) },
+        { val: 'right', pos: Math.round(twips) },
+      ]),
+    },
+    [
+      { type: 'text', text: '\t' },
+      inlineEquationNodeJson(latex),
+      { type: 'text', text: '\t(' + chapter + '-' },
+      {
+        type: 'text',
+        text: restart ?? '1',
+        marks: [{ type: 'instrField', attrs: { instr, dirty: false } }],
+      },
+      { type: 'text', text: ')' },
+    ],
+  )
+}
+
+// Resolve the initial field cache against the actual insertion point. updateFields
+// refreshes existing later equations and references after an insertion in the middle.
+function prepareEquations(
+  doc: ProseMirrorNode,
+  nodes: PmNode[],
+  start: number,
+  end: number,
+  track?: AiTrack,
+): PmNode[] {
+  if (!nodes.some((n) => n.attrs?.bookmarks && n.content?.[1]?.type === 'docInlineMath'))
+    return nodes
+  // Revision-wrapped SEQ fields reopen as protected captions without the math.
+  if (track) throw new Error('Numbered equations cannot be inserted as tracked revisions')
+  const names = new Set<string>()
+  const counters = new Map<string, number>()
+  doc.forEach((block, _pos, i) => {
+    if (i >= start && i <= end) return
+    for (const name of block.attrs.bookmarks ?? []) names.add(name.toLowerCase())
+    if (i >= start || isTrackedDeleted(block)) return
+    block.forEach((run) => {
+      for (const mark of run.marks) {
+        if (mark.type.name !== 'instrField' || run.marks.some((m) => m.type.name === 'del'))
+          continue
+        const match = EQUATION_SEQUENCE.exec(mark.attrs.instr)
+        if (match)
+          counters.set(match[1], match[2] ? Number(match[2]) : (counters.get(match[1]) ?? 0) + 1)
+      }
+    })
+  })
+  return nodes.map((node) => {
+    if (!node.attrs?.bookmarks || node.content?.[1]?.type !== 'docInlineMath') return node
+    const field = node.content[3]
+    const match = EQUATION_SEQUENCE.exec(String(field?.marks?.[0]?.attrs?.instr))
+    if (!match) return node
+    const name = (node.attrs.bookmarks as string[])[0].toLowerCase()
+    if (names.has(name)) throw new Error('Duplicate equation bookmark: ' + name)
+    names.add(name)
+    const number = match[2] ? Number(match[2]) : (counters.get(match[1]) ?? 0) + 1
+    counters.set(match[1], number)
+    const content = node.content.slice()
+    content[3] = { ...field, text: String(number) }
+    return { ...node, content }
+  })
+}
+
 function parseList(
   el: Element,
   kind: 'bullet' | 'ordered',
   ilvl: number,
   numIds: NumIds,
   out: PmNode[],
+  image?: PictureResolver,
 ): void {
   el.childNodes.forEach((child) => {
     if (child.nodeType !== Node.ELEMENT_NODE) return
     const item = child as Element
     const tag = item.tagName.toLowerCase()
     if (tag === 'ul' || tag === 'ol') {
-      parseList(item, tag === 'ol' ? 'ordered' : 'bullet', ilvl + 1, numIds, out)
+      parseList(item, tag === 'ol' ? 'ordered' : 'bullet', ilvl + 1, numIds, out, image)
       return
     }
     if (tag !== 'li') return
@@ -913,75 +1350,89 @@ function parseList(
       blockNode(
         'docListItem',
         { kind, numId: numIds[kind], ilvl: Math.min(ilvl, 4) },
-        parseInline(item, []),
+        parseInline(item, [], image),
       ),
     )
     for (const n of nested) {
-      parseList(n, n.tagName.toLowerCase() === 'ol' ? 'ordered' : 'bullet', ilvl + 1, numIds, out)
+      parseList(n, n.tagName.toLowerCase() === 'ol' ? 'ordered' : 'bullet', ilvl + 1, numIds, out, image)
     }
   })
 }
 
 /** paragraph texts of one table cell: <br> and nested <p>/<div> split paragraphs */
-function cellParas(cell: Element): string[] {
-  const paras: string[] = []
-  let current = ''
+function cellParas(cell: Element, image?: PictureResolver): PmNode[][] {
+  const paras: PmNode[][] = []
+  let current: PmNode[] = []
+  let text = ''
+  const flush = (end: boolean) => {
+    let normalized = text.replace(/\s+/g, ' ')
+    if (!current.length) normalized = normalized.trimStart()
+    if (end) normalized = normalized.trimEnd()
+    if (normalized) current.push({ type: 'text', text: normalized })
+    text = ''
+  }
   const push = () => {
-    paras.push(current.replace(/\s+/g, ' ').trim())
-    current = ''
+    flush(true)
+    paras.push(current)
+    current = []
   }
   const walk = (node: Node) => {
     node.childNodes.forEach((child) => {
       if (child.nodeType === Node.TEXT_NODE) {
-        current += child.textContent ?? ''
+        text += child.textContent ?? ''
         return
       }
       if (child.nodeType !== Node.ELEMENT_NODE) return
       const el = child as Element
       const tag = el.tagName.toLowerCase()
       if (tag === 'br') push()
-      else if (tag === 'p' || tag === 'div') {
-        if (current.trim()) push()
+      else if (tag === 'img') {
+        const ref = /^doc:(\d+)\.(\d+)$/.exec(el.getAttribute('src') ?? '')
+        if (!ref) throw new Error('invalid table picture reference')
+        const picture = image?.(Number(ref[1]), Number(ref[2]))
+        if (!picture) throw new Error('unknown table picture reference')
+        flush(false)
+        current.push(picture)
+      } else if (tag === 'p' || tag === 'div') {
+        if (current.length || text.trim()) push()
         walk(el)
         push()
       } else walk(el)
     })
   }
   walk(cell)
-  if (current.trim()) push()
-  const out = paras.filter((p, i) => p !== '' || (i > 0 && i < paras.length - 1))
-  return out.length > 0 ? out : ['']
+  if (current.length || text.trim()) push()
+  const out = paras.filter((p, i) => p.length || (i > 0 && i < paras.length - 1))
+  return out.length > 0 ? out : [[]]
 }
 
-/**
- * <table> -> protected table block: display TableModel + generated w:tbl
- * fragment. Cell texts are patched into the fragment at save time via the
- * existing genXml branch of pmDocToSavePlan (patchTableCellTexts), so the
- * model row/col counts must mirror the generated grid.
- */
-function parseTable(el: Element): PmNode | null {
+/** Keep the Word table defaults, interleaving resolved pictures only after
+ * constructing the grid. An image never passes through an HTML URL loader. */
+function parseTable(el: Element, image?: PictureResolver): PmNode | null {
   const trs = Array.from(el.querySelectorAll('tr'))
   if (trs.length === 0) return null
+  if (el.querySelector('table')) throw new Error('nested table replacements are unsupported')
   const rawRows = trs.map((tr) => Array.from(tr.children).filter((c) => /^t[hd]$/i.test(c.tagName)))
   const cols = Math.max(...rawRows.map((r) => r.length))
   if (cols === 0) return null
   const headerRow = rawRows[0].some((c) => c.tagName.toLowerCase() === 'th')
-  const rows: TableCell[][] = rawRows.map((cells, r) => {
-    const isHeader = headerRow && r === 0
-    const row: TableCell[] = cells.map((cell) => ({
-      paras: cellParas(cell),
-      ...(isHeader ? { bold: true, fill: TABLE_HEADER_FILL } : {}),
-    }))
-    while (row.length < cols)
-      row.push({ paras: [''], ...(isHeader ? { bold: true, fill: TABLE_HEADER_FILL } : {}) })
+  const parts = rawRows.map(row => row.map(cell => cellParas(cell, image)))
+  const rows: TableCell[][] = parts.map((cells, r) => {
+    const style = headerRow && r === 0 ? { bold: true, fill: TABLE_HEADER_FILL } : undefined
+    const row = cells.map(paras =>
+      wordTableCell(paras.map(runs => runs.map(n => n.text ?? '').join('')), style),
+    )
+    while (row.length < cols) row.push(wordTableCell([''], style))
     return row
   })
-  // equal column grid, like the ribbon insert and the save-path backfill
-  // (pmTableToModel): without colWidthsPct the table renders with no <colgroup>,
-  // leaving the fixed-layout column grid to the browser — fragile against
-  // spanning pagination widgets and different from what a save/reload shows
-  const table: TableModel = { rows, colWidthsPct: Array.from({ length: cols }, () => 100 / cols) }
-  return tableModelToPmNode(table)
+  const table = tableModelToPmNode(wordTableModel(rows, cols))
+  parts.forEach((row, r) => row.forEach((paras, c) => paras.forEach((runs, i) => {
+    if (!runs.some(n => n.type === 'docInlineImage')) return
+    const para = table.content![r].content![c].content![i]
+    const marks = para.content?.find(n => n.type === 'text')?.marks
+    para.content = runs.map(n => n.type === 'text' && marks ? { ...n, marks } : n)
+  })))
+  return table
 }
 
 /** <pre> -> mono/shaded paragraph; newlines preserved as hard breaks */
@@ -1003,9 +1454,9 @@ function parseCodeBlock(el: Element): PmNode | null {
 }
 
 /** <blockquote> -> indented gray paragraph with a left border */
-function parseBlockquote(el: Element): PmNode | null {
+function parseBlockquote(el: Element, image?: PictureResolver): PmNode | null {
   const mark: PmMark = { type: 'docTextStyle', attrs: { color: QUOTE_BLOCK_PRESET.color } }
-  const inline = parseInline(el, [mark])
+  const inline = parseInline(el, [mark], image)
   if (inline.length === 0) return null
   return blockNode(
     'docParagraph',
@@ -1014,11 +1465,15 @@ function parseBlockquote(el: Element): PmNode | null {
   )
 }
 
+const CONTAINER_TAGS = new Set(['div', 'section', 'article', 'main', 'header', 'footer', 'aside'])
+const BLOCK_CHILD =
+  ':is(div, section, article, main, header, footer, aside, p, h1, h2, h3, h4, h5, h6, ul, ol, table, pre, blockquote)'
+
 /**
  * Parse a restricted HTML fragment returned by the model into top-level PmNodes.
  * Tolerates markdown code fences and plain-text responses.
  */
-export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
+export function parseHtmlFragment(raw: string, numIds: NumIds, image?: PictureResolver): PmNode[] {
   let text = raw.trim()
   const fence = /```(?:html)?\s*([\s\S]*?)```/.exec(text)
   if (fence) text = fence[1].trim()
@@ -1038,6 +1493,10 @@ export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
   const out: PmNode[] = []
   const pushFormula = (el: Element) => {
     const latex = (el.textContent ?? '').trim()
+    if (isNumberedEquation(el)) {
+      out.push(numberedEquation(el, latex))
+      return
+    }
     if (!latex) return
     try {
       out.push(equationBlockJson(latex))
@@ -1046,7 +1505,7 @@ export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
       throw new Error(`Cannot parse the LaTeX in <formula> (${reason}): ${latex}`, { cause: e })
     }
   }
-  parsed.body.childNodes.forEach((child) => {
+  const visit = (child: Node): void => {
     if (child.nodeType === Node.TEXT_NODE) {
       const t = (child.textContent ?? '').trim()
       if (t) out.push(blockNode('docParagraph', {}, [{ type: 'text', text: t }]))
@@ -1057,29 +1516,51 @@ export function parseHtmlFragment(raw: string, numIds: NumIds): PmNode[] {
     const tag = el.tagName.toLowerCase()
     const headingMatch = /^h([1-6])$/.exec(tag)
     if (headingMatch) {
-      out.push(blockNode('docHeading', { level: Number(headingMatch[1]) }, parseInline(el, [])))
+      out.push(blockNode('docHeading', { level: Number(headingMatch[1]) }, parseInline(el, [], image)))
     } else if (tag === 'ul' || tag === 'ol') {
-      parseList(el, tag === 'ol' ? 'ordered' : 'bullet', 0, numIds, out)
+      parseList(el, tag === 'ol' ? 'ordered' : 'bullet', 0, numIds, out, image)
     } else if (tag === 'table') {
-      const node = parseTable(el)
+      const node = parseTable(el, image)
       if (node) out.push(node)
     } else if (tag === 'pre') {
       const node = parseCodeBlock(el)
       if (node) out.push(node)
     } else if (tag === 'blockquote') {
-      const node = parseBlockquote(el)
+      const node = parseBlockquote(el, image)
       if (node) out.push(node)
     } else if (tag === 'formula') {
       pushFormula(el)
+    } else if (CONTAINER_TAGS.has(tag) && el.querySelector(':scope > ' + BLOCK_CHILD)) {
+      // a wrapper around blocks is layout markup: keep its blocks, not one merged paragraph
+      let run: Node[] = []
+      const flushRun = () => {
+        const holder = parsed.createElement('p')
+        holder.append(...run.map((n) => n.cloneNode(true)))
+        run = []
+        const inline = parseInline(holder, [], image)
+        if (inline.some((n) => n.type !== 'text' || n.text?.trim()))
+          out.push(blockNode('docParagraph', {}, inline))
+      }
+      el.childNodes.forEach((node) => {
+        const block =
+          node.nodeType === Node.ELEMENT_NODE &&
+          ((node as Element).matches(BLOCK_CHILD) ||
+            (node as Element).tagName.toLowerCase() === 'formula')
+        if (!block) return void run.push(node)
+        flushRun()
+        visit(node)
+      })
+      flushRun()
     } else if (tag === 'p' || tag === 'div') {
-      const inline = parseInline(el, [])
+      const inline = parseInline(el, [], image)
       if (inline.length > 0) out.push(blockNode('docParagraph', {}, inline))
     } else {
       // unknown block-ish tag: salvage the text
       const t = (el.textContent ?? '').trim()
       if (t) out.push(blockNode('docParagraph', {}, [{ type: 'text', text: t }]))
     }
-  })
+  }
+  parsed.body.childNodes.forEach(visit)
   return out
 }
 
@@ -1090,7 +1571,7 @@ const BLOCK_TAG = /<\/?(h[1-6]|p|div|ul|ol|li|table|thead|tbody|tr|th|td|pre|blo
  * single <p>…</p>. Any other block structure is refused — the selection lives
  * inside one text block, so a multi-block answer belongs to replace_blocks.
  */
-export function parseInlineFragment(raw: string): PmNode[] {
+export function parseInlineFragment(raw: string, image?: PictureResolver): PmNode[] {
   let text = raw.trim()
   const fence = /```(?:html)?\s*([\s\S]*?)```/.exec(text)
   if (fence) text = fence[1].trim()
@@ -1104,7 +1585,7 @@ export function parseInlineFragment(raw: string): PmNode[] {
   }
   const parsed = new DOMParser().parseFromString(`<p>${text}</p>`, 'text/html')
   const p = parsed.body.firstElementChild
-  return p ? parseInline(p, []) : []
+  return p ? parseInline(p, [], image) : []
 }
 
 // ---- applying parsed fragments ----
@@ -1210,7 +1691,8 @@ export function replaceBlockRange(
   if (parsed.length === 0) return false
   // a tracked rewrite keeps the old blocks (struck through) next to the new
   // ones, so the anchors stay with the old blocks until the user accepts
-  const nodes = inheritBlockFormatting(editor, startIndex, endIndex, parsed, !track)
+  const prepared = prepareEquations(editor.state.doc, parsed, startIndex, endIndex, track)
+  const nodes = inheritBlockFormatting(editor, startIndex, endIndex, prepared, !track)
   const { from, to } = blockRangePositions(editor, startIndex, endIndex)
   const pmNodes = nodes.map((n) => editor.schema.nodeFromJSON(n))
 
@@ -1239,7 +1721,7 @@ export function replaceBlockRange(
       tr.addMark(to, to + inserted, ins.create({ author: track.author, date }))
       tr.addMark(from, to, del.create({ author: track.author, date }))
     }
-    editor.view.dispatch(tr)
+    editor.view.dispatch(closeHistory(tr))
     return true
   }
   if (track) {
@@ -1274,10 +1756,10 @@ export function replaceBlockRange(
     )
     const tr = editor.state.tr.replaceWith(from, to, [...oldNodes, ...inserted])
     tr.setMeta(TRACK_IGNORE, true)
-    editor.view.dispatch(tr)
+    editor.view.dispatch(closeHistory(tr))
     return true
   }
-  editor.view.dispatch(editor.state.tr.replaceWith(from, to, pmNodes))
+  editor.view.dispatch(closeHistory(editor.state.tr.replaceWith(from, to, pmNodes)))
   return true
 }
 
@@ -1295,6 +1777,16 @@ export function replaceInlineRange(
   track?: AiTrack,
 ): void {
   const tr = editor.state.tr
+  appendInlineReplacement(editor, tr, from, to, nodes, track, true)
+  editor.view.dispatch(tr)
+}
+
+/** Append back-to-front to preserve the frozen positions across paragraphs. */
+export function appendInlineReplacement(
+  editor: Editor, tr: import('@tiptap/pm/state').Transaction,
+  from: number, to: number, nodes: ProseMirrorNode[], track?: AiTrack, highlight = false,
+): void {
+
   const blockPos = tr.doc.resolve(from).before(1)
   const inserted = nodes.reduce((size, n) => size + n.nodeSize, 0)
   if (track) {
@@ -1309,9 +1801,9 @@ export function replaceInlineRange(
     tr.replaceWith(from, to, nodes)
     tr.setSelection(TextSelection.create(tr.doc, from, from + inserted))
     const block = tr.doc.nodeAt(blockPos)
-    if (block) tr.setNodeMarkup(blockPos, undefined, { ...block.attrs, aiChanged: true })
+    if (highlight && block) tr.setNodeMarkup(blockPos, undefined, { ...block.attrs, aiChanged: true })
   }
-  editor.view.dispatch(tr)
+
 }
 
 /** insert the parsed nodes after the given top-level block index */
@@ -1323,10 +1815,10 @@ export function insertBlocksAfter(
 ): boolean {
   if (nodes.length === 0) return false
   const { to } = blockRangePositions(editor, index, index)
-  const pmNodes = nodes.map((n) =>
+  const pmNodes = prepareEquations(editor.state.doc, nodes, index + 1, index, track).map((n) =>
     editor.schema.nodeFromJSON(track ? { ...n, attrs: { ...n.attrs, aiChanged: false } } : n),
   )
-  const tr = editor.state.tr.insert(to, pmNodes)
+  const tr = closeHistory(editor.state.tr.insert(to, pmNodes))
   if (track) {
     const date = revisionDate()
     let offset = to

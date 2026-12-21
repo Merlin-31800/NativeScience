@@ -1,9 +1,15 @@
+import { probeCodexAccount } from './codexAccount'
 import { buildCompletionProbe } from './providerProbe'
 import type { ApiFormat } from '../../shared/types'
 
 export async function testProviderConnectivity(params: { baseURL: string; apiKey?: string; apiFormat: string; modelId?: string }): Promise<unknown> {
     const { baseURL, apiKey = '', apiFormat, modelId } = params
     const startTime = Date.now()
+    if (apiFormat === 'codex_app_server') {
+      const { account } = await probeCodexAccount()
+      const error = account.error ?? (modelId && !account.models.includes(modelId) ? '当前账号的 Codex 模型列表中没有该模型。' : undefined)
+      return { success: !error, latencyMs: Date.now() - startTime, ...(error && { error }) }
+    }
     const cleanBase = (baseURL || '').replace(/\/+$/, '')
 
     if (!cleanBase) {

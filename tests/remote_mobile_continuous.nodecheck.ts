@@ -13,6 +13,7 @@ const rn = await vi.hoisted(async () => {
   return createRequire(resolve("apps/mobile/package.json"))("react-native-web");
 });
 vi.mock("../apps/mobile/node_modules/react-native/index.js", () => rn);
+vi.mock("../apps/mobile/src/Glass",()=>({Icon:()=>null}));
 vi.mock("../apps/mobile/src/Typography", () => ({
   Text: rn.Text,
   TextInput: rn.TextInput,
@@ -92,6 +93,7 @@ async function setup(
   writable: string[] = [],
   partial = { limited: false, omitted: 0 },
 ) {
+  const onTotals = vi.fn();
   const appendFeedback = vi.fn(() => true);
   const requests: GitChange[] = [];
   const request = vi.fn(
@@ -120,13 +122,14 @@ async function setup(
     deviceId: "device",
     online: true,
     active: true,
+    onTotals,
     appendFeedback,
     remote: { request: async <T>(p: any) => (await request(p)) as T },
   };
   const render = async (overrides: Partial<Props> = {}) =>
     act(async () => root.render(h(WorkspaceGit, { ...base, ...overrides })));
   await render();
-  return { render, appendFeedback, requests };
+  return { render, appendFeedback, requests, onTotals };
 }
 
 it("groups both sides of a path in a single scroll view and folds files or hunks independently", async () => {
@@ -153,6 +156,7 @@ it("groups both sides of a path in a single scroll view and folds files or hunks
 it("rechecks the exact side and retains selection scope when appending feedback", async () => {
   const { appendFeedback, requests } = await setup();
   await click(id("git-continuous-open"));
+  await click(button("分段导航与批注", id("git-continuous-file-1")!));
   await click(button("选择差异行", id("git-continuous-file-1")!));
   await click(id("git-line--1"));
   await click(button("写评论"));
@@ -217,9 +221,31 @@ it("never mounts a write action under a different grant or when offline", async 
   await render({ workspaceId: "other", online: false });
   expect(id("git-actions-trigger")).toBeNull();
 });
-it("preserves partial status notices when reading changes in sequence", async () => {
-  await setup(both, undefined, [], { limited: true, omitted: 3 });
+it("reuses full diff totals when returning to chat and clears them on clean refresh", async () => {
+  const files = [...both];
+  const { requests, onTotals, render } = await setup(files);
+  expect(onTotals).toHaveBeenLastCalledWith(undefined);
   await click(id("git-continuous-open"));
+  expect(onTotals).toHaveBeenLastCalledWith({ additions: 3, deletions: 3 });
+  await render({ active: false });
+  expect(onTotals).toHaveBeenLastCalledWith({ additions: 3, deletions: 3 });
+  expect(requests).toHaveLength(3);
+  files.length = 0;
+  await render({ active: true });
+  expect(onTotals).toHaveBeenLastCalledWith(undefined);
+});
+
+it("does not report a workspace total when a patch is unavailable", async () => {
+  const { onTotals } = await setup(both, async f => f.path === "b.txt"
+    ? { ...patch(f), kind: "unavailable", reason: "binary" } : patch(f));
+  await click(id("git-continuous-open"));
+  expect(onTotals.mock.calls.every(([total]) => total === undefined)).toBe(true);
+});
+
+it("preserves partial status notices when reading changes in sequence", async () => {
+  const { onTotals } = await setup(both, undefined, [], { limited: true, omitted: 3 });
+  await click(id("git-continuous-open"));
+  expect(onTotals.mock.calls.every(([total]) => total === undefined)).toBe(true);
   expect(document.body.textContent).toContain("仅显示前 500 项");
   expect(document.body.textContent).toContain("3 项路径无法安全预览");
 });
@@ -251,11 +277,20 @@ it("jumps beyond the mounted files, switches wrapping and opens that single file
   await click(id("git-continuous-open"));
   expect(id("git-continuous-file-9")).toBeNull();
   await click(id("git-continuous-jump"));
+  await click(button("查找变更文件"));
+  await act(async()=>{
+    const search=document.querySelector<HTMLInputElement>('[aria-label="搜索变更文件"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(search,"9.txt");
+    search.dispatchEvent(new Event("input",{bubbles:true}));
+  });
   await click(button("切换到工作区：9.txt"));
-  expect(id("git-continuous-jump")?.textContent).toContain("10 / 16");
   expect(id("git-continuous-lines-9")?.textContent).toContain("working 9.txt");
-  await click(id("git-continuous-wrap"));
+  expect(id("git-continuous-wrap")).toBeNull();
+  await click(id("git-continuous-options"));
+  expect(document.body.textContent).toContain("当前文件 10 / 16");
   expect(id("git-continuous-wrap")?.textContent).toContain("横向滚动");
+  await click(id("git-continuous-wrap"));
+  expect(id("git-continuous-wrap")?.textContent).toContain("自动换行");
   await click(id("git-continuous-single-9"));
   expect(id("git-continuous-scroll")).toBeNull();
   expect(id("git-diff-lines")?.textContent).toContain("working 9.txt");

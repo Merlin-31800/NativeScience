@@ -1,3 +1,6 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0. Modified by Native Science for DW-001 DOCX integrity.
+import { assertZipInflatesWithinLimits, DEFAULT_ZIP_LIMITS } from './zip-integrity'
+import { checkPackage, unsafeRoundtrip } from './package-integrity'
 import JSZip from 'jszip'
 import { needsOoxmlNormalization, normalizeOoxmlXml } from './ooxml-normalize'
 
@@ -51,11 +54,7 @@ function neutralizeUnicodePathFields(bytes: Uint8Array): Uint8Array {
 }
 
 /** Shared with the CLI's pre-open check so both layers accept the same files. */
-export const DOCX_ZIP_LIMITS = {
-  maxParts: 10000,
-  maxPartBytes: 512 * 1024 * 1024,
-  maxTotalBytes: 1.5 * 1024 * 1024 * 1024,
-} as const
+export const DOCX_ZIP_LIMITS = DEFAULT_ZIP_LIMITS
 const MAX_ZIP_PARTS = DOCX_ZIP_LIMITS.maxParts
 const MAX_PART_UNCOMPRESSED_BYTES = DOCX_ZIP_LIMITS.maxPartBytes
 const MAX_TOTAL_UNCOMPRESSED_BYTES = DOCX_ZIP_LIMITS.maxTotalBytes
@@ -100,7 +99,7 @@ const NORMALIZE_GATE_PARTS = ['word/document.xml', 'word/_rels/document.xml.rels
  * at the single zip entry point, so parseDocx offsets and saveDocx patches
  * operate on identical part text (and saved packages come out transitional).
  */
-async function normalizeOoxmlParts(zip: JSZip): Promise<void> {
+async function normalizeOoxmlParts(zip: JSZip, saving: boolean): Promise<void> {
   let needed = false
   for (const path of NORMALIZE_GATE_PARTS) {
     const file = zip.file(path)
@@ -110,6 +109,7 @@ async function normalizeOoxmlParts(zip: JSZip): Promise<void> {
     }
   }
   if (!needed) return
+  if (saving) unsafeRoundtrip('此文件需要转换 XML 命名空间，无法无损保存')
   for (const file of Object.values(zip.files)) {
     if (file.dir || !/\.(xml|rels)$/i.test(file.name)) continue
     const xml = await file.async('string')
@@ -118,9 +118,18 @@ async function normalizeOoxmlParts(zip: JSZip): Promise<void> {
 }
 
 /** Load a docx/zip resolving part names the way Word does. */
-export async function loadDocxZip(bytes: Uint8Array): Promise<JSZip> {
-  const zip = await JSZip.loadAsync(neutralizeUnicodePathFields(bytes))
-  assertZipWithinLimits(zip)
-  await normalizeOoxmlParts(zip)
-  return zip
+export async function loadDocxZip(bytes: Uint8Array, saving = false): Promise<JSZip> {
+  try {
+    await assertZipInflatesWithinLimits(bytes, DOCX_ZIP_LIMITS)
+    const zip = await JSZip.loadAsync(neutralizeUnicodePathFields(bytes))
+    assertZipWithinLimits(zip)
+    await normalizeOoxmlParts(zip, saving)
+    await checkPackage(zip, saving)
+    return zip
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'UNSAFE_ROUNDTRIP') throw err
+    throw Object.assign(new Error('CORRUPT_PACKAGE: DOCX 容器、XML 或关系未通过校验'), {
+      code: 'CORRUPT_PACKAGE', stage: saving ? 'save' : 'parse', retryable: false,
+    })
+  }
 }

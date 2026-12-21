@@ -33,6 +33,10 @@ export function tocLevelOf(styleId: string, styles?: Map<string, StyleInfo>): nu
     return cnMap[mCn[1]] ?? 1
   }
 
+  // Keep cached TOA lines protected until the entire field is updated.
+  if (/^TOAHeading$/i.test(styleId) || /^toa heading$/i.test(styleName)) return 1
+  if (/^TableofAuthorities$/i.test(styleId) || /^table of authorities$/i.test(styleName)) return 2
+
   // 3. Table of Figures / Charts: 图表目录, 图目录, 表目录
   if (
     /^(?:TableofFigures|FigureTOC|TableTOC|图表目录|图目录|表目录)$/i.test(styleId) ||
@@ -46,9 +50,26 @@ export function tocLevelOf(styleId: string, styles?: Map<string, StyleInfo>): nu
 
 const TAB_LEADERS = ['none', 'dot', 'hyphen', 'underscore', 'heavy', 'middleDot'] as const
 
-/** leader of the entry's page-number tab: the last right stop of the direct
- *  w:tabs (a stop without w:leader is a bare tab), else of the style's stops */
-function tocLeaderOf(pPr: string, style?: StyleInfo): TabStop['leader'] | undefined {
+// Adapted from GenOffice Docs 0688a850 (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+function styleStopsOf(pPr: string, style?: StyleInfo, inheritedStops: TabStop[] = []): TabStop[] {
+  const tabsXml = /<w:tabs>[\s\S]*?<\/w:tabs>/.exec(pPr)?.[0]
+  const cleared = new Set<number>()
+  if (tabsXml)
+    for (const m of tabsXml.matchAll(/<w:tab\s[^>]*\/>/g)) {
+      if (!/\sw:val=(?:"clear"|'clear')/.test(m[0])) continue
+      const pos = Number(/\sw:pos=(?:"([^"]+)"|'([^']+)')/.exec(m[0])?.slice(1, 3).find(Boolean))
+      if (Number.isFinite(pos)) cleared.add(pos)
+    }
+  return (style?.display?.tabStops ?? inheritedStops).filter((t) => !cleared.has(t.pos))
+}
+
+/** the page number's right tab stop: the last direct right stop (a stop without
+ *  w:leader is a bare tab), else the style's (or inherited) unless cleared */
+function tocRightTabOf(
+  pPr: string,
+  style?: StyleInfo,
+  inheritedStops: TabStop[] = [],
+): { leader: TabStop['leader']; pos?: number } | undefined {
   const tabsXml = /<w:tabs>[\s\S]*?<\/w:tabs>/.exec(pPr)?.[0]
   if (tabsXml) {
     const rights = Array.from(tabsXml.matchAll(/<w:tab\s[^>]*\/>/g), (m) => m[0]).filter((t) =>
@@ -57,11 +78,43 @@ function tocLeaderOf(pPr: string, style?: StyleInfo): TabStop['leader'] | undefi
     const last = rights[rights.length - 1]
     if (last) {
       const v = /\sw:leader=(?:"([^"]+)"|'([^']+)')/.exec(last)?.slice(1, 3).find(Boolean) ?? 'none'
-      return (TAB_LEADERS as readonly string[]).includes(v) ? (v as TabStop['leader']) : 'none'
+      const pos = Number(/\sw:pos=(?:"([^"]+)"|'([^']+)')/.exec(last)?.slice(1, 3).find(Boolean))
+      return {
+        leader: (TAB_LEADERS as readonly string[]).includes(v) ? (v as TabStop['leader']) : 'none',
+        ...(Number.isFinite(pos) && pos > 0 ? { pos } : {}),
+      }
     }
   }
-  const stop = style?.display?.tabStops?.filter((t) => t.val === 'right').pop()
-  return stop ? (stop.leader ?? 'none') : undefined
+  const stop = styleStopsOf(pPr, style, inheritedStops)
+    .filter((t) => t.val === 'right')
+    .pop()
+  if (stop)
+    return {
+      leader: stop.leader ?? 'none',
+      ...(stop.pos > 0 && !stop.rel ? { pos: stop.pos } : {}),
+    }
+  // a cleared right stop leaves the tab on Word's default stops: no leader
+  const cleared = (style?.display?.tabStops ?? inheritedStops).some((t) => t.val === 'right')
+  return cleared ? { leader: 'none' } : undefined
+}
+
+/** position (twips, from the column edge) of the first left tab stop the outline number's
+ *  tab jumps to: direct w:tabs, else the style's. Word starts the title there */
+function tocNumTabOf(
+  pPr: string,
+  style?: StyleInfo,
+  inheritedStops: TabStop[] = [],
+): number | undefined {
+  const tabsXml = /<w:tabs>[\s\S]*?<\/w:tabs>/.exec(pPr)?.[0]
+  if (tabsXml) {
+    for (const m of tabsXml.matchAll(/<w:tab\s[^>]*\/>/g)) {
+      if (!/\sw:val=(?:"left"|'left')/.test(m[0])) continue
+      const pos = Number(/\sw:pos=(?:"([^"]+)"|'([^']+)')/.exec(m[0])?.slice(1, 3).find(Boolean))
+      if (Number.isFinite(pos) && pos > 0) return pos
+    }
+  }
+  const stop = styleStopsOf(pPr, style, inheritedStops).find((t) => t.val === 'left' && t.pos > 0)
+  return stop?.pos
 }
 
 /** direct face of a run for its script: eastAsia for CJK text, else ascii (hAnsi fallback) */
@@ -159,8 +212,17 @@ export function fieldDisplayOf(
     const anchor = /<w:hyperlink [^>]*w:anchor="([^"]+)"/.exec(xml)?.[1]
     // direct pPr/run metrics: Word sizes TOC lines by them while the style
     // (html2docx exports) often carries nothing
-    const rawLeader = tocLeaderOf(pPr, styles?.get(styleId))
-    const leader = rawLeader && rawLeader !== 'none' ? rawLeader : 'dot'
+    const style = styles?.get(styleId)
+    const rightTab = tocRightTabOf(pPr, style)
+    const leader = rightTab?.leader ?? 'dot'
+    const numTab = num ? tocNumTabOf(pPr, style) : undefined
+    const ind = /<w:ind\b[^>]*>/.exec(pPr)?.[0] ?? ''
+    const directLeft = /\sw:(?:start|left)=["'](-?\d+)["']/.exec(ind)?.[1]
+    const hanging = /\sw:hanging=["'](\d+)["']/.exec(ind)?.[1]
+    const first = /\sw:firstLine=["'](-?\d+)["']/.exec(ind)?.[1]
+    const leftIndent = directLeft != null ? Number(directLeft) : style?.display?.indentLeftTwips
+    const firstLine = hanging != null ? -Number(hanging)
+      : first != null ? Number(first) : (style?.display?.indentFirstLineTwips ?? 0)
     const spacingAttrs = /<w:spacing ([^/>]*)\/>/.exec(pPr)?.[1] ?? ''
     const line = lineTwipsOf(/w:line="([^"]+)"/.exec(spacingAttrs)?.[1])
     // OOXML defaults w:lineRule to auto when omitted
@@ -206,7 +268,11 @@ export function fieldDisplayOf(
       ...(font ? { fontFamily: font } : {}),
       ...(bold ? { bold } : {}),
       ...(runStyleId ? { runStyleId } : {}),
-      ...(leader ? { leader } : {}),
+      leader,
+      ...(rightTab?.pos ? { rightTabTwips: rightTab.pos } : {}),
+      ...(leftIndent != null ? { indentLeftTwips: leftIndent } : {}),
+      ...(firstLine ? { hangTwips: firstLine } : {}),
+      ...(numTab ? { numTabTwips: Math.max(0, numTab - (leftIndent ?? 0) - firstLine) } : {}),
       ...(line > 0 && lineRule
         ? {
             lineRule,

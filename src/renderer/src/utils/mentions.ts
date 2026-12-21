@@ -13,10 +13,6 @@ export interface MentionCandidate {
   /** session id 或文档路径 */
   id: string
   name: string
-  /** Group chat Cat mentions: optional avatar metadata for richer popup rows. */
-  kind?: 'cat' | 'session' | 'doc'
-  avatar?: string
-  avatarHash?: string | null
 }
 
 export interface MentionQuery {

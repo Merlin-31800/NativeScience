@@ -1,3 +1,4 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0 (0688a850). Modified by Native Science for DW-001 table borders.
 // styles.xml: paragraph / character / table style resolution into the
 // ParsedDoc style tables.
 import JSZip from 'jszip'
@@ -219,6 +220,7 @@ export async function parseStyles(
         numPr = mergeNumPr(own, undefined)
       }
     }
+    const display = type === 'table' ? undefined : styleDisplayOf(styleNode, theme, themeFonts)
     styles.set(styleId, {
       styleId,
       name,
@@ -228,7 +230,8 @@ export async function parseStyles(
       basedOn,
       semiHidden: onFlag('w:semiHidden'),
       qFormat: onFlag('w:qFormat'),
-      display: type === 'table' ? undefined : styleDisplayOf(styleNode, theme, themeFonts),
+      display,
+      ...(display?.indentChars ? { ownIndentChars: display.indentChars } : {}),
       tableDisplay:
         type === 'table' ? tableStyleDisplayOf(styleNode, theme, themeFonts) : undefined,
       numPr,
@@ -367,6 +370,9 @@ function mergeTableDisplay(
   child: TableStyleDisplay | undefined,
 ): TableStyleDisplay | undefined {
   const merged: TableStyleDisplay = { ...parent, ...(child ?? {}) }
+  if (parent.borderRules || child?.borderRules)
+    merged.borderRules = [...(parent.borderRules ?? []), ...(child?.borderRules ?? [])]
+  if (parent.borders && child?.borders) merged.borders = { ...parent.borders, ...child.borders }
   const DEEP = ['wholeTable', 'firstRow', 'firstCol', 'lastCol', 'lastRow', 'paraSpacing'] as const
   for (const key of DEEP) {
     if (parent[key] || child?.[key]) {
@@ -383,6 +389,13 @@ function tableStyleDisplayOf(
   themeFonts?: ThemeFonts | null,
 ): TableStyleDisplay | undefined {
   const display: TableStyleDisplay = {}
+  const styleId = attrsOf(styleNode)['w:styleId']
+  const remember = (node: XNode, condition: string) => {
+    const cell = mergedBorderLinesOf(findChild(node, 'w:tcPr'), 'w:tcBorders', true, theme)
+    const table = mergedBorderLinesOf(findChild(node, 'w:tblPr'), 'w:tblBorders', true, theme)
+    if (cell || table) (display.borderRules ??= []).push({ styleId, condition, cell, table })
+  }
+  remember(styleNode, 'wholeTable')
   const shdFill = (node: XNode | undefined): string | undefined => {
     const fill = node ? attrsOf(findChild(node, 'w:shd') ?? {})['w:fill'] : undefined
     return fill && fill !== 'auto' ? stripHash(fill) : undefined
@@ -408,6 +421,7 @@ function tableStyleDisplayOf(
   }
   for (const cond of findChildren(styleNode, 'w:tblStylePr')) {
     const type = attrsOf(cond)['w:type']
+    remember(cond, type)
     const tcPr = findChild(cond, 'w:tcPr')
     const fill = shdFill(tcPr)
     if (type === 'firstRow' || type === 'firstCol' || type === 'lastCol' || type === 'lastRow') {
@@ -442,7 +456,7 @@ function tableStyleDisplayOf(
   const styleTblPr = findChild(styleNode, 'w:tblPr')
   const bandSize = rowBandSizeOf(styleTblPr)
   if (bandSize) display.rowBandSize = bandSize
-  const borders = mergedBorderLinesOf(styleTblPr, 'w:tblBorders', true)
+  const borders = mergedBorderLinesOf(styleTblPr, 'w:tblBorders', true, theme)
   if (borders) display.borders = borders
   const cellMar = cellMarginsOf(findChild(styleTblPr ?? {}, 'w:tblCellMar'))
   if (cellMar) display.cellMarTwips = cellMar

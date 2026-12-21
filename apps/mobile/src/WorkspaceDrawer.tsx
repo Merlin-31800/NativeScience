@@ -9,6 +9,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { Glass, Icon, IconButton } from "./Glass";
+import { Glyph } from "./paseo/Glyph";
 import { themedStyles, useTheme } from "./Theme";
 import { Text, type TextInput } from "./Typography";
 import { SessionList } from "./SessionList";
@@ -175,7 +176,7 @@ function QuickCreate({
         ]}
       >
         <View pointerEvents="none">
-          <Icon name="plus" size={23} color={colors.sendText} />
+          <Icon name="write" size={19} color={colors.ink} />
         </View>
       </View>
     </View>
@@ -208,9 +209,14 @@ export function WorkspaceDrawer({
   list: React.ComponentProps<typeof SessionList>;
 }) {
   const s = useStyles();
-  const { dark, toggleTheme } = useTheme();
+  const { dark, toggleTheme, colors } = useTheme();
   const search = useRef<TextInput>(null);
   const body = useRef<ScrollView>(null);
+  const [history, setHistory] = useState(false);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    if (searching && active) search.current?.focus();
+  }, [searching, active]);
   const theme = dark ? t("Light mode") : t("Dark mode");
   return (
     <Glass
@@ -219,9 +225,87 @@ export function WorkspaceDrawer({
       style={s.drawer}
     >
       <View style={s.row}>
-        <Text style={[s.brand, s.label]} numberOfLines={1}>
-          {t("Native Science")}
-        </Text>
+        <Pressable
+          accessibilityRole="button"
+          style={[s.entry, s.label]}
+          onPress={choose}
+          disabled={!list.online || list.loading}
+        >
+          <Glyph name="plus" size={16} color={colors.muted} />
+          <Text style={s.text}>{t("New chat")}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("Close")} onPress={close} style={[s.icon, { height: 34 }]}>
+          <Icon name="close" size={18} />
+        </Pressable>
+      </View>
+      <ScrollView
+        ref={body}
+        keyboardShouldPersistTaps="handled"
+        style={s.list}
+        contentContainerStyle={s.content}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: history }}
+          onPress={() => setHistory(!history)}
+          style={s.entry}
+        >
+          <Glyph name="clock-3" size={16} color={colors.muted} />
+          <Text style={s.text}>{history ? "按状态分组" : "历史记录"}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: searching || !!list.query }}
+          style={s.entry}
+          onPress={() => {
+            if (searching || list.query) {
+              list.setQuery("");
+              setSearching(false);
+            } else setSearching(true);
+          }}
+        >
+          <Glyph name="search" size={16} color={colors.muted} />
+          <Text style={s.text}>
+            {searching || list.query ? "收起搜索" : t("Search")}
+          </Text>
+        </Pressable>
+        <Pressable
+          style={s.entry}
+          accessibilityRole="button"
+          onPress={workspaces}
+        >
+          <Glyph name="folder-git-2" size={16} color={colors.muted} />
+          <Text style={[s.text, s.label]} numberOfLines={1}>
+            {t("Workspaces")}
+          </Text>
+          <Icon name="caret" size={14} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          style={s.workspace}
+          onPress={workspaces}
+          accessibilityHint={hostName}
+        >
+          <Text numberOfLines={1} style={[s.caption, s.label]}>
+            {workspace?.name || hostName}
+          </Text>
+          <Icon name="tool" color={colors.muted} size={15} />
+        </Pressable>
+        <SessionList
+          {...list}
+          searchRef={search}
+          byStatus={!history}
+          searchVisible={searching || !!list.query}
+        />
+      </ScrollView>
+      <View style={s.footer}>
+        <IconButton
+          name="folder"
+          size={18}
+          label={t("Workspaces")}
+          onPress={workspaces}
+        />
+        <IconButton name="more" size={19} label={t("More")} onPress={more} />
         <Pressable
           testID={active ? "toggle-theme" : undefined}
           accessibilityRole="button"
@@ -229,77 +313,34 @@ export function WorkspaceDrawer({
           style={s.icon}
           onPress={toggleTheme}
         >
-          <Icon name={dark ? "sun" : "moon"} size={20} />
+          <Icon name={dark ? "sun" : "moon"} size={18} />
         </Pressable>
-        <IconButton name="close" label={t("Close")} onPress={close} />
-      </View>
-      <Pressable
-        style={({ pressed }) => [s.workspace, pressed && s.pressed]}
-        accessibilityRole="button"
-        accessibilityLabel={t("Workspaces")}
-        onPress={workspaces}
-      >
-        <Icon name="folder" size={20} />
-        <View style={s.label}>
-          <Text style={s.text} numberOfLines={1}>
-            {workspace?.name || t("Workspaces")}
-          </Text>
-          <Text style={s.caption} numberOfLines={1}>
-            {hostName}
-            {workspace?.projectName && workspace.projectName !== workspace.name
-              ? " · " + workspace.projectName
-              : ""}
-          </Text>
-        </View>
-        <Icon name="caret" size={16} />
-      </Pressable>
-      <ScrollView
-        ref={body}
-        keyboardShouldPersistTaps="handled"
-        style={s.list}
-        contentContainerStyle={s.content}
-      >
-        <SessionList {...list} searchRef={search} />
-      </ScrollView>
-      <View style={s.footer}>
-        <Glass style={s.options}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("Search")}
-            style={s.shortcut}
-            onPress={() => {
-              body.current?.scrollTo({ y: 0, animated: false });
-              search.current?.focus();
-            }}
-          >
-            <Text numberOfLines={1} style={s.text}>
-              {t("Search")}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("Settings")}
-            style={s.shortcut}
-            onPress={settings}
-          >
-            <Text numberOfLines={1} style={s.text}>
-              {t("Settings")}
-            </Text>
-          </Pressable>
-          <IconButton name="more" label={t("More")} onPress={more} />
-        </Glass>
+        <View style={{ flex: 1 }} />
         <QuickCreate
           recent={recent}
           choose={choose}
           create={create}
           disabled={!active || !list.online || list.loading || !workspace}
         />
+        <IconButton
+          name="settings"
+          size={18}
+          label={t("Settings")}
+          onPress={settings}
+        />
       </View>
     </Glass>
   );
 }
 const useStyles = themedStyles((c) => ({
-  drawer: { flex: 1, paddingHorizontal: 16, paddingVertical: 12 },
+  drawer: { flex: 1, paddingHorizontal: 8, paddingTop: 6, paddingBottom: 24 },
+  entry: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 34,
+    paddingHorizontal: 10,
+    gap: 6,
+  },
   brand: { fontSize: 18, fontWeight: "600", color: c.ink },
   row: { flexDirection: "row", alignItems: "center" },
   workspace: {
@@ -307,12 +348,13 @@ const useStyles = themedStyles((c) => ({
     gap: 10,
     padding: 10,
     alignItems: "center",
-    borderRadius: 14,
+    borderTopWidth: 1,
+    borderColor: c.line,
     marginVertical: 6,
   },
   label: { flex: 1, minWidth: 0 },
   caption: { color: c.muted, fontSize: 12, lineHeight: 18 },
-  text: { fontSize: 15, fontWeight: "400", color: c.ink, lineHeight: 22 },
+  text: { fontSize: 14, fontWeight: "400", color: c.dark?"#A1A5A4":c.muted, lineHeight: 20 },
   icon: {
     height: 44,
     width: 44,
@@ -320,13 +362,14 @@ const useStyles = themedStyles((c) => ({
     justifyContent: "center",
   },
   list: { flex: 1, minHeight: 0 },
-  content: { paddingTop: 6, paddingBottom: 12 },
+  content: { paddingTop: 0, paddingBottom: 12 },
   footer: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: 10,
-    paddingTop: 10,
+    gap: 4,
+    borderTopWidth: 1,
+    borderColor: c.line,
+    paddingTop: 6,
   },
   options: { flexShrink: 1, paddingHorizontal: 4 },
   shortcut: {
@@ -338,7 +381,7 @@ const useStyles = themedStyles((c) => ({
   },
   createSlot: { height: 46, width: 46 },
   plus: {
-    backgroundColor: c.send,
+    backgroundColor: "transparent",
     width: 46,
     height: 46,
     borderRadius: 23,

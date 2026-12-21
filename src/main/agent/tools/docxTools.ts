@@ -1,4 +1,10 @@
-import fs from 'fs/promises'
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science, 2026-12-19 DW-001: scoped authorization and atomic editing.
+import { isDocsEditorReady, notifyFocusWordDoc } from '../runtime/desktopCapabilities'
+import {beginWord,once} from './wordStorage'
+import { recordDraftCommit, savedDraftStructure } from './wordDraft'
+import {runRegistered} from './wordTools'
+import { toolEchoError } from '../../../renderer/src/components/word/ai/tools'
 import path from 'path'
 import { z } from 'zod'
 import { AgentTool } from './ToolRegistry'
@@ -12,23 +18,6 @@ import {
   type SaveBlock,
   type GenerateContext
 } from '../../../packages/docx-engine'
-import {
-  notifyFocusWordDoc,
-  notifyWordFileChanged,
-  isDocsEditorReady,
-  runDocsCommandForPath,
-  withDocumentExecution
-} from '../runtime/desktopCapabilities'
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;')
-}
-
 function resolvePath(filePath: string, workspaceRoot: string): string {
   if (path.isAbsolute(filePath)) {
     return path.normalize(filePath)
@@ -63,18 +52,9 @@ export const docxReadTool: AgentTool = {
   }),
   execute: async ({ filePath, startBlockIndex, endBlockIndex, fullText }, context) => {
     const fullPath = resolvePath(filePath, context.workspaceRoot)
-    if (isDocsEditorReady()) {
-      try {
-        const liveRes: any = await runDocsCommandForPath('read_document', fullPath, {})
-        if (liveRes?.text) {
-          return `Docx: ${filePath} (Live Word Canvas State)\n${liveRes.text}`
-        }
-      } catch {
-        // Fallback to offline disk reading
-      }
-    }
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'read')
+      const buffer=lease.data!
       const doc = await parseDocx(buffer)
       const visible = doc.blocks.filter((b: any) => !b.hidden)
       const totalBlocks = visible.length
@@ -115,10 +95,15 @@ export const docxCreateTool: AgentTool = {
     'Create a new Word (.docx) document. Two input modes: `content` = a restricted-HTML fragment ' +
     '(headings, paragraphs, lists, tables, links, <pre>/<blockquote> — same rules as docx_insert_content), ' +
     'rendered with full formatting by the same engine the editor uses; or the legacy `title` + `paragraphs` ' +
-    'plain-text mode. Returns the created path.',
+    'plain-text mode. Requires a fresh authorized target. For create_document requests, ' +
+    'use type docx, title, content and a matching target file name.',
   parameters: z.object({
     filePath: z.string().describe('Target file path to save the new .docx file'),
-    title: z.string().optional().describe('Legacy mode: document title (formatted as Heading 1)'),
+    draft: z.boolean().optional().describe(
+      'Set true for multi-step writing. Save the new file and open it in the Word editor when available. Returns indexed block types for further edits in this session.'
+    ),
+    type: z.enum(['docx']).optional().describe('Explicit create_document format'),
+    title: z.string().optional().describe('New file name without .docx, or Heading 1 in legacy mode'),
     paragraphs: z
       .array(z.string())
       .optional()
@@ -127,14 +112,49 @@ export const docxCreateTool: AgentTool = {
       .string()
       .optional()
       .describe('Restricted-HTML fragment for the full document body (preferred mode)')
-  }),
-  requiresApproval: () => false,
-  execute: async ({ filePath, title, paragraphs, content }, context) => {
+  }).strict(),
+  requiresApproval: () => true,
+  execute: async (input, context) => {
+    if ('dryRun' in input || 'mode' in input ||
+      (input.draft !== undefined && typeof input.draft !== 'boolean')) throw new Error('INVALID_INPUT')
+    const draft = input.draft === true
+    const { filePath, title, paragraphs, content } = input
     const fullPath = resolvePath(filePath, context.workspaceRoot)
-    return withDocumentExecution(fullPath, async () => {
-    try {
+    if (input.type !== undefined) {
+      // GenOffice Docs 0688a850, sanitizeAiDocFileBase. Compare to the approved
+      // target, never derive a new path or implicitly grant a different name.
+      if (
+        input.type !== 'docx' ||
+        typeof title !== 'string' ||
+        !title.trim() ||
+        content === undefined ||
+        paragraphs !== undefined
+      ) throw new Error('INVALID_INPUT')
+      const clean = title.trim().replace(/[/\\:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80).trim()
+      const base = !clean || clean === '.' || clean === '..' ? 'Untitled' : clean
+      if (path.parse(fullPath).name !== base) throw new Error('INVALID_INPUT')
+    }
+    return once(context, fullPath, ['create', input.type, title, paragraphs, content, draft], async (setReplayReceipt) => {
+      // The registered path bypasses renderer create_document. Reject protocol
+      // artifacts before requesting a storage lease, just as the renderer does.
+      if (content !== undefined && (typeof content !== 'string' || !content.trim() || toolEchoError(content))) {
+        throw new Error('INVALID_INPUT')
+      }
+      const lease = await beginWord(context, fullPath, 'create')
+      const commit = async (data: Uint8Array, receipt: string) => {
+        const structure = draft ? await savedDraftStructure(data) : undefined
+        const followed = await lease.commit(data, draft)
+        recordDraftCommit(context, fullPath, data, draft, followed)
+        if (structure) {
+          setReplayReceipt(receipt)
+          return JSON.stringify({ status: 'created', ...structure })
+        }
+        // The host owns the new tab. Never retry the write on a notification failure.
+        try { notifyFocusWordDoc(fullPath) } catch {}
+        return receipt
+      }
       let saved: Uint8Array
-      if (typeof content === 'string' && content.trim()) {
+      if (content !== undefined) {
         // R8-D: create_document alignment — the headless engine renders the
         // fragment with full formatting (same parser as every edit tool)
         const { blankDocument, saveDocument, fillFromHtml } = await import(
@@ -144,11 +164,7 @@ export const docxCreateTool: AgentTool = {
         try {
           const blocks = fillFromHtml(doc, content)
           saved = await saveDocument(doc)
-          await fs.mkdir(path.dirname(fullPath), { recursive: true })
-          await fs.writeFile(fullPath, Buffer.from(saved))
-          notifyFocusWordDoc(fullPath)
-          notifyWordFileChanged(fullPath)
-          return `Successfully created docx document: ${filePath} with ${blocks} blocks (full-formatting content mode).`
+          return await commit(saved, `Created DOCX with ${blocks} blocks (full-formatting content mode).`)
         } finally {
           const { closeDocument } = await import('../../docx/headless/headlessDocument')
           closeDocument(doc)
@@ -185,17 +201,8 @@ export const docxCreateTool: AgentTool = {
       }
 
       saved = await saveDocx(parsed, saveBlocks)
-      await fs.mkdir(path.dirname(fullPath), { recursive: true })
-      await fs.writeFile(fullPath, Buffer.from(saved))
-
-      notifyFocusWordDoc(fullPath)
-      notifyWordFileChanged(fullPath)
-
-      return `Successfully created docx document: ${filePath} with ${paragraphs.length + 1} blocks.`
-    } catch (err: any) {
-      throw new Error(`Failed to create docx file "${filePath}": ${err.message}`)
-    }
-    }, context.signal)
+      return commit(saved, `Created DOCX with ${paragraphs.length + 1} blocks.`)
+    })
   }
 }
 
@@ -226,35 +233,10 @@ export const docxAppendContentTool: AgentTool = {
     const authorName = rawArgs.author || 'Nexus Agent'
     const nowIso = new Date().toISOString()
 
-    if (isDocsEditorReady()) {
-      try {
-        const html = items
-          .map((item: any) => {
-            const escaped = escapeHtml(item.text)
-            if (item.type === 'heading') {
-              const lvl = item.level ?? 1
-              return `<h${lvl}>${escaped}</h${lvl}>`
-            }
-            return `<p>${escaped}</p>`
-          })
-          .join('')
-
-        await runDocsCommandForPath('insert_content', fullPath, {
-          html,
-          trackChanges: !!trackChanges,
-          author: authorName
-        })
-        await runDocsCommandForPath('save_document', fullPath, { path: fullPath, overwrite: true })
-
-        const trackSuffix = trackChanges ? ' (recorded as Track Changes <w:ins>)' : ''
-        return `Successfully appended ${items.length} block(s) to ${filePath} via live Word canvas${trackSuffix}.`
-      } catch {
-        // Fallback to offline engine
-      }
-    }
 
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'write')
+      const buffer=lease.data!
       const parsed = await parseDocx(buffer)
 
       // Keep original blocks
@@ -284,9 +266,9 @@ export const docxAppendContentTool: AgentTool = {
       }
 
       const saved = await saveDocx(parsed, saveBlocks)
-      await fs.writeFile(fullPath, saved)
+      await lease.commit(saved)
 
-      notifyWordFileChanged(fullPath)
+
 
       const trackSuffix = trackChanges ? ' (recorded as Track Changes <w:ins>)' : ''
       return `Successfully appended ${items.length} block(s) to ${filePath}${trackSuffix}.`
@@ -368,45 +350,10 @@ export const docxModifyBlockTool: AgentTool = {
     const nowIso = new Date().toISOString()
     const fullPath = resolvePath(filePath, context.workspaceRoot)
 
-    // Build replacement HTML
-    let finalHtml = rawArgs.html
-    const text = rawArgs.text ?? rawArgs.content ?? rawArgs.newText ?? ''
-    if (!finalHtml) {
-      const blockType = type ?? 'paragraph'
-      const blockLevel = level ?? 1
-      let innerText = escapeHtml(text)
-      if (bold) innerText = `<strong>${innerText}</strong>`
-      if (italic) innerText = `<em>${innerText}</em>`
-      finalHtml =
-        blockType === 'heading'
-          ? `<h${blockLevel}>${innerText}</h${blockLevel}>`
-          : `<p>${innerText}</p>`
-    }
-
-    // NOTICE: Do NOT unconditionally broadcast notifyFocusWordDoc here, as it triggers redundant openRecent reloads in active editor!
-
-    if (isDocsEditorReady()) {
-      try {
-        await runDocsCommandForPath('replace_blocks', fullPath, {
-          startBlockIndex: startIdx,
-          endBlockIndex: endIdx,
-          html: finalHtml,
-          trackChanges: !!trackChanges,
-          author: authorName
-        })
-        await runDocsCommandForPath('save_document', fullPath, { path: fullPath, overwrite: true })
-
-        const modeStr = trackChanges ? 'with revision marks (Track Changes)' : 'directly (with AI highlight)'
-        const navLabel = isMultiBlock ? `第 ${startIdx}-${endIdx} 块` : `第 ${startIdx} 块`
-        const blockSummary = isMultiBlock ? `blocks ${startIdx}-${endIdx}` : `block ${startIdx}`
-        return `Successfully modified ${blockSummary} in ${filePath} via live Word canvas ${modeStr}.\n👉 [点击定位查看改动位置 (${navLabel})](docnav://block/${startIdx})`
-      } catch {
-        // Fallback to offline engine
-      }
-    }
-
+    const text = rawArgs.text ?? rawArgs.content ?? rawArgs.newText ?? ""
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'write')
+      const buffer=lease.data!
       const parsed = await parseDocx(buffer)
       const visible = parsed.blocks.filter((b: any) => !b.hidden && b.docxIndex !== null)
 
@@ -577,9 +524,9 @@ export const docxModifyBlockTool: AgentTool = {
       }
 
       const saved = await saveDocx(parsed, saveBlocks)
-      await fs.writeFile(fullPath, saved)
+      await lease.commit(saved)
 
-      notifyWordFileChanged(fullPath)
+
 
       const trackSuffix = trackChanges ? ' (Track Changes revision recorded)' : ''
       const navLabel = isMultiBlock ? `第 ${startIdx}-${endIdx} 块` : `第 ${startIdx} 块`
@@ -622,21 +569,7 @@ export const docxApplyOpsTool: AgentTool = {
     return { behavior: 'allow' }
   },
   execute: async ({ filePath, ops, dryRun }, context) => {
-    const fullPath = resolvePath(filePath, context.workspaceRoot)
-    if (isDocsEditorReady()) {
-      try {
-        const result: any = await runDocsCommandForPath('apply_ops', fullPath, { ops, dryRun: !!dryRun })
-        if (!dryRun) {
-          await runDocsCommandForPath('save_document', fullPath, { path: fullPath, overwrite: true })
-        }
-        return `Successfully executed ${ops.length} op(s) on ${filePath}.\n${result?.summary || result?.output || ''}`
-      } catch (err: any) {
-        throw new Error(`Failed to apply ops on live canvas: ${err.message}`)
-      }
-    }
-    throw new Error(
-      `docx_apply_ops requires the document to be open in the Word canvas. Please use docx_modify_block for offline AST modifications.`
-    )
+    return runRegistered('apply_ops',{filePath,ops,dryRun},context)
   }
 }
 
@@ -663,29 +596,10 @@ export const docxInsertTableTool: AgentTool = {
     const authorName = rawArgs.author || 'Nexus Agent'
     const nowIso = new Date().toISOString()
 
-    if (isDocsEditorReady()) {
-      try {
-        const thead = headers && headers.length > 0 ? `<thead><tr>${headers.map((h: string) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>` : ''
-        const tbody = `<tbody>${rows.map((row: string[]) => `<tr>${row.map((cell: string) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>`
-        const tableHtml = `<table>${thead}${tbody}</table>`
-
-        await runDocsCommandForPath('insert_content', fullPath, {
-          html: tableHtml,
-          afterBlockIndex,
-          trackChanges: !!trackChanges,
-          author: authorName
-        })
-        await runDocsCommandForPath('save_document', fullPath, { path: fullPath, overwrite: true })
-
-        const trackSuffix = trackChanges ? ' (recorded as Track Changes <w:ins>)' : ''
-        return `Successfully inserted a ${rows.length + (headers?.length ? 1 : 0)}x${headers?.length || (rows[0]?.length ?? 0)} table into ${filePath} via live Word canvas${trackSuffix}.`
-      } catch {
-        // Fallback to offline engine
-      }
-    }
 
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'write')
+      const buffer=lease.data!
       const parsed = await parseDocx(buffer)
       const visible = parsed.blocks.filter((b: any) => !b.hidden && b.docxIndex !== null)
 
@@ -733,9 +647,9 @@ export const docxInsertTableTool: AgentTool = {
       }
 
       const saved = await saveDocx(parsed, saveBlocks)
-      await fs.writeFile(fullPath, saved)
+      await lease.commit(saved)
 
-      notifyWordFileChanged(fullPath)
+
 
       const trackSuffix = trackChanges ? ' (recorded as Track Changes <w:ins>)' : ''
       return `Successfully inserted a ${tableData.length}x${headers.length} table into ${filePath}${trackSuffix}.`
@@ -766,25 +680,10 @@ export const docxDeleteBlockTool: AgentTool = {
     const authorName = rawArgs.author || 'Nexus Agent'
     const nowIso = new Date().toISOString()
 
-    if (isDocsEditorReady()) {
-      try {
-        await runDocsCommandForPath('apply_ops', fullPath, {
-          ops: [
-            {
-              op: 'deleteBlocks',
-              target: { blockIndexes: [blockIndex] }
-            }
-          ]
-        })
-        await runDocsCommandForPath('save_document', fullPath, { path: fullPath, overwrite: true })
-        return `Successfully deleted block ${blockIndex} in ${filePath} via live Word canvas.`
-      } catch {
-        // Fallback to offline engine
-      }
-    }
 
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'write')
+      const buffer=lease.data!
       const parsed = await parseDocx(buffer)
       const visible = parsed.blocks.filter((b: any) => !b.hidden && b.docxIndex !== null)
 
@@ -834,9 +733,9 @@ export const docxDeleteBlockTool: AgentTool = {
       }
 
       const saved = await saveDocx(parsed, saveBlocks)
-      await fs.writeFile(fullPath, saved)
+      await lease.commit(saved)
 
-      notifyWordFileChanged(fullPath)
+
 
       const trackSuffix = trackChanges ? ' (marked with Track Changes <w:del>)' : ' (physically removed)'
       return `Successfully deleted block ${blockIndex} in ${filePath}${trackSuffix}.`
@@ -943,9 +842,10 @@ export const docxReadRevisionsTool: AgentTool = {
   }),
   execute: async ({ filePath }, context) => {
     const fullPath = resolvePath(filePath, context.workspaceRoot)
-    notifyFocusWordDoc(fullPath)
+
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'read')
+      const buffer=lease.data!
       const parsed = await parseDocx(buffer)
       const revisions = extractDocxRevisions(parsed)
 
@@ -980,10 +880,11 @@ export const docxAcceptRevisionsTool: AgentTool = {
     const { filePath, all, ids, author } = rawArgs
     const fullPath = resolvePath(filePath, context.workspaceRoot)
 
-    notifyFocusWordDoc(fullPath)
+
 
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'write')
+      const buffer=lease.data!
       const parsed = await parseDocx(buffer)
       const allRevisions = extractDocxRevisions(parsed)
 
@@ -1061,9 +962,9 @@ export const docxAcceptRevisionsTool: AgentTool = {
       }
 
       const saved = await saveDocx(parsed, saveBlocks)
-      await fs.writeFile(fullPath, saved)
+      await lease.commit(saved)
 
-      notifyWordFileChanged(fullPath)
+
 
       return `Successfully accepted ${accepted.length} revision(s) in ${filePath} (${accepted.map((r) => r.id).join(', ')}).`
     } catch (err: any) {
@@ -1087,10 +988,11 @@ export const docxRejectRevisionsTool: AgentTool = {
     const { filePath, all, ids, author } = rawArgs
     const fullPath = resolvePath(filePath, context.workspaceRoot)
 
-    notifyFocusWordDoc(fullPath)
+
 
     try {
-      const buffer = await fs.readFile(fullPath)
+      const lease=await beginWord(context,fullPath,'write')
+      const buffer=lease.data!
       const parsed = await parseDocx(buffer)
       const allRevisions = extractDocxRevisions(parsed)
 
@@ -1168,9 +1070,9 @@ export const docxRejectRevisionsTool: AgentTool = {
       }
 
       const saved = await saveDocx(parsed, saveBlocks)
-      await fs.writeFile(fullPath, saved)
+      await lease.commit(saved)
 
-      notifyWordFileChanged(fullPath)
+
 
       return `Successfully rejected ${rejected.length} revision(s) in ${filePath} (${rejected.map((r) => r.id).join(', ')}).`
     } catch (err: any) {

@@ -12,6 +12,7 @@ const rn = await vi.hoisted(async () => {
   return createRequire(resolve("apps/mobile/package.json"))("react-native-web");
 });
 vi.mock("../apps/mobile/node_modules/react-native/index.js", () => rn);
+vi.mock("../apps/mobile/src/Glass",()=>({Icon:()=>null}));
 vi.mock("../apps/mobile/src/Typography", () => ({
   Text: rn.Text,
   TextInput: rn.TextInput,

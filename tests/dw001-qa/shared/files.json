@@ -1,0 +1,42 @@
+{
+  "bad-crc.docx": {
+    "bytes": 3188,
+    "sha256": "03d48659be09683f38f56725a6e0d001aa82ae2b2e2a5c63bf292f5d89d22063"
+  },
+  "base.docx": {
+    "bytes": 3137,
+    "sha256": "e2d96768377746dc48f1da51f4c47f5258e895d70e3ba7c35c79165c02556e11"
+  },
+  "cross.docx": {
+    "bytes": 3332,
+    "sha256": "acc9ae0bc045a16851503b73035dbd7f34c8261d583b94fe2177a0f7a94fafa5"
+  },
+  "external.docx": {
+    "bytes": 3137,
+    "sha256": "b53c90a595bb2974caa092536ced6466c01c58d83329154f4c1fb175abb07290"
+  },
+  "lost-bold.docx": {
+    "bytes": 3246,
+    "sha256": "30df5144b7eae66556037a5133ee465842ad5ee50b9aee5b8cb88c1cb8240877"
+  },
+  "missing-rel.docx": {
+    "bytes": 10677,
+    "sha256": "59be44e99ebd0cdb1104a4f8c3b6b08547e5cbbe5d9b86a090b90ebfdc8ef529"
+  },
+  "repeat.docx": {
+    "bytes": 3188,
+    "sha256": "4107710d6749f7d92f6aea5e1f8e1c6f5dad9fcec453be03f1d06ae425addcf1"
+  },
+  "rich.docx": {
+    "bytes": 10811,
+    "sha256": "41476a1725d8da8e4627b167b05f1d922d929a11759fff549e2c3f2811535e28"
+  },
+  "truncated.docx": {
+    "bytes": 3166,
+    "sha256": "b2661fa5db11d79424f3a123947cb9bbe26a6d524f52e23269457ed0d415bf78"
+  },
+  "wrong-occurrence.docx": {
+    "bytes": 3179,
+    "sha256": "90f588e767957803b9d8aba376b8a58b17db1e4dff12b641e2ce1a7f8f8c707e"
+  }
+}

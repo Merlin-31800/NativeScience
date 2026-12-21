@@ -10,8 +10,6 @@ import {
 import { remoteTurnFingerprint } from "./remoteModels";
 import type { RemoteTaskQueue } from "./RemoteTaskQueue";
 import type { HostEventEnvelope } from "../../shared/agentHostProtocol";
-import { formatPersonDetail } from "../../shared/clientErrorRedaction";
-import { decideRpcAccess, type RpcAccessDecision } from "../../shared/rpcAudience";
 import type { SessionRecord, SessionSummary } from "../../shared/types";
 import type { TurnPage } from "../../shared/turnPages";
 import type {
@@ -42,107 +40,6 @@ async function canonical(path: string) {
 }
 function forbidden(): never {
   throw Object.assign(new Error("工作区未开放远程访问"), { code: "FORBIDDEN" });
-}
-
-/**
- * WP3: every remote envelope method maps to exactly one declared Host RPC.
- * The declaration table is the single authority; an unmapped envelope or a
- * method the remote gateway may not reach (accountWide / mcp.catsCall) is
- * refused before any host.call.
- */
-export const REMOTE_ENVELOPE_RPC_METHODS: Readonly<Record<string, string>> =
-  Object.freeze({
-    "capabilities.get": "remote.capabilities",
-    "model.list": "remote.models",
-    "workspace.list": "workspace.list",
-    "workspace.catalog": "workspace.catalog",
-    "session.list": "session.list",
-    "session.get": "session.get",
-    "session.revision": "remote.revision",
-    "session.subscribe": "remote.snapshot",
-    "session.unsubscribe": "session.unsubscribe",
-    "session.history": "remote.history",
-    "session.create": "session.create",
-    "turn.send": "send",
-    "turn.abort": "abort",
-    "turn.steer": "remote.steer",
-    "approval.respond": "approval",
-    "file.list": "remote.file.list",
-    "file.read": "remote.file.read",
-    "file.write": "file.write",
-    "git.status": "remote.git.status",
-    "git.diff": "remote.git.diff",
-    "git.mutate": "git.mutate",
-    "queue.list": "queue.list",
-    "queue.update": "queue.update",
-    "attachment.cancel": "attachment.cancel",
-    "attachment.upload": "attachment.upload",
-  });
-
-export interface RemoteAudienceFacts {
-  deviceTrusted?: boolean;
-  workspaceGranted?: boolean;
-  /** Resolved from the host-owned store; omitted means the paired owner device. */
-  actsFor?: string | null;
-  sessionId?: string;
-  workspaceId?: string;
-}
-
-export function decideRemoteBridgeRpcAccess(
-  envelopeMethod: string,
-  facts: RemoteAudienceFacts = {},
-): RpcAccessDecision {
-  const mapped = Object.hasOwn(REMOTE_ENVELOPE_RPC_METHODS, envelopeMethod)
-    ? REMOTE_ENVELOPE_RPC_METHODS[envelopeMethod]
-    : // Declared host RPCs that are NOT exposed through the remote envelope
-      // (e.g. mcp.catsCall, accountWide/accounts-admin) are evaluated directly
-      // so the refusal reason reflects the audience rule.
-      decideRpcAccess(envelopeMethod, { gateway: "remote-ws" }).reason ===
-      "rpc_not_declared"
-      ? null
-      : envelopeMethod;
-  if (!mapped) {
-    return decideRpcAccess(null, { gateway: "remote-ws" });
-  }
-  return decideRpcAccess(mapped, {
-    gateway: "remote-ws",
-    deviceTrusted: facts.deviceTrusted === true,
-    workspaceGrant: {
-      granted: facts.workspaceGranted === true,
-      ...(facts.workspaceId
-        ? {
-            callerWorkspaceId: facts.workspaceId,
-            targetWorkspaceId: facts.workspaceId,
-          }
-        : {}),
-    },
-    actsFor: facts.actsFor === undefined ? "owner" : facts.actsFor,
-    ...(facts.sessionId
-      ? {
-          callerSessionId: facts.sessionId,
-          targetSessionId: facts.sessionId,
-        }
-      : {}),
-  });
-}
-
-const REMOTE_ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
-
-function remoteErrorCode(error: unknown): string {
-  const raw = (error as { code?: unknown } | null)?.code;
-  return typeof raw === "string" && REMOTE_ERROR_CODE_RE.test(raw)
-    ? raw
-    : "REMOTE_ERROR";
-}
-
-function remoteErrorMessage(error: unknown): string {
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : String(error ?? "");
-  return formatPersonDetail(raw) || "远程请求失败";
 }
 
 interface Subscription {
@@ -179,10 +76,6 @@ export class RemoteBridge {
       queueWritableWorkspaceIds?(): string[];
       phoneId: string;
       trusted(): boolean;
-    },
-    /** Optional host-owned acts_for lookup for remote sessions (never client supplied). */
-    private rpc?: {
-      resolveActsFor?: (sessionId?: string) => string | null | undefined;
     },
   ) {
     this.off = host.subscribeEvents((batch) => {
@@ -362,32 +255,6 @@ export class RemoteBridge {
     const { id, request } = parsed.data;
     const { method, params: p } = request;
     const sessionId = "sessionId" in p ? p.sessionId : undefined;
-    // WP3: audience decision before any local state mutation or host.call. The
-    // remote gateway never reaches mcp.catsCall or account-wide methods.
-    const audience = decideRemoteBridgeRpcAccess(method, {
-      deviceTrusted: this.device ? this.device.trusted() : true,
-      workspaceGranted: true,
-      ...(this.rpc?.resolveActsFor
-        ? { actsFor: this.rpc.resolveActsFor(sessionId) ?? null }
-        : {}),
-      ...(sessionId ? { sessionId } : {}),
-      ...("workspaceId" in p && typeof p.workspaceId === "string"
-        ? { workspaceId: p.workspaceId }
-        : {}),
-    });
-    if (!audience.allowed) {
-      const deniedByAccess =
-        audience.reason === "device_untrusted" ||
-        audience.reason === "workspace_not_granted";
-      this.send({
-        type: "response",
-        id,
-        error: deniedByAccess
-          ? { code: "FORBIDDEN", message: "工作区未开放远程访问" }
-          : { code: "RPC_REFUSED", message: "远程请求被拒绝" },
-      });
-      return;
-    }
     if (method === "session.unsubscribe") {
       this.subscriptions.delete(p.sessionId);
       this.send({ type: "response", id, result: true });
@@ -814,8 +681,8 @@ export class RemoteBridge {
           grant && !grant.allowed()
             ? { code: "FORBIDDEN", message: "工作区未开放远程访问" }
             : {
-                code: remoteErrorCode(error),
-                message: remoteErrorMessage(error),
+                code: (error as any)?.code ?? "REMOTE_ERROR",
+                message: (error as Error).message,
               },
       });
     }

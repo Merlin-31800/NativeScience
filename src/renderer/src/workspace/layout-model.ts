@@ -10,11 +10,11 @@
 
 export type TabTarget =
   | { kind: 'chat'; sessionId: string }
-  | { kind: 'cat_chat'; catId: string; title?: string }
-  | { kind: 'cat_group_chat'; groupId: string; title?: string }
   | { kind: 'word'; path: string }
   /** 内容选择落地页(分割/新建的初始态,由用户决定变成什么) */
   | { kind: 'new_tab' }
+  | { kind: 'files'; images?: boolean; path?: string; directory?: boolean; line?: number }
+  | { kind: 'changes' }
   | { kind: 'terminal' }
   | { kind: 'browser'; startUrl?: string }
   | { kind: 'browser_agent'; runId?: string; title?: string; favicon?: string }
@@ -144,8 +144,6 @@ function collectGroupIds(node: LayoutNode, into: Set<string>): void {
 export function equalTargets(a: TabTarget, b: TabTarget): boolean {
   if (a.kind !== b.kind) return false
   if (a.kind === 'chat' && b.kind === 'chat') return a.sessionId === b.sessionId
-  if (a.kind === 'cat_chat' && b.kind === 'cat_chat') return a.catId === b.catId
-  if (a.kind === 'cat_group_chat' && b.kind === 'cat_group_chat') return a.groupId === b.groupId
   if (a.kind === 'word' && b.kind === 'word') return a.path === b.path
   if (a.kind === 'subagent' && b.kind === 'subagent')
     return a.sessionId === b.sessionId && a.agentId === b.agentId
@@ -592,22 +590,14 @@ function isValidTarget(t: unknown): t is TabTarget {
   if (typeof t !== 'object' || t === null) return false
   const o = t as Record<string, unknown>
   if (o.kind === 'chat') return typeof o.sessionId === 'string' && o.sessionId.length > 0
-  if (o.kind === 'cat_chat')
-    return (
-      typeof o.catId === 'string' &&
-      o.catId.length > 0 &&
-      (o.title === undefined || typeof o.title === 'string')
-    )
-  if (o.kind === 'cat_group_chat')
-    return (
-      typeof o.groupId === 'string' &&
-      o.groupId.length > 0 &&
-      (o.title === undefined || typeof o.title === 'string')
-    )
   if (o.kind === 'subagent')
     return typeof o.sessionId === 'string' && !!o.sessionId && typeof o.agentId === 'string' && !!o.agentId
   if (o.kind === 'word') return typeof o.path === 'string'
   if (o.kind === 'new_tab' || o.kind === 'terminal' || o.kind === 'review') return true
+  if (o.kind === 'changes') return true
+  if (o.kind === 'files') return (o.images === undefined || typeof o.images === 'boolean') &&
+    (o.path === undefined || typeof o.path === 'string') && (o.directory === undefined || typeof o.directory === 'boolean') &&
+    (o.line === undefined || Number.isSafeInteger(o.line))
   if (o.kind === 'browser') return o.startUrl === undefined || typeof o.startUrl === 'string'
   if (o.kind === 'browser_agent')
     return (

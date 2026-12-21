@@ -11,7 +11,11 @@ import type {
   GitChange,
   GitDiff,
 } from "../../../src/shared/remoteGit";
+import { DiffStat, type Counts } from "./paseo/DiffStat";
+
 import { SwitchFile } from "./GitReviewSheets";
+import { Glyph } from "./paseo/Glyph";
+import { DocumentTitle, REVIEW_HEADER_HEIGHT } from "./paseo/ReviewRows";
 import { Text } from "./Typography";
 import { themedStyles } from "./Theme";
 import type { reviewRows } from "./gitReview";
@@ -35,10 +39,10 @@ const labels = {
 };
 export const diffText = (key: keyof typeof labels) => labels[key];
 
-const headerHeight = 52;
+const headerHeight = REVIEW_HEADER_HEIGHT;
 const placeholderHeight = 172;
 const rowBlockSize = 32;
-const rowHeight = 23;
+export const CONTINUOUS_ROW_HEIGHT = 18;
 const maxReaders = 2;
 export interface LoadedPatch {
   value: GitDiff;
@@ -75,7 +79,7 @@ export function ContinuousRows({
     for (let i = 0; i < rows.length; i += rowBlockSize) {
       const end = Math.min(i + rowBlockSize, rows.length);
       const height =
-        heights.current.get(i) ?? (end - i) * (choosing ? 44 : rowHeight);
+        heights.current.get(i) ?? (end - i) * (choosing ? 44 : CONTINUOUS_ROW_HEIGHT);
       slices.push({ start: i, end, y, height });
       y += height;
     }
@@ -115,6 +119,9 @@ export function ContinuousRows({
 
 type Props = {
   files: GitChange[];
+  refresh():void;
+  listChanges():void;
+  onTotals?(counts: Counts | undefined): void;
   areas: Record<GitArea, string>;
   active: boolean;
   online: boolean;
@@ -135,6 +142,9 @@ function fileAt(sections: Section[], y: number) {
 
 export function ContinuousDiff({
   files,
+  refresh,
+  listChanges,
+  onTotals,
   areas,
   active,
   online,
@@ -143,7 +153,8 @@ export function ContinuousDiff({
   render,
 }: Props) {
   const s = useStyles();
-  const [wrap, setWrap] = useState(true);
+  const [options, setOptions] = useState(false);
+  const [wrap, setWrap] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [folded, setFolded] = useState(new Set<number>());
   const [heights, setHeights] = useState(new Map<number, number>());
@@ -191,12 +202,16 @@ export function ContinuousDiff({
     if (next !== offset.current) position(next, true);
   }, [sections]);
   const visible = useMemo(
-    () =>
-      sections.filter(
-        (section) =>
-          section.top + section.height > bucket - viewport &&
+    () => {
+      // A fast jump can arrive before the latest measured heights. Never
+      // unmount every file, which would reset the native scroll offset to 0.
+      const lastTop = sections.at(-1)?.top ?? 0;
+      const start = Math.min(lastTop, bucket - viewport);
+      return sections.filter(
+        section => section.top + section.height > start &&
           section.top < bucket + 2 * viewport + 128,
-      ),
+      );
+    },
     [sections, viewport, bucket],
   );
   const first = visible[0]?.index ?? 0;
@@ -244,6 +259,27 @@ export function ContinuousDiff({
       );
     }
   }, [cells, files, enabled, first, last, current, visible, load]);
+  const stats = useMemo(() => {
+    const values = new Map<GitChange, Counts>();
+    cells.forEach((cell, index) => {
+      if (files[index] && "value" in cell && cell.value.kind === "patch")
+        values.set(files[index], cell.value);
+    });
+    return values;
+  }, [cells, files]);
+  // Only publish complete results. No extra reads or prefetch for the composer.
+  const totals = useMemo(() => {
+    if (!files.length || stats.size !== files.length) return;
+    let additions = 0, deletions = 0;
+    for (const item of stats.values()) {
+      additions += item.additions;
+      deletions += item.deletions;
+    }
+    return { additions, deletions };
+  }, [files, stats]);
+  useEffect(() => {
+    if (enabled) onTotals?.(totals);
+  }, [enabled, totals, onTotals]);
   const currentFile = files[current] ?? files[0];
   if (!currentFile) return null;
   const bottom = sections.at(-1)!;
@@ -272,48 +308,18 @@ export function ContinuousDiff({
         testID={"git-continuous-header-" + index}
         style={s.header}
       >
-        <Pressable
-          testID={"git-continuous-collapse-" + index}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: !closed }}
-          aria-expanded={!closed}
-          accessibilityLabel={
-            (closed ? diffText("Expand file") : diffText("Collapse file")) +
-            " " +
-            areas[file.area] +
-            " " +
-            file.path
-          }
-          style={s.file}
+        <DocumentTitle testID={"git-continuous-collapse-" + index}
+          singleID={"git-continuous-single-" + index}
+          expanded={!closed} disabled={!enabled} path={file.path} status={file.status}
+          label={(closed ? diffText("Expand file") : diffText("Collapse file")) + " " + areas[file.area] + " " + file.path}
+          singleLabel={diffText("Single file") + " " + file.path}
+          additions={stats.get(file)?.additions ?? NaN}
+          deletions={stats.get(file)?.deletions ?? NaN}
+          onSingle={() => openSingle(file)}
           onPress={() => {
             if (!closed && top < offset.current) position(top, true);
             toggle(index);
-          }}
-        >
-          <Text style={s.arrow}>{closed ? "▸" : "▾"}</Text>
-          <View style={s.label}>
-            <Text numberOfLines={1} ellipsizeMode="middle" style={s.name}>
-              {file.oldPath ? file.oldPath + " → " : ""}
-              {file.path}
-            </Text>
-            <Text numberOfLines={1} style={s.area}>
-              {areas[file.area]}
-              {cell && "value" in cell && cell.value.kind === "patch"
-                ? "  +" + cell.value.additions + "  −" + cell.value.deletions
-                : ""}
-            </Text>
-          </View>
-        </Pressable>
-        <Pressable
-          testID={"git-continuous-single-" + index}
-          accessibilityRole="button"
-          accessibilityLabel={diffText("Single file") + " " + file.path}
-          style={s.control}
-          disabled={!enabled}
-          onPress={() => openSingle(file)}
-        >
-          <Text style={s.link}>{diffText("Single file")} ›</Text>
-        </Pressable>
+          }} />
       </View>,
     );
     if (closed) continue;
@@ -321,15 +327,14 @@ export function ContinuousDiff({
       <View
         key={"body-" + index}
         testID={"git-continuous-file-" + index}
-        onLayout={
-          cell
-            ? (event) => {
-                const size = Math.ceil(event.nativeEvent.layout.height);
-                if (size > 0 && size !== height - headerHeight)
-                  setHeights((prev) => new Map(prev).set(index, size));
-              }
-            : undefined
-        }
+        // React Native Web registers the resize observer only at mount.
+        // Measure on every load, but never persist placeholder heights.
+        onLayout={(event) => {
+          if (!cell) return;
+          const size = Math.ceil(event.nativeEvent.layout.height);
+          if (size > 0 && size !== height - headerHeight)
+            setHeights(prev => prev.get(index) === size ? prev : new Map(prev).set(index,size));
+        }}
       >
         {!cell ? (
           <View style={[s.wait, { height: height - headerHeight }]}>
@@ -373,33 +378,34 @@ export function ContinuousDiff({
   return (
     <View style={s.body}>
       <View style={s.tools}>
-        <Pressable
-          disabled={!enabled}
-          testID="git-continuous-jump"
-          accessibilityRole="button"
-          accessibilityLabel={diffText("Jump to file")}
-          style={s.control}
-          onPress={() => setSwitching(true)}
-        >
-          <Text style={s.link}>
-            {current + 1} / {files.length} · {diffText("Jump to file")} ▾
-          </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="选择变更范围" onPress={listChanges}
+          style={{flexDirection:"row",alignItems:"center",gap:6,minHeight:32,paddingHorizontal:6}}>
+          <Text style={s.area}>全部变更</Text>
+          <Glyph name="chevron-right" size={12} color={s.area.color}/>
         </Pressable>
-        <Pressable
-          testID="git-continuous-wrap"
-          accessibilityRole="button"
-          accessibilityState={{ selected: wrap }}
-          style={s.control}
-          onPress={() => setWrap((v) => !v)}
-        >
-          <Text style={s.link}>
-            {wrap ? diffText("Wrap") + " ✓" : diffText("No wrap")}
-          </Text>
+        {totals && <DiffStat {...totals} />}
+        <View style={{flex:1}} />
+        <Pressable accessibilityRole="button" accessibilityLabel="刷新 Git 变更"
+          style={s.iconButton} onPress={refresh} disabled={!enabled}>
+          <Glyph name="refresh-cw" size={15} color={s.area.color} />
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="差异显示选项" accessibilityState={{expanded:options}}
+          testID="git-continuous-options" style={s.iconButton} onPress={()=>setOptions(!options)}>
+          <Glyph name="ellipsis" color={s.area.color} />
         </Pressable>
       </View>
+      {options && <View style={s.tools}>
+        <Text style={[s.area,{marginLeft:6}]}>当前文件 {current+1} / {files.length}</Text>
+        <Pressable testID="git-continuous-wrap" accessibilityRole="button"
+          accessibilityState={{ selected: wrap }} style={s.control}
+          onPress={() => setWrap(v => !v)}>
+          <Text style={s.link}>{wrap ? diffText("Wrap") + " ✓" : diffText("No wrap")}</Text>
+        </Pressable>
+      </View>}
       {switching && enabled && (
         <SwitchFile
           files={files}
+          stats={stats}
           file={currentFile}
           areas={areas}
           close={() => setSwitching(false)}
@@ -425,12 +431,40 @@ export function ContinuousDiff({
       >
         {children}
       </ScrollView>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={diffText("Jump to file")}
+        disabled={!enabled}
+        testID="git-continuous-jump"
+        style={({ pressed }) => [s.floating, pressed && { opacity: 0.7 }]}
+        onPress={() => setSwitching(true)}
+      >
+        <Glyph name="folder-tree" size={20} color={s.glyph.color} />
+      </Pressable>
     </View>
   );
 }
 const useStyles = themedStyles((c) => ({
   body: { flex: 1, minHeight: 0, minWidth: 0 },
+  glyph: {color:c.ink},
+  floating: {
+    position: "absolute",
+    bottom: 40,
+    right: 16,
+    height: 56,
+    width: 56,
+    borderRadius: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 4,
+    backgroundColor: c.bubble,
+    boxShadow: "0 2px 8px rgba(0,0,0,.14)",
+  },
+  name: {color:c.ink,fontSize:14},
+  label: {flex:1,minWidth:0},
+  iconButton:{width:32,height:32,alignItems:"center",justifyContent:"center"},
   tools: {
+    borderBottomWidth:1,borderColor:c.dark?"#2F3534":"#ececf1",
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
@@ -438,33 +472,16 @@ const useStyles = themedStyles((c) => ({
   },
   control: {
     minWidth: 44,
-    minHeight: 44,
+    minHeight: 32,
     paddingHorizontal: 10,
     alignItems: "center",
     justifyContent: "center",
   },
   link: { fontSize: 13, color: c.link, fontWeight: "500" },
-  header: {
-    height: headerHeight,
-    backgroundColor: c.code,
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 6,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: c.line,
-  },
-  file: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    height: "100%",
-  },
-  label: { flex: 1, minWidth: 0 },
-  name: { fontSize: 13, lineHeight: 19, fontWeight: "500", color: c.ink },
-  area: { fontSize: 11, lineHeight: 16, color: c.muted },
-  arrow: { width: 26, fontSize: 16, color: c.muted, textAlign: "center" },
+  header: { height: headerHeight, backgroundColor:c.canvas },
+  area: { flexShrink: 2, fontSize: 12, lineHeight: 16, color: c.muted },
+  jump: { flexDirection: "row", alignItems: "center", gap: 7 },
+
   wait: { alignItems: "center", justifyContent: "center" },
   error: {
     minHeight: 60,

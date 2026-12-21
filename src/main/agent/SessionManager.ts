@@ -68,7 +68,6 @@ export class SessionManager {
     engine = this.options.createEngine(sessionId, context)
     engine.setPermissionMode(this.defaultPermissionMode)
     engine.on('event', (event: AgentEvent) => {
-      if (this.engines.get(sessionId) !== engine) return
       if (event.type === 'approval_required') {
         const owners = this.approvalCallOwners.get(event.request.id) ?? new Set<string>()
         owners.add(sessionId)
@@ -119,10 +118,7 @@ export class SessionManager {
   }
 
   /** 移除引擎实例(workspace 变更/provider 失效时由接线层调用,下次 ensure 重建) */
-  dropEngine(sessionId: string, expectedEngine?: SessionEngineLike): boolean {
-    const current = this.engines.get(sessionId)
-    if (!current) return false
-    if (expectedEngine && current !== expectedEngine) return false
+  dropEngine(sessionId: string): boolean {
     this.clearApprovals(sessionId)
     return this.engines.delete(sessionId)
   }

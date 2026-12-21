@@ -1,3 +1,6 @@
+import { probeCodexAccount } from './codexAccount'
+import { isCodexProvider } from '../../shared/models'
+import { selectAvailableModelGroups } from '../../shared/modelAvailability'
 import { createHash } from 'node:crypto'
 import type { ModelProvider, ProviderConfig } from '../../shared/types'
 import type {
@@ -57,6 +60,7 @@ let inFlight: { fingerprint: string; promise: Promise<AvailabilityReport> } | un
 
 export function invalidateAvailabilityCache(): void {
   cache = undefined
+  inFlight = undefined
 }
 
 function keyFingerprint(apiKey: string): string {
@@ -185,6 +189,24 @@ async function probeProvider(
   timeouts: ProbeTimeouts
 ): Promise<ProviderAvailability> {
   const models = (provider.models || []).filter((model) => model.enabled)
+  if (provider.id === 'codex' || provider.apiFormat === 'codex_app_server') {
+    if (!isCodexProvider(provider)) {
+      return { providerId: provider.id, status: 'unreachable', error: 'Codex 服务商配置不匹配', checkedAt, models: [] }
+    }
+    const { account, status } = await probeCodexAccount(budget(deadline, timeouts.list))
+    const available = new Set(account.models)
+    return {
+      providerId: provider.id,
+      status,
+      checkedAt,
+      ...(account.error && { error: account.error }),
+      models: status === 'ok' ? models.map(model => ({
+        modelId: model.id,
+        status: available.has(model.id) ? 'ok' : 'invalid-model',
+        checkedAt
+      })) : []
+    }
+  }
   const base = (provider.baseURL || '').trim()
   if (!base) {
     return { providerId: provider.id, status: 'unreachable', error: '未配置 Base URL', checkedAt, models: [] }
@@ -254,7 +276,8 @@ export async function probeProviderAvailability(
 
   const promise = runProbe(targets, timeouts)
     .then((report) => {
-      cache = { fingerprint, report }
+      // An account refresh or a newer probe can supersede a still-running request.
+      if (inFlight?.promise === promise) cache = { fingerprint, report }
       return report
     })
     .finally(() => {
@@ -262,4 +285,12 @@ export async function probeProviderAvailability(
     })
   inFlight = { fingerprint, promise }
   return promise
+}
+
+/** Reuse only a matching, unexpired report. Sending never initiates an additional probe. */
+export function rejectedActiveModel(config:ProviderConfig):boolean {
+  if (!cache || !config.activeModelId || !config.activeProviderId || Date.now()-cache.report.checkedAt>=AVAILABILITY_TTL_MS) return false
+  if (cache.fingerprint!==availabilityFingerprint(probeTargets(config))) return false
+  return !selectAvailableModelGroups(config.providers,cache.report).some(g=>g.provider.id===config.activeProviderId &&
+    g.models.some(m=>m.id===config.activeModelId))
 }

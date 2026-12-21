@@ -1,8 +1,4 @@
 import type { PermissionMode } from '@shared/types'
-import type { CatsPermissionMode } from '../../cats/CatsPermissionPolicy'
-import { CATS_MAIL_TOOL_NAMES } from '../../cats/CatsMailTools'
-import { CATS_CONNECTOR_TOOL_NAMES } from '../../cats/CatsConnectorTools'
-import { CATS_COLLAB_ALL_TOOL_NAMES, CATS_ITEMS_TOOL_NAMES } from '../../cats/CatsCollabTools'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -23,10 +19,6 @@ import {
   type SandboxMode,
 } from './codexPolicy'
 import { findBashWriteViolation, findCommandOutsideWrite } from './readonlyGate'
-import {
-  evaluateCatsMcpPolicy,
-  type CatsMcpPolicyMeta,
-} from '../../../shared/catsMcpPolicy'
 import type {
   ConfiguredRule,
   EvaluationResult,
@@ -38,6 +30,8 @@ export const READ_ONLY_TOOLS = new Set([
   'Read',
   'view_file',
   'read_file',
+  // Registry discovery only. Each discovered tool is still checked when invoked.
+  'tool_search',
   'cat',
   'Glob',
   'Grep',
@@ -98,7 +92,6 @@ export const READ_ONLY_TOOLS = new Set([
 export const EDIT_TOOLS = new Set([
   'Write',
   'Edit',
-  'MultiEdit',
   'write_to_file',
   'replace_file_content',
   'edit',
@@ -108,6 +101,7 @@ export const EDIT_TOOLS = new Set([
   'str_replace',
   'docx_apply_ops',
   'docx_create',
+  'docx_export_pdf',
   // R8 wordTools（GenOffice 目录；写类）
   'docx_insert_content',
   'docx_replace_blocks',
@@ -121,6 +115,7 @@ export const EDIT_TOOLS = new Set([
   'docx_insert_footnote',
   'docx_insert_endnote',
   'docx_delete_note',
+  'docx_edit_note',
   'docx_insert_chart',
   'docx_edit_chart',
   'docx_set_header_footer',
@@ -152,196 +147,6 @@ const SENSITIVE_WRITE_PATTERN = /(^|[\\/])(\.env[^\\/]*|credentials[^\\/]*|\.npm
 // 别名 task_create/run_in_background；args.command 满足 1.3 命令分支契约；spawn 前经同一 PermissionEngine 判定）
 const COMMAND_TOOL_NAMES = new Set(['run_command', 'Bash', 'bash', 'powershell', 'PowerShell', 'exec', 'sh', 'TaskCreate', 'task_create', 'run_in_background'])
 
-const CATS_DELETE_TOOLS = new Set(['delete_file', 'remove_file'])
-const CATS_AUTOMATION_TOOL_NAMES = new Set([
-  'create_automation',
-  'list_automations',
-  'toggle_automation',
-])
-const CATS_OUTBOUND_CONNECTOR_TOOL_NAMES = new Set([
-  'send_feishu_message',
-  'send_qq_email',
-])
-
-const WORKSPACE_FS_READ_TOOLS = new Set([
-  'Read', 'view_file', 'read_file', 'cat',
-  'Glob', 'Grep', 'GlobTool', 'GrepTool',
-  'LS', 'list_directory', 'list_dir', 'ls', 'dir',
-  'find_files', 'search_text', 'grep_search', 'grep', 'find_by_name', 'glob',
-  'view_image', 'search_files', 'git_status',
-  'mkdir', 'move_file', 'rename_file',
-  'git_commit', 'git_push', 'git_checkout', 'git_reset', 'git_merge',
-])
-
-// CATS-005: filesystem read/search tools whose target paths must stay inside
-// the Cats bound workspace. Only enforced when catsPermissionMode is active.
-const CATS_WORKSPACE_READ_TOOLS = new Set([
-  'Read', 'view_file', 'read_file', 'cat',
-  'LS', 'list_directory', 'list_dir', 'ls', 'dir',
-  'Glob', 'GlobTool', 'glob', 'find_files', 'find_by_name',
-  'Grep', 'GrepTool', 'grep', 'grep_search', 'search_text',
-  'search_files',
-])
-const CATS_READ_ONLY_COLLAB_TOOLS = new Set([
-  'list_cat_mail',
-  'list_my_handoff_items',
-  'todo_get',
-  // P2-D / Wave 5A: explicit read-only whitelist for the 14 Items tools.
-  'items_list',
-  'items_show',
-])
-/** White-list classification: every other items_* tool is state-changing. */
-export const CATS_ITEMS_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
-  'items_list',
-  'items_show',
-])
-const CATS_ITEMS_TOOL_SET: ReadonlySet<string> = new Set(CATS_ITEMS_TOOL_NAMES)
-
-function resolveRealPathBestEffort(targetPath: string): string {
-  let current = path.resolve(targetPath)
-  const suffix: string[] = []
-  for (let i = 0; i < 128; i++) {
-    try {
-      const real = fs.realpathSync.native
-        ? fs.realpathSync.native(current)
-        : fs.realpathSync(current)
-      return suffix.length ? path.join(real, ...suffix.reverse()) : real
-    } catch {
-      const parent = path.dirname(current)
-      if (parent === current) return path.resolve(targetPath)
-      suffix.push(path.basename(current))
-      current = parent
-    }
-  }
-  return path.resolve(targetPath)
-}
-
-function normalizeForPathCompare(value: string): string {
-  const resolved = path.resolve(value)
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
-}
-
-function hasUnresolvableSymlinkComponent(targetPath: string): boolean {
-  let current = path.resolve(targetPath)
-  const root = path.parse(current).root
-  for (let i = 0; i < 128; i++) {
-    try {
-      const stat = fs.lstatSync(current)
-      if (stat.isSymbolicLink()) {
-        try {
-          fs.realpathSync.native ? fs.realpathSync.native(current) : fs.realpathSync(current)
-        } catch {
-          // A dangling/looping symlink or junction cannot be proven inside the root.
-          return true
-        }
-      }
-    } catch {
-      // Nonexistent path (e.g. a new file); keep checking ancestors for dangling links.
-    }
-    if (current === root) break
-    const parent = path.dirname(current)
-    if (parent === current) break
-    current = parent
-  }
-  return false
-}
-
-function isPathWithinWorkspaceRoot(targetPath: string, workspaceRoot: string): boolean {
-  if (!targetPath || !workspaceRoot) return false
-  if (targetPath.includes('\0') || workspaceRoot.includes('\0')) return false
-  if (
-    hasUnresolvableSymlinkComponent(targetPath) ||
-    hasUnresolvableSymlinkComponent(workspaceRoot)
-  ) {
-    return false
-  }
-  const realRoot = resolveRealPathBestEffort(workspaceRoot)
-  const realTarget = resolveRealPathBestEffort(targetPath)
-  const rel = path.relative(
-    normalizeForPathCompare(realRoot),
-    normalizeForPathCompare(realTarget)
-  )
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
-}
-
-const CATS_WRITE_TARGET_KEYS = [
-  'file_path',
-  'filePath',
-  'TargetFile',
-  'AbsolutePath',
-  'notebook_path',
-  'notebookPath',
-  'path',
-  'output_path',
-  'outputPath',
-  'input_path',
-  'inputPath',
-]
-
-function collectCatsWriteTargets(args: Record<string, unknown>): string[] {
-  const targets: string[] = []
-  for (const key of CATS_WRITE_TARGET_KEYS) {
-    const value = args[key]
-    if (typeof value === 'string' && value.trim()) targets.push(value.trim())
-  }
-  return targets
-}
-
-function absoluteGlobPrefix(pattern: string): string | null {
-  const trimmed = pattern.trim()
-  if (!trimmed) return null
-  const isAbsolutePattern =
-    path.isAbsolute(trimmed) ||
-    /^[A-Za-z]:[\\/]/.test(trimmed) ||
-    trimmed.startsWith('\\\\')
-  if (!isAbsolutePattern) return null
-  const wildcardIndex = trimmed.search(/[*?\[{]/)
-  const prefix = wildcardIndex >= 0 ? trimmed.slice(0, wildcardIndex) : trimmed
-  if (!prefix) return path.parse(trimmed).root || trimmed
-  return prefix
-}
-
-function collectCatsReadTargets(
-  toolName: string,
-  args: Record<string, unknown>
-): string[] {
-  const targets: string[] = []
-  for (const key of [
-    'file_path',
-    'filePath',
-    'TargetFile',
-    'AbsolutePath',
-    'target_file',
-    'targetFile',
-    'path',
-    'dirPath',
-    'dir_path',
-    'dir',
-    'directory',
-    'folder',
-    'searchPath',
-  ]) {
-    const value = args[key]
-    if (typeof value === 'string' && value.trim()) targets.push(value.trim())
-  }
-  if (typeof args.pattern === 'string') {
-    const prefix = absoluteGlobPrefix(args.pattern)
-    if (prefix) targets.push(prefix)
-  }
-  return targets
-}
-
-function isWorkspaceOrCommandTool(toolName: string): boolean {
-  return (
-    COMMAND_TOOL_NAMES.has(toolName) ||
-    EDIT_TOOLS.has(toolName) ||
-    CATS_DELETE_TOOLS.has(toolName) ||
-    WORKSPACE_FS_READ_TOOLS.has(toolName) ||
-    toolName.startsWith('git_') ||
-    toolName.startsWith('docx_')
-  )
-}
-
 export function isSensitiveWriteTarget(
   toolName: string,
   args: Record<string, unknown>
@@ -369,19 +174,6 @@ export interface PermissionEngineOptions {
     sandboxMode: SandboxMode | string
     writableRoots?: string[]
   }
-  toolAllowlist?: ReadonlySet<string> | string[]
-  catsPermissionMode?: CatsPermissionMode
-  /** accept-edits session switch: auto-allow EDIT_TOOLS inside the bound workspace only. */
-  editAutoApprove?: boolean
-  workspaceContext?: 'none' | 'bound'
-  /**
-   * G3 (T5): Cats MCP/skill allowlists. All optional: undefined preserves legacy
-   * behavior (including non-Cats and older tests); an empty Set means deny-all
-   * for MCP (or all Skill calls when allowedSkills is empty).
-   */
-  allowedMcpToolNames?: ReadonlySet<string>
-  readOnlyMcpToolNames?: ReadonlySet<string>
-  allowedSkills?: ReadonlySet<string>
 }
 
 export class PermissionEngine {
@@ -402,12 +194,6 @@ export class PermissionEngine {
    * 必须同时含正名与全部别名——query.ts 的权限评估用模型原样工具名，别名不经注册表归一化。
    */
   private sessionCronContext = false
-  /**
-   * accept-edits 会话级开关（Wave 5A）：仅对 EDIT_TOOLS 且全部写入目标 realpath
-   * 位于绑定工作区内时自动 allow；工作区外、删除、命令、MCP 写、未知工具一律
-   * 回落到既有 Cats 档位策略（controlled ask / read_only deny），绝不放宽。
-   */
-  private sessionEditAutoApprove = false
   public static readonly CRON_REGISTRY_LIFECYCLE_TOOLS = new Set([
     'CronCreate', 'cron_create', 'schedule_cron',
     'CronUpdate', 'cron_update',
@@ -431,62 +217,6 @@ export class PermissionEngine {
   private workspaceRoot = ''
   /** AUTO-005：cron allow 档写入边界根集（null=无边界，交互会话恒为 null） */
   private sessionCronWriteBoundary: string[] | null = null
-  private toolAllowlist?: ReadonlySet<string>
-  private catsPermissionMode?: CatsPermissionMode
-  private workspaceContext: 'none' | 'bound' = 'bound'
-  // G3 (T5): Cats path allowlists. `undefined` = legacy behavior; empty Set = deny-all.
-  private allowedMcpToolNames?: ReadonlySet<string>
-  private readOnlyMcpToolNames?: ReadonlySet<string>
-  private allowedSkills?: ReadonlySet<string>
-
-  public setToolAllowlist(allowlist?: ReadonlySet<string> | string[]): void {
-    if (!allowlist) {
-      this.toolAllowlist = undefined
-    } else if (Array.isArray(allowlist)) {
-      this.toolAllowlist = new Set(allowlist)
-    } else {
-      this.toolAllowlist = allowlist
-    }
-  }
-
-  /** Current effective tool allowlist (also used by ToolSearchTool filtering). */
-  public getToolAllowlist(): ReadonlySet<string> | undefined {
-    return this.toolAllowlist
-  }
-
-  public setCatsPermissionMode(mode?: CatsPermissionMode): void {
-    this.catsPermissionMode = mode
-  }
-
-  /** G3: set effective Cats MCP allowlist + catalog read-only subset. */
-  public setAllowedMcpTools(
-    allowedMcpToolNames?: ReadonlySet<string>,
-    readOnlyMcpToolNames?: ReadonlySet<string>
-  ): void {
-    this.allowedMcpToolNames = allowedMcpToolNames ? new Set(allowedMcpToolNames) : undefined
-    this.readOnlyMcpToolNames = readOnlyMcpToolNames ? new Set(readOnlyMcpToolNames) : undefined
-  }
-
-  /** G3: set allowed skill names (exact literal matching). */
-  public setAllowedSkills(allowedSkills?: ReadonlySet<string>): void {
-    this.allowedSkills = allowedSkills ? new Set(allowedSkills) : undefined
-  }
-
-  public getAllowedMcpToolNames(): ReadonlySet<string> | undefined {
-    return this.allowedMcpToolNames
-  }
-
-  public getReadOnlyMcpToolNames(): ReadonlySet<string> | undefined {
-    return this.readOnlyMcpToolNames
-  }
-
-  public getAllowedSkills(): ReadonlySet<string> | undefined {
-    return this.allowedSkills
-  }
-
-  public setWorkspaceContext(ctx: 'none' | 'bound'): void {
-    this.workspaceContext = ctx
-  }
 
   /** 只读会话硬门开关（能力维度；由 host 为「只读」自动化任务回合设置） */
   public setSessionReadOnly(v: boolean): void {
@@ -496,18 +226,6 @@ export class PermissionEngine {
   /** cron 会话闸门开关（A7；由 host 为无人值守 cron-* 会话回合设置，回合结束清除） */
   public setSessionCronContext(v: boolean): void {
     this.sessionCronContext = v
-  }
-
-  /**
-   * accept-edits 会话级开关（Wave 5A）：仅影响 evaluateCatsPolicy 的 EDIT_TOOLS
-   * 分支；不改变 step 0/1/1.1 顺序，不影响 normalizePermissionMode。
-   */
-  public setSessionEditAutoApprove(v: boolean): void {
-    this.sessionEditAutoApprove = v === true
-  }
-
-  public isSessionEditAutoApprove(): boolean {
-    return this.sessionEditAutoApprove
   }
 
   /**
@@ -541,27 +259,6 @@ export class PermissionEngine {
     }
     if (options?.codex) {
       this.setCodexPolicy(options.codex)
-    }
-    if (options?.toolAllowlist) {
-      this.setToolAllowlist(options.toolAllowlist)
-    }
-    if (options?.catsPermissionMode) {
-      this.catsPermissionMode = options.catsPermissionMode
-    }
-    if (options?.editAutoApprove === true) {
-      this.sessionEditAutoApprove = true
-    }
-    if (options?.workspaceContext) {
-      this.workspaceContext = options.workspaceContext
-    }
-    if (options?.allowedMcpToolNames !== undefined) {
-      this.allowedMcpToolNames = new Set(options.allowedMcpToolNames)
-    }
-    if (options?.readOnlyMcpToolNames !== undefined) {
-      this.readOnlyMcpToolNames = new Set(options.readOnlyMcpToolNames)
-    }
-    if (options?.allowedSkills !== undefined) {
-      this.allowedSkills = new Set(options.allowedSkills)
     }
   }
 
@@ -631,60 +328,8 @@ export class PermissionEngine {
   public evaluate(
     toolName: string,
     args: Record<string, unknown>,
-    mode: PermissionMode = 'ask',
-    options?: { mcpMeta?: CatsMcpPolicyMeta }
+    mode: PermissionMode = 'ask'
   ): EvaluationResult {
-    // 0. Layer 2 fail-closed allowlist guard
-    if (this.toolAllowlist && !this.toolAllowlist.has(toolName)) {
-      return {
-        allowed: false,
-        requiresApproval: false,
-        behavior: 'deny',
-        reason: `Tool "${toolName}" is not in the active tool allowlist (fail-closed)`
-      }
-    }
-
-    // 0.05 Cats Mail tools are structurally Cats-only: Native chats must fail closed even if bundled.
-    if ((CATS_MAIL_TOOL_NAMES as readonly string[]).includes(toolName) && !this.catsPermissionMode) {
-      return {
-        allowed: false,
-        requiresApproval: false,
-        behavior: 'deny',
-        reason: `Tool "${toolName}" is only available in Cats sessions (fail-closed)`
-      }
-    }
-
-    // 0.06 Cats connector/automation tools are structurally Cats-only as well.
-    if ((CATS_CONNECTOR_TOOL_NAMES as readonly string[]).includes(toolName) && !this.catsPermissionMode) {
-      return {
-        allowed: false,
-        requiresApproval: false,
-        behavior: 'deny',
-        reason: `Tool "${toolName}" is only available in Cats sessions (fail-closed)`
-      }
-    }
-
-    // 0.07 G3 Cats collaboration tools (mail/handoff/cat_todo_write) are strictly Cats-only.
-    // R2: cat_todo_write is intentionally namespaced so Native TodoWrite alias todo_write is untouched.
-    if ((CATS_COLLAB_ALL_TOOL_NAMES as readonly string[]).includes(toolName) && !this.catsPermissionMode) {
-      return {
-        allowed: false,
-        requiresApproval: false,
-        behavior: 'deny',
-        reason: `Tool "${toolName}" is only available in Cats sessions (fail-closed)`
-      }
-    }
-
-    // 0.1 Unbound workspace guard: deny workspace/filesystem/Bash tools when workspaceContext === 'none'
-    if (this.workspaceContext === 'none' && isWorkspaceOrCommandTool(toolName)) {
-      return {
-        allowed: false,
-        requiresApproval: false,
-        behavior: 'deny',
-        reason: `Tool "${toolName}" is denied when workspaceContext is 'none'`
-      }
-    }
-
     // 1. Check for matching 'deny' rules across all levels (fail-closed model: deny wins!)
     for (const rule of this.rules) {
       if (rule.behavior === 'deny') {
@@ -702,13 +347,6 @@ export class PermissionEngine {
           }
         }
       }
-    }
-
-    // 1.05 Cats permission policy guard (strictly opt-in via catsPermissionMode).
-    // CATS-004: evaluated AFTER explicit user deny rules so a configured deny
-    // always wins over the Cats mode shortcut.
-    if (this.catsPermissionMode) {
-      return this.evaluateCatsPolicy(toolName, args, options?.mcpMeta)
     }
 
     // 1.1 只读会话硬门（自动化「只读」任务，2026-11-02 Batch 1）：
@@ -872,8 +510,38 @@ export class PermissionEngine {
     const codexResult = this.evaluateCodexMatrix(toolName, args)
     if (codexResult) return codexResult
 
+    // Reuse an existing workspace read permission for local manuscript images.
+    // Keep the normal prompt for external files and explicit inspection rules.
+    if (mode === 'ask' && toolName === 'view_image' && this.canInspectWorkspaceImage(args.path)) {
+      return { allowed: true, requiresApproval: false, behavior: 'allow' }
+    }
+
     // 3. Fall back to permissionMode defaults
     return this.evaluateModeDefaults(toolName, mode)
+  }
+
+  private canInspectWorkspaceImage(input: unknown): boolean {
+    if (typeof input !== 'string' || !/\.(png|jpe?g)$/i.test(input) ||
+        !path.isAbsolute(this.workspaceRoot) || input.split(/[\\/]/).includes('..')) return false
+    const root = path.resolve(this.workspaceRoot)
+    const file = path.resolve(root, input)
+    const relative = path.relative(root, file)
+    if (path.isAbsolute(relative) || !relative || relative.startsWith('..' + path.sep) ||
+        relative.includes(':') || root.startsWith('\\\\')) return false
+    try {
+      const stat = fs.lstatSync(file)
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 5 * 1024 * 1024 ||
+          path.relative(fs.realpathSync(root), fs.realpathSync(file)) !== relative) return false
+      for (const target of new Set([input, file, relative, relative.split(path.sep).join('/')])) {
+        const read = this.evaluate('Read', { file_path: target }, 'ask')
+        if (!read.allowed || read.requiresApproval || this.rules.some(rule =>
+          rule.behavior !== 'allow' && matchesPermissionRule(parsePermissionRule(rule.ruleStr), 'view_image', { path: target })
+        )) return false
+      }
+      return true
+    } catch {
+      return false
+    }
   }
 
   private rulesFileCache: { mtimeMs: number; rules: ReturnType<typeof loadPrefixRules>['rules'] } | undefined
@@ -949,7 +617,8 @@ export class PermissionEngine {
     // 越界 ask/拒绝——nexus 静态可写根检查承担与沙箱等价的写约束，保留 acceptEdits
     // 编辑免打断；Codex untrusted 的逐写询问依赖 OS 沙箱兜底，宿主差异已声明）
     if (EDIT_TOOLS.has(toolName)) {
-      const target = (args.file_path || args.filePath || args.TargetFile || args.AbsolutePath || args.path) as string | undefined
+      const target = (toolName === 'docx_export_pdf' ? args.outputPath :
+        args.file_path || args.filePath || args.TargetFile || args.AbsolutePath || args.path) as string | undefined
       if (target) {
         const writePolicy = policy === 'never' ? 'never' : 'on-request'
         const safety = assessPatchSafety(fsPolicy, [String(target)], writePolicy)
@@ -964,370 +633,6 @@ export class PermissionEngine {
     }
 
     return undefined
-  }
-
-  private evaluateCatsPolicy(
-    toolName: string,
-    args: Record<string, unknown>,
-    mcpMeta?: CatsMcpPolicyMeta
-  ): EvaluationResult {
-    const catsMode = this.catsPermissionMode!
-
-    // AskUserQuestion ALWAYS requires user approval, even in workspace_write / bypass
-    if (toolName === 'AskUserQuestion') {
-      return {
-        allowed: true,
-        requiresApproval: true,
-        behavior: 'ask',
-        reason: 'AskUserQuestion always requires user approval'
-      }
-    }
-
-    // Cat Mail tools (ask_cat / handoff_cat / reply_cat) all have side effects
-    // (they enqueue mail and wake another Cat). CATS-004: read_only runs must
-    // not mutate state or wake peers, so deny them in read_only mode.
-    if ((CATS_MAIL_TOOL_NAMES as readonly string[]).includes(toolName)) {
-      if (catsMode === 'read_only') {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: `Cat Mail tool "${toolName}" has side effects and is denied in Cats read_only mode`
-        }
-      }
-      return {
-        allowed: true,
-        requiresApproval: false,
-        behavior: 'allow',
-        reason: `Cat Mail tool "${toolName}" is allowed in Cats ${catsMode} mode`
-      }
-    }
-
-    // G3 internal collaboration ledger tools. CATS-004: read-only tools may run
-    // in every mode, while state-changing tools are denied in read_only.
-    if ((CATS_COLLAB_ALL_TOOL_NAMES as readonly string[]).includes(toolName) && !CATS_ITEMS_TOOL_SET.has(toolName)) {
-      if (catsMode === 'read_only' && !CATS_READ_ONLY_COLLAB_TOOLS.has(toolName)) {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: `Cat collaboration tool "${toolName}" has side effects and is denied in Cats read_only mode`
-        }
-      }
-      return {
-        allowed: true,
-        requiresApproval: false,
-        behavior: 'allow',
-        reason: `Cat collaboration tool "${toolName}" is allowed in Cats ${catsMode} mode`
-      }
-    }
-    if (toolName === 'todo_get') {
-      return {
-        allowed: true,
-        requiresApproval: false,
-        behavior: 'allow',
-        reason: `Cat collaboration tool "${toolName}" is read-only and allowed in Cats ${catsMode} mode`
-      }
-    }
-
-    // P2-D / Wave 5A: 14 Items tools (items_list .. items_reopen).
-    // Explicit read-only whitelist: only items_list/items_show may run in
-    // read_only; the 12 state-changing tools are denied fail-closed there.
-    if (CATS_ITEMS_TOOL_SET.has(toolName)) {
-      if (catsMode === 'read_only' && !CATS_ITEMS_READ_ONLY_TOOLS.has(toolName)) {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: `Cat Items tool "${toolName}" has side effects and is denied in Cats read_only mode`
-        }
-      }
-      return {
-        allowed: true,
-        requiresApproval: false,
-        behavior: 'allow',
-        reason: `Cat Items tool "${toolName}" is allowed in Cats ${catsMode} mode`
-      }
-    }
-
-    // Cat automation management tools: read-only listing is always allowed;
-    // CATS-004: mutation tools are denied in read_only (no approval shortcut).
-    if (CATS_AUTOMATION_TOOL_NAMES.has(toolName)) {
-      if (toolName === 'list_automations') {
-        return {
-          allowed: true,
-          requiresApproval: false,
-          behavior: 'allow',
-          reason: `Cat automation tool "${toolName}" is read-only and allowed in Cats ${catsMode} mode`
-        }
-      }
-      if (catsMode === 'read_only') {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: `Cat automation tool "${toolName}" is denied in Cats read_only mode`
-        }
-      }
-      return {
-        allowed: true,
-        requiresApproval: false,
-        behavior: 'allow',
-        reason: `Cat automation tool "${toolName}" is allowed in Cats ${catsMode} mode`
-      }
-    }
-
-    // Outbound connector tools follow the Cats mode matrix:
-    // read_only deny, controlled requires approval, workspace_write allow.
-    if (CATS_OUTBOUND_CONNECTOR_TOOL_NAMES.has(toolName)) {
-      if (catsMode === 'read_only') {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: `Outbound connector tool "${toolName}" is denied in Cats read_only mode`
-        }
-      }
-      if (catsMode === 'controlled') {
-        return {
-          allowed: true,
-          requiresApproval: true,
-          behavior: 'ask',
-          reason: `Outbound connector tool "${toolName}" requires approval in Cats controlled mode`
-        }
-      }
-      return {
-        allowed: true,
-        requiresApproval: false,
-        behavior: 'allow',
-        reason: `Outbound connector tool "${toolName}" is allowed in Cats workspace_write mode`
-      }
-    }
-
-    // Shell / command tools are denied across all Cats modes
-    if (COMMAND_TOOL_NAMES.has(toolName) || toolName === 'shell') {
-      return {
-        allowed: false,
-        requiresApproval: false,
-        behavior: 'deny',
-        reason: `Command tool "${toolName}" is not permitted in Cats ${catsMode} mode`
-      }
-    }
-
-    // MCP tools: single shared matrix (audit F01) shared with CatsPermissionPolicy.
-    if (toolName.startsWith('mcp__')) {
-      const decision = evaluateCatsMcpPolicy({
-        permissionMode: catsMode,
-        toolName,
-        meta: mcpMeta,
-        allowedMcpToolNames: this.allowedMcpToolNames,
-        readOnlyMcpToolNames: this.readOnlyMcpToolNames,
-        dynamicPlanAllowed: this.dynamicPlanAllowedTools.has(toolName),
-      })
-      return {
-        allowed: decision.allowed,
-        requiresApproval: decision.requiresApproval,
-        behavior: decision.behavior,
-        reason: decision.reason,
-      }
-    }
-
-    // G3 (T5): tool_search is only allowed in Cats policy when the MCP
-    // allowlist contract is active (ToolSearchTool is filtered by the same
-    // effective allowlist); the external toolAllowlist step 0 still gates it.
-    // Without allowedMcpToolNames it keeps the legacy unknown-tool fail-closed.
-    if (toolName === 'tool_search') {
-      if (this.allowedMcpToolNames !== undefined) {
-        return {
-          allowed: true,
-          requiresApproval: false,
-          behavior: 'allow',
-          reason: 'tool_search is allowlisted and filtered by the active Cats tool allowlist'
-        }
-      }
-      return {
-        allowed: false,
-        requiresApproval: false,
-        behavior: 'deny',
-        reason: `Unknown tool "${toolName}" is denied by Cats permission policy (fail-closed)`
-      }
-    }
-
-    // G3 (T5): Skill allowlist (exact literal match; leading "/" tolerated).
-    // Only enforced when allowedSkills is explicitly configured.
-    if (toolName === 'Skill' && this.allowedSkills !== undefined) {
-      const rawSkill = args?.skill
-      const requested =
-        typeof rawSkill === 'string' ? rawSkill.trim().replace(/^\//, '').trim() : ''
-      if (!requested || !this.allowedSkills.has(requested)) {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: 'Skill is not in the allowed skills list (fail-closed)'
-        }
-      }
-      return {
-        allowed: true,
-        requiresApproval: false,
-        behavior: 'allow',
-        reason: `Skill "${requested}" is in the allowed skills list`
-      }
-    }
-
-    // Delete tools
-    if (CATS_DELETE_TOOLS.has(toolName)) {
-      if (catsMode === 'read_only') {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: `Delete tool "${toolName}" is denied in Cats read_only mode`
-        }
-      }
-      return {
-        allowed: true,
-        requiresApproval: true,
-        behavior: 'ask',
-        reason: `Delete tool "${toolName}" requires approval in Cats ${catsMode} mode`
-      }
-    }
-
-    // Write / Edit tools
-    if (EDIT_TOOLS.has(toolName)) {
-      if (catsMode === 'read_only') {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: `Write tool "${toolName}" is denied in Cats read_only mode`
-        }
-      }
-      // Wave 5A accept-edits: only EDIT_TOOLS whose every target realpath is
-      // inside the bound workspace are auto-approved. Outside targets, delete,
-      // shell and MCP writes never reach this branch and stay ask/deny.
-      if (this.canAutoApproveCatsEdit(toolName, args)) {
-        return {
-          allowed: true,
-          requiresApproval: false,
-          behavior: 'allow',
-          reason: `Write tool "${toolName}" is auto-approved inside the bound workspace (accept-edits)`
-        }
-      }
-      if (catsMode === 'controlled') {
-        return {
-          allowed: true,
-          requiresApproval: true,
-          behavior: 'ask',
-          reason: `Write tool "${toolName}" requires approval in Cats controlled mode`
-        }
-      }
-      // workspace_write: allow within bound workspace, deny outside
-      // CATS-006: use realpath best-effort (symlink/junction escape protection)
-      // and cover NotebookEdit's notebook_path / notebookPath arguments.
-      if (this.workspaceRoot) {
-        const targets = collectCatsWriteTargets(args)
-        if (targets.length === 0) {
-          return {
-            allowed: false,
-            requiresApproval: false,
-            behavior: 'deny',
-            reason: `Write tool "${toolName}" is missing a target path`
-          }
-        }
-        for (const target of targets) {
-          const resolvedTarget = path.isAbsolute(target)
-            ? path.resolve(target)
-            : path.resolve(this.workspaceRoot, target)
-          if (!isPathWithinWorkspaceRoot(resolvedTarget, this.workspaceRoot)) {
-            return {
-              allowed: false,
-              requiresApproval: false,
-              behavior: 'deny',
-              reason: `Write target "${target}" is outside the bound workspace`
-            }
-          }
-        }
-      }
-      return { allowed: true, requiresApproval: false, behavior: 'allow' }
-    }
-
-    // Read-only tools (CATS-005: Cats read/search targets are workspace-bound)
-    if (READ_ONLY_TOOLS.has(toolName) || toolName === 'search_files' || toolName === 'git_status') {
-      const boundaryDecision = this.evaluateCatsReadPathBoundary(toolName, args)
-      if (boundaryDecision) return boundaryDecision
-      return { allowed: true, requiresApproval: false, behavior: 'allow' }
-    }
-
-    // Unknown tools: fail-closed deny
-    return {
-      allowed: false,
-      requiresApproval: false,
-      behavior: 'deny',
-      reason: `Unknown tool "${toolName}" is denied by Cats permission policy (fail-closed)`
-    }
-  }
-
-  /**
-   * Wave 5A accept-edits helper: true only when the session switch is on, a
-   * bound workspace exists, and every collected write target resolves inside
-   * that workspace through the same realpath/junction guard as CATS-006.
-   * Missing/targetless/unresolvable arguments fail closed (return false).
-   */
-  private canAutoApproveCatsEdit(toolName: string, args: Record<string, unknown>): boolean {
-    if (!this.sessionEditAutoApprove) return false
-    if (!this.workspaceRoot) return false
-    // Defense-in-depth: command/background-task/delete tools never auto-approve,
-    // even if a future EDIT_TOOLS edit or alias overlap puts them in this branch.
-    if (
-      COMMAND_TOOL_NAMES.has(toolName) ||
-      toolName === 'shell' ||
-      toolName === 'BackgroundTaskCreate' ||
-      toolName === 'BackgroundTaskStop' ||
-      CATS_DELETE_TOOLS.has(toolName)
-    ) {
-      return false
-    }
-    const targets = collectCatsWriteTargets(args)
-    if (targets.length === 0) return false
-    for (const target of targets) {
-      const resolvedTarget = path.isAbsolute(target)
-        ? path.resolve(target)
-        : path.resolve(this.workspaceRoot, target)
-      if (!isPathWithinWorkspaceRoot(resolvedTarget, this.workspaceRoot)) {
-        return false
-      }
-    }
-    return true
-  }
-
-  /**
-   * CATS-005: Cats Read/LS/Glob/Grep must not escape the bound workspace.
-   * Relative targets resolve against workspaceRoot; existing paths go through
-   * realpath so symlink/junction escapes are denied. No path argument defaults
-   * to workspaceRoot itself and is allowed.
-   */
-  private evaluateCatsReadPathBoundary(
-    toolName: string,
-    args: Record<string, unknown>
-  ): EvaluationResult | null {
-    if (!this.workspaceRoot || !CATS_WORKSPACE_READ_TOOLS.has(toolName)) return null
-    const targets = collectCatsReadTargets(toolName, args)
-    if (targets.length === 0) return null
-    for (const target of targets) {
-      const resolvedTarget = path.isAbsolute(target)
-        ? path.resolve(target)
-        : path.resolve(this.workspaceRoot, target)
-      if (!isPathWithinWorkspaceRoot(resolvedTarget, this.workspaceRoot)) {
-        return {
-          allowed: false,
-          requiresApproval: false,
-          behavior: 'deny',
-          reason: 'Path is outside the bound workspace'
-        }
-      }
-    }
-    return null
   }
 
   private evaluateModeDefaults(toolName: string, mode: PermissionMode): EvaluationResult {

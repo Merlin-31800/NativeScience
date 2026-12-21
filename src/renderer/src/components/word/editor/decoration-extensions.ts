@@ -244,8 +244,14 @@ export interface TabTargetInput {
   segBreakable?: boolean
 }
 
+// GenOffice 0688a850, Apache-2.0. Copyright 2026 Mainfunc, Inc.
+// Absorb LayoutUnit measurement noise while respecting even a one-twip tab advance.
+const STOP_SLACK = 1 / 32
+
 export interface TabTarget {
   target: number
+  start: number
+  boxed: boolean
   val: TabStop['val']
   leader?: string
   collapsed: boolean
@@ -282,9 +288,7 @@ export interface TabTarget {
  */
 export function resolveTabTarget(input: TabTargetInput): TabTarget {
   const { x, minAdv, segWidth, restWidth, paraW, gridPx, hangingX } = input
-  // Word takes any custom stop strictly ahead, however close: a stop nearer
-  // than the minimum advance collapses below instead of being skipped
-  let next = input.stops.find((s) => s.x > x + 0.5)
+  let next = input.stops.find((s) => s.x > x + STOP_SLACK)
   const inHang = hangingX !== undefined && x < hangingX
   if (inHang && !(next && next.x <= hangingX)) next = { x: hangingX, val: 'left' }
   let target: number
@@ -295,7 +299,7 @@ export function resolveTabTarget(input: TabTargetInput): TabTarget {
     val = next.val
     leader = next.leader
   } else if (gridPx > 0) {
-    target = (Math.floor((x + minAdv) / gridPx) + 1) * gridPx
+    target = (Math.floor((x + STOP_SLACK) / gridPx) + 1) * gridPx
   } else {
     // defaultTabStop 0: Word advances the caret imperceptibly (tdf#168607)
     target = x + minAdv
@@ -314,18 +318,24 @@ export function resolveTabTarget(input: TabTargetInput): TabTarget {
   )
     target = paraW - 1 - restWidth
   let collapsed = false
+  let boxed = false
+  const start = Math.max(x, target)
   if (target < x + minAdv) {
-    // no room before the edge: Word collapses the tab to zero width. Chromium
-    // skips a tab whose distance to its stop is under half the paragraph
-    // font's space width to the *next* stop (a whole tab-size, pushing the
-    // segment onto the next line), so the smallest safe advance is half a
-    // space plus slack (minAdv = space + 1); font-size 0 does not lift it
-    collapsed = true
-    target = x + minAdv / 2 + 0.5
+    // Chromium skips a tab whose distance to its stop is under half the
+    // paragraph font's space width to the *next* stop (a whole tab-size,
+    // pushing the segment onto the next line). A stop barely ahead is Word's
+    // landing point, so it becomes a box of the exact advance; with no room
+    // before the edge Word collapses the tab to zero width, approximated by
+    // the smallest advance Chromium honours (minAdv = space + 1)
+    if (target > x) boxed = true
+    else {
+      collapsed = true
+      target = x + minAdv / 2 + 0.5
+    }
   }
   const glue =
     !collapsed && val !== 'left' && val !== 'bar' && segWidth > 0 && restWidth <= paraW / 2
-  return { target, val, leader, collapsed, glue }
+  return { target, start, val, leader, collapsed, boxed, glue }
 }
 
 /**
@@ -420,7 +430,71 @@ const MEASURE_RETRY_MAX = 10
  */
 const MEASURE_SIGS_MAX = 8
 
+// Adapted from GenOffice Docs 0688a850 (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+export function tocLeaderGap(
+  titleLastRight: number,
+  lineLeft: number,
+  stopRight: number,
+  pageWidth: number,
+  minGap: number,
+): number {
+  const free = stopRight - titleLastRight - pageWidth
+  if (free >= minGap) return free
+  if (titleLastRight < stopRight) return 0
+  return Math.max(0, stopRight - lineLeft - pageWidth)
+}
+
+export interface TocLineGeometry {
+  rtl: boolean
+  /** padding box of the entry body and its inline paddings (client px) */
+  body: { left: number; right: number; padLeft: number; padRight: number }
+  /** the title's last line fragment nearest the line end */
+  titleLast: { left: number; right: number }
+  /** the column: the wrapper's margin box edge on the paragraph's start side */
+  columnStart: number | null
+  /** right tab stop from that edge (client px); null = the body's end edge */
+  stop: number | null
+  pageWidth: number
+  minGap: number
+}
+
+/**
+ * tocLeaderGap on the inline axis of the entry: an RTL entry starts at the
+ * right edge, its stop is measured leftwards from there and the page number
+ * closes the line on the left.
+ */
+export function tocLineFreeGap(g: TocLineGeometry): number {
+  const sign = g.rtl ? -1 : 1
+  const left = g.body.left + g.body.padLeft
+  const right = g.body.right - g.body.padRight
+  const start = sign * (g.rtl ? right : left)
+  const end = sign * (g.rtl ? left : right)
+  const stop =
+    g.stop !== null && g.columnStart !== null ? Math.min(end, sign * g.columnStart + g.stop) : end
+  const titleEnd = sign * (g.rtl ? g.titleLast.left : g.titleLast.right)
+  return tocLeaderGap(titleEnd, start, stop, g.pageWidth, g.minGap)
+}
+
+/** last client rect of a node's contents, taking a wrapped line's trailing fragment */
+function lastLineRect(el: HTMLElement, rtl: boolean): DOMRect | null {
+  const range = document.createRange()
+  range.selectNodeContents(el)
+  const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 || r.height > 0)
+  if (rects.length === 0) return null
+  let last = rects[0]
+  for (const r of rects)
+    if (
+      r.bottom > last.bottom + 0.5 ||
+      (Math.abs(r.bottom - last.bottom) <= 0.5 && (rtl ? r.left < last.left : r.right > last.right))
+    )
+      last = r
+  return last
+}
+
+const TOC_GAP_SLACK_PX = 1
+
 class TabLayoutView {
+  private tocGaps = new WeakMap<HTMLElement, string>()
   private lastSig = ''
   private seenSigs = new Set<string>()
   private frozen = false
@@ -534,6 +608,7 @@ class TabLayoutView {
       return
     }
 
+    this.layoutTocLines()
     const paras: Array<{ node: ProseMirrorNode; pos: number }> = []
     view.state.doc.descendants((node, pos) => {
       if (!node.isTextblock) return true
@@ -607,6 +682,65 @@ class TabLayoutView {
       )
     }
     view.dispatch(view.state.tr.setMeta(tabStopPluginKey, decos).setMeta('addToHistory', false))
+  }
+
+  private layoutTocLines() {
+    const { view } = this
+    const lines = view.dom.querySelectorAll<HTMLElement>('.doc-toc-line')
+    if (lines.length === 0) return
+    const pending: Array<{ tail: HTMLElement; gap: string }> = []
+    // read everything first, then write: alternating would relayout per entry
+    for (const el of lines) {
+      const body = el.querySelector<HTMLElement>(':scope > .doc-toc-body')
+      const title = body?.querySelector<HTMLElement>(':scope > .doc-toc-title')
+      const tail = body?.querySelector<HTMLElement>(':scope > .doc-toc-tail')
+      const page = tail?.querySelector<HTMLElement>(':scope > .doc-toc-page')
+      if (!body || !title || !tail || !page || el.offsetWidth === 0) continue
+      const bodyRect = body.getBoundingClientRect()
+      if (bodyRect.width === 0) continue
+      const zoom = el.getBoundingClientRect().width / el.offsetWidth
+      const cs = getComputedStyle(body)
+      const rtl = cs.direction === 'rtl'
+      const titleLast = lastLineRect(title, rtl)
+      if (!titleLast) continue
+      // the right tab stop is measured from the column edge (the wrapper's margin box)
+      const stopPt = parseFloat(cs.getPropertyValue('--doc-toc-stop'))
+      const wrap = el.parentElement
+      const wrapRect = wrap?.getBoundingClientRect()
+      const wrapCs = wrap ? getComputedStyle(wrap) : null
+      const free = tocLineFreeGap({
+        rtl,
+        body: {
+          left: bodyRect.left,
+          right: bodyRect.right,
+          padLeft: (parseFloat(cs.paddingLeft) || 0) * zoom,
+          padRight: (parseFloat(cs.paddingRight) || 0) * zoom,
+        },
+        titleLast,
+        columnStart:
+          wrapRect && wrapCs
+            ? rtl
+              ? wrapRect.right + (parseFloat(wrapCs.marginRight) || 0) * zoom
+              : wrapRect.left - (parseFloat(wrapCs.marginLeft) || 0) * zoom
+            : null,
+        stop: Number.isFinite(stopPt) ? ((stopPt * 96) / 72) * zoom : null,
+        pageWidth: page.getBoundingClientRect().width,
+        // Word fills a gap narrower than one leader glyph with nothing but still
+        // keeps the number on the line; a tiny positive min keeps it measurable
+        minGap: 1 * zoom,
+      })
+      // a unit sized to the exact free width overflows by sub-pixel rounding and
+      // wraps anyway: give back one layout px (Word's number is flush right)
+      const gapPx = free > 0 ? Math.max(0, free / zoom - TOC_GAP_SLACK_PX) : 0
+      const gap = `${gapPx.toFixed(2)}px`
+      if (this.tocGaps.get(tail) === gap) continue
+      pending.push({ tail, gap })
+    }
+    if (pending.length === 0) return
+    for (const p of pending) {
+      p.tail.style.setProperty('--doc-toc-gap', p.gap)
+      this.tocGaps.set(p.tail, p.gap)
+    }
   }
 
   /** null = paragraph not measurable right now (hidden, not mounted...) */
@@ -781,7 +915,7 @@ class TabLayoutView {
       const gridTwips = this.storage.defaultTabStopTwips ?? DEFAULT_TAB_TWIPS
       // first-line tab inside the hanging area (negative text-indent)
       const inHang = textIndent < 0 && x < contentEdge
-      const { target, leader, collapsed, glue } = resolveTabTarget({
+      const { target, start, leader, collapsed, boxed, glue } = resolveTabTarget({
         x,
         minAdv,
         segWidth,
@@ -800,7 +934,7 @@ class TabLayoutView {
       // of the edge can neither cross it nor reach an arbitrary point before
       // it; such tabs become a box of the exact advance instead
       const cssSize = inHang ? 0 : Math.max(target - contentEdge, x - contentEdge + 0.6, 0.5)
-      prevEnd = target + segWidth
+      prevEnd = start + segWidth
       // 0.5px rounding damps measure→decorate→re-measure oscillation
       out.push({
         pos: tabPos,
@@ -809,7 +943,11 @@ class TabLayoutView {
         underlined: tabUnderlined.get(tabPos),
         collapsed,
         glue,
-        fixed: inHang ? Math.round((target - x) * 2) / 2 : undefined,
+        fixed: inHang
+          ? Math.round((start - x) * 2) / 2
+          : boxed
+            ? Math.round((target - x) * 64) / 64
+            : undefined,
       })
     }
     return out

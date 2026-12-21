@@ -1,3 +1,5 @@
+// GenOffice Docs 0688a850 (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science DW-001: keep story actions scoped and atomic.
 import type { Editor } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import {
@@ -6,6 +8,7 @@ import {
   PARAGRAPH_FORMAT_FIELDS,
   TEXT_STYLE_FIELDS,
   type RevisionRange,
+  type StoryRevision,
 } from '../editor/revisions'
 
 export type RevisionType = 'insertion' | 'deletion' | 'formatting' | 'move'
@@ -29,11 +32,23 @@ export interface RevisionEntry {
   text: string
   /** formatting changes: `field: old → new` pairs */
   change?: string
+  story?: StoryRevision
   from: number
   to: number
 }
 
+export interface StoryRevisionAccess {
+  list(): readonly StoryRevision[]
+  apply(targets: StoryRevision[], mode: 'accept' | 'reject', all: boolean): number
+  /** Mixed changes require a host transaction so a failed story edit never leaves a body-only commit. */
+  applyBatch?(
+    batch: import('./story-review').RevisionBatch,
+    mode: 'accept' | 'reject',
+  ): number
+}
+
 export interface RevisionSelector {
+  area?: 'body' | StoryRevision['story']['kind']
   all?: boolean
   ids?: string[]
   author?: string
@@ -126,8 +141,11 @@ function paragraphFormatChange(doc: PmNode, r: RevisionRange): string | undefine
 }
 
 /** Every pending tracked change with a positional id and enough context to pick it. */
-export function listRevisionEntries(doc: PmNode): RevisionEntry[] {
-  return collectRevisions(doc).map((r, i) => {
+export function listRevisionEntries(
+  doc: PmNode,
+  stories: readonly StoryRevision[] = [],
+): RevisionEntry[] {
+  const entries: RevisionEntry[] = collectRevisions(doc).map((r, i) => {
     const change =
       r.kind === 'rPrChange'
         ? runFormatChange(doc, r)
@@ -148,6 +166,22 @@ export function listRevisionEntries(doc: PmNode): RevisionEntry[] {
       to: r.to,
     }
   })
+  for (const r of stories) {
+    entries.push({
+      id: `r${entries.length + 1}`,
+      type: TYPE_OF[r.kind],
+      kind: r.kind,
+      author: r.author || 'unknown',
+      ...(r.date ? { date: r.date } : {}),
+      // Body selectors cannot grant permission to rewrite another document part.
+      blockIndex: -1,
+      text: r.story.text,
+      from: r.from,
+      to: r.to,
+      story: r,
+    })
+  }
+  return entries
 }
 
 function tally(entries: RevisionEntry[], key: 'author' | 'type'): string {
@@ -168,8 +202,15 @@ export function validateSelector(
   input: Record<string, unknown>,
 ): RevisionSelector | { error: string } {
   const sel: RevisionSelector = {}
+  if (input.area !== undefined) {
+    if (!['body', 'header', 'footer', 'footnote', 'endnote', 'textbox'].some((a) => a === input.area))
+      return { error: 'unknown revision area' }
+    sel.area = input.area as RevisionSelector['area']
+  }
   if (input.all !== undefined) {
     if (input.all !== true) return { error: 'all must be true when given' }
+    if (Object.keys(input).some((key) => key !== 'area' && key !== 'all'))
+      return { error: 'all cannot be combined with other revision selectors' }
     sel.all = true
   }
   if (input.ids !== undefined) {
@@ -208,6 +249,8 @@ export function validateSelector(
       return { error: 'before must be an ISO date such as 2026-09-01 or 2026-09-01T12:00:00Z' }
     sel.before = input.before
   }
+  if (Object.keys(input).some((key) => !Object.prototype.hasOwnProperty.call(sel, key)))
+    return { error: 'unknown revision selector' }
   if (Object.keys(sel).length === 0)
     return {
       error:
@@ -216,12 +259,26 @@ export function validateSelector(
   return sel
 }
 
+/** Saving resolves XML ids within one story. A partial match would also rewrite
+ * an unchecked location with the same id. Check before preview and dispatch. */
+export function coversStoryRecords(
+  stories: readonly StoryRevision[],
+  selected: readonly StoryRevision[],
+): boolean {
+  if (!selected.length) return true
+  const chosen = new Set(selected)
+  const key = ({ story: s }: StoryRevision) => JSON.stringify([s.kind, s.partKey, s.record.id])
+  const records = new Set(selected.map(key))
+  return stories.every((r) => chosen.has(r) || !records.has(key(r)))
+}
+
 /** The pending changes a selector picks; an error names what exists when nothing matches. */
 export function selectRevisions(
   doc: PmNode,
   sel: RevisionSelector,
+  stories: readonly StoryRevision[] = [],
 ): { entries: RevisionEntry[] } | { error: string } {
-  const all = listRevisionEntries(doc)
+  const all = listRevisionEntries(doc, stories)
   if (all.length === 0) return { error: 'the document has no pending tracked changes' }
   if (sel.ids) {
     const known = new Map(all.map((e) => [e.id, e]))
@@ -233,6 +290,7 @@ export function selectRevisions(
   }
   const beforeMs = sel.before ? Date.parse(sel.before) : null
   const entries = all.filter((e) => {
+    if (sel.area && sel.area !== (e.story?.story.kind ?? 'body')) return false
     if (sel.ids && !sel.ids.includes(e.id)) return false
     if (sel.author !== undefined && e.author.toLowerCase() !== sel.author.toLowerCase())
       return false
@@ -240,7 +298,7 @@ export function selectRevisions(
     if (sel.blockIndex !== undefined && e.blockIndex !== sel.blockIndex) return false
     if (sel.blockRange && (e.blockIndex < sel.blockRange[0] || e.blockIndex > sel.blockRange[1]))
       return false
-    if (beforeMs !== null && (!e.date || Date.parse(e.date) >= beforeMs)) return false
+    if (beforeMs !== null && !(e.date && Date.parse(e.date) < beforeMs)) return false
     return true
   })
   if (entries.length === 0) {
@@ -252,6 +310,9 @@ export function selectRevisions(
       error: `no tracked change matches ${asked || 'the selector'}; ${describePending(all)}`,
     }
   }
+  const outside = entries.flatMap((e) => (e.story ? [e.story] : []))
+  if (!coversStoryRecords(stories, outside))
+    return { error: 'the selector includes only part of a shared revision record' }
   return { entries }
 }
 
@@ -260,19 +321,27 @@ export function applyRevisionSelection(
   editor: Editor,
   sel: RevisionSelector,
   mode: 'accept' | 'reject',
+  stories?: StoryRevisionAccess,
 ): { entries: RevisionEntry[] } | { error: string } {
-  const picked = selectRevisions(editor.state.doc, sel)
+  const picked = selectRevisions(editor.state.doc, sel, stories?.list())
   if ('error' in picked) return picked
-  applyRevisions(
-    editor,
-    picked.entries.map((e) => ({
-      from: e.from,
-      to: e.to,
-      kind: e.kind,
-      author: e.author,
-      ...(e.date ? { date: e.date } : {}),
-    })),
-    mode,
-  )
+  const body: RevisionRange[] = []
+  const outside: StoryRevision[] = []
+  for (const { from, to, kind, author, date, story } of picked.entries) {
+    if (story) outside.push(story)
+    else body.push({ from, to, kind, author, ...(date ? { date } : {}) })
+  }
+  if (outside.length) {
+    const all = !!sel.all && !sel.area
+    const count = body.length
+      ? stories?.applyBatch?.({ body, stories: outside, all }, mode)
+      : stories?.apply(outside, mode, all)
+    if (count !== picked.entries.length)
+      return { error: 'could not apply the revision batch; read_revisions again before retrying' }
+  } else {
+    const before = editor.state.doc
+    applyRevisions(editor, body, mode)
+    if (before === editor.state.doc) return { error: 'the editor blocked the revision action' }
+  }
   return picked
 }

@@ -5,6 +5,7 @@ import { remoteSessionScopeSchema, type RemoteStatus } from "../../shared/remote
 export function registerRemoteIPC(
   service: () => RemoteService | undefined,
   unavailable: () => string | undefined,
+  onLogout?: () => void,
 ): void {
   const use = () => {
     const value = service();
@@ -42,7 +43,10 @@ export function registerRemoteIPC(
   ipcMain.handle("remote:recover", (_, email) =>
     use().recover(z.string().email().parse(email)),
   );
-  ipcMain.handle("remote:logout", () => use().logout());
+  ipcMain.handle("remote:logout", () => {
+    onLogout?.();
+    return use().logout();
+  });
   ipcMain.handle("remote:enable", (_, value) =>
     use().enable(z.boolean().parse(value)),
   );

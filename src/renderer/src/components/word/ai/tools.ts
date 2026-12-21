@@ -1,9 +1,18 @@
+// GenOffice Docs (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+// Native Science, 2026-12-19 DW-001: scoped authorization and atomic editing.
+import { closeHistory } from '@tiptap/pm/history'
 import type { Editor } from '@tiptap/core'
 import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
-import type { ChartDisplay, CommentInfo, NewChart } from '@genoffice/docx-engine'
+import type { ChartDisplay, CommentInfo, NewChart, NoteInfo } from '@genoffice/docx-engine'
 import type { AgentToolCall, AgentToolDef, CreateDocumentType } from '../../shared/ipc'
-import { t } from '../i18n/locale'
+import type { ToolDisplay } from '@genoffice/agent-core'
+import { MIND_MAP_LIMITS, MIND_MAP_TOOL, parseMindMapTree } from '@genoffice/agent-core/mind-map'
+import { getLang, t } from '../i18n/locale'
+import { mindMapText } from '../i18n/mind-map'
 import { executeOps, opNames } from './ops'
+import { resolveHeaderFooterText } from './header-footer'
+import { DEFAULT_TEXT_WIDTH_TWIPS, layoutAuditNote, sectionOfBlock, textColumnWidthTwips } from './layout-audit'
+import { analyzeMedia, type MediaAnalysisAccess } from './media-analysis'
 import { clipExcerpt, repliesOf, resolveCommentAnchor } from './comment-ops'
 import {
   PAGE_SETUP_TOOL,
@@ -14,6 +23,7 @@ import {
   pageSetupContextLines,
   sectionLine,
   type AiPageSetupAccess,
+  type ResolvedPageSetup,
   type SectionBreakType,
 } from './page-setup'
 import {
@@ -38,12 +48,14 @@ import {
 } from './style-ops'
 import {
   applyRevisionSelection,
+  type StoryRevisionAccess,
   describePending,
   listRevisionEntries,
   validateSelector,
 } from './revision-ops'
 import {
   buildNotesContext,
+  editNoteText,
   insertNoteRef,
   noteInsertPos,
   removeNoteRefs,
@@ -66,6 +78,7 @@ import {
   isTrackedDeleted,
   parseHtmlFragment,
   parseInlineFragment,
+  pictureRefs,
   replaceBlockRange,
   replaceInlineRange,
   serializeRangeToHtml,
@@ -74,6 +87,8 @@ import {
   type NumIds,
   type SelectionScope,
 } from './protocol'
+
+export { blockPictureSource } from './media-analysis'
 
 /**
  * Local agent tools: a document-context reader plus a script-style execution
@@ -93,17 +108,19 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   {
     name: 'read_blocks',
     description:
-      'Read the full content of a block range (restricted HTML). Previews in the block list are truncated; you must read the full original text with this tool before rewriting. ' +
-      'Long ranges are paged: a truncated result says which offset to continue from; concatenate the slices in order to get the full HTML.',
+      'In a live document request the exact selected block range. Only approved selected characters are returned. includeFormatting=true returns text, fontSizePt, fontSizeStatus, runs and paragraph fields with units and provenance, or a whole selected table grid with spans, headers and borders, never cell text. Continue truncated results with nextOffset. Closed documents provide counts only.',
     inputSchema: {
       type: 'object',
       properties: {
         startBlockIndex: { type: 'integer', description: 'start block index (0-based, inclusive)' },
         endBlockIndex: { type: 'integer', description: 'end block index (inclusive)' },
+        fields: { type: 'array', items: { type: 'string', enum: ['font', 'paragraph', 'table', 'borders', 'image'] }, description: 'With includeFormatting use font/paragraph for text or table/borders for an entire selected table. For a selected standalone picture use fields ["image"] with the same start/end block and no pagination. No cell text or image bytes.' },
+        limit: { type: 'integer', minimum: 1, maximum: 64, description: 'Format page size in fragments or logical slots, default 32.' },
+        includeFormatting: { type: 'boolean', description: 'Read effective formatting and structure in the approved live selection only.' },
         offset: {
           type: 'integer',
           description:
-            'character offset to continue a truncated read (default 0); use the offset given in the previous truncation notice',
+            'With includeFormatting pass nextOffset from the prior result (fragment or logical slot, default 0). Otherwise character offset.',
         },
       },
       required: ['startBlockIndex', 'endBlockIndex'],
@@ -116,7 +133,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        html: { type: 'string', description: 'restricted HTML fragment to insert' },
+        html: { type: 'string', description: 'restricted HTML fragment to insert; <span data-tab></span> is a tab character (literal tabs collapse to spaces)' },
         afterBlockIndex: {
           type: 'integer',
           description:
@@ -166,7 +183,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
       properties: {
         startBlockIndex: { type: 'integer', description: 'start block index (0-based, inclusive)' },
         endBlockIndex: { type: 'integer', description: 'end block index (inclusive)' },
-        html: { type: 'string', description: 'replacement restricted HTML fragment' },
+        html: { type: 'string', description: 'replacement restricted HTML fragment; <span data-tab></span> is a tab character' },
       },
       required: ['startBlockIndex', 'endBlockIndex', 'html'],
     },
@@ -190,7 +207,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   {
     name: 'apply_ops',
     description:
-      `Run a list of formatting/structure ops as one atomic transaction (see the apply_ops guide in the system prompt): ${opNames().join(', ')}. ` +
+      `For exact subscripts use setMatchedFont with text:"2", within:"TiO2", baseline:"subscript". For one body table use setTableLayout with target {blockIndexes:[N]}, headerRows:1, threeLine:true, repeatHeader:true and cantSplit:true. For insertToc use levels:3 for headings or captionLabel matching a SEQ field for figures or tables. For a live selection use setFont (fontSize pt, fontFamily, color, bold, italic) or setThreeLineTable on a whole table with headerRows and target {scope:"selection"}. For one selected original body picture use one setImageProperties op with target {scope:"selection"}, keepAspect:true, optional widthCm (0.1 to 55.87), wrap and align. For ordinary document edits use setImageProperties with target {blockIndexes:[B]}, optional 0-based pictureIndex for a picture within B, widthPx or heightPx and altText (null clears). To edit the Nth standalone body picture use target {nodeType:"image"} and imageNumber:N (1-based) on the op. Wrap presets replace prior positioning: inline (left/center/right), square/tight/through (left/right), topAndBottom (center), behind/inFront (left). Only standalone pictures may float. For preview add top-level dryRun:true, for execution omit it. Read formatting first. Each result has items, status, saved and stop. Do not retry if stop. Run a list of formatting/structure ops as one atomic transaction (see the apply_ops guide in the system prompt): ${opNames().join(', ')}. ` +
       'Each op is a flat { op, target?, ...fields } object; fields are patches (present = set, null = clear, absent = untouched). Any invalid op rejects the whole batch with its usage line.',
     inputSchema: {
       type: 'object',
@@ -212,7 +229,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   {
     name: 'read_revisions',
     description:
-      'List every pending tracked revision (insertions, deletions, formatting/move/table changes) with its id, type, author, date, block index, the affected text and, for formatting changes, what changed. Ids are positional (r1 = first in document order) and renumber after every edit, so read again before accept_changes / reject_changes.',
+      'Read authorized revision metadata from the live document including story locations. IDs expire after changes. Read again before accept_changes or reject_changes.',
     inputSchema: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -223,11 +240,12 @@ export const AGENT_TOOLS: AgentToolDef[] = [
       type: 'object',
       properties: {
         all: { type: 'boolean', description: 'true = every pending change' },
+        area: { type: 'string', enum: ['body','header','footer','footnote','endnote','textbox'] },
         ids: {
           type: 'array',
           items: { type: 'string' },
           description:
-            'revision ids from read_revisions (r1, r2, …); positional, so re-read after any edit',
+            'opaque live revision IDs from read_revisions. Re-read after any edit',
         },
         author: { type: 'string', description: 'only changes by this author (case-insensitive)' },
         type: {
@@ -256,11 +274,12 @@ export const AGENT_TOOLS: AgentToolDef[] = [
       type: 'object',
       properties: {
         all: { type: 'boolean', description: 'true = every pending change' },
+        area: { type: 'string', enum: ['body','header','footer','footnote','endnote','textbox'] },
         ids: {
           type: 'array',
           items: { type: 'string' },
           description:
-            'revision ids from read_revisions (r1, r2, …); positional, so re-read after any edit',
+            'opaque live revision IDs from read_revisions. Re-read after any edit',
         },
         author: { type: 'string', description: 'only changes by this author (case-insensitive)' },
         type: {
@@ -360,6 +379,26 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     },
   },
   {
+    name: 'edit_note',
+    description:
+      'Change the text of an existing footnote or endnote in place (findReplace inside the note): the note keeps its id, reference mark and formatting. Use for a typo or a citation fix instead of delete_note + insert_footnote.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['footnote', 'endnote'],
+          description: 'omit when the id is unambiguous across footnotes and endnotes',
+        },
+        id: { type: 'string', description: 'note id from read_notes' },
+        find: { type: 'string', description: 'exact text inside the note to replace' },
+        replace: { type: 'string', description: 'replacement text ("" deletes the match)' },
+        matchCase: { type: 'boolean', description: 'defaults to true' },
+      },
+      required: ['id', 'find', 'replace'],
+    },
+  },
+  {
     name: 'read_notes',
     description:
       'List every footnote and endnote with its id, number, the block holding its reference mark and its text.',
@@ -432,13 +471,48 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     },
   },
   {
-    name: 'insert_image',
+    name: 'analyze_media',
     description:
-      'Download a direct image link (an imageUrl from image_search) and insert it into the document (at the cursor / end of document).',
+      'Look at a picture that is in the document and answer questions about it, or analyze image/audio/video given by URL or local file path; returns the analysis as text. A picture in the document carries no text of its own — read_blocks cannot tell you what a picture shows, so this is the only way to see it. Pass blockIndex for an image block or a block with a picture in its text, as listed by get_document_context, and/or mediaUrls.',
     inputSchema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'direct image link' },
+        blockIndex: {
+          type: 'integer',
+          description:
+            'block index of an image block of the document, or of a block with a picture in its text, as listed by get_document_context',
+        },
+        pictureIndex: {
+          type: 'integer',
+          description:
+            'which picture of a block with several in its text: the I of <img src="doc:B.I"> in read_blocks, 0-based; omitted = the first',
+        },
+        mediaUrls: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'media URLs or local file paths (image/audio/video); optional when blockIndex is given',
+        },
+        requirements: {
+          type: 'string',
+          description:
+            'analysis requirements (English): what to extract, or the question to answer about the media',
+        },
+      },
+      required: ['requirements'],
+    },
+  },
+  {
+    name: 'insert_image',
+    description:
+      'Insert a PNG, JPEG or GIF at the cursor / end of document. The registered docx_insert_image tool requires a base64 data URL. Direct web links require a host with image downloads enabled.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'base64 image data URL (PNG, JPEG, GIF) or supported direct image link',
+        },
         maxWidthPx: { type: 'integer', description: 'maximum width (px), default 480' },
       },
       required: ['url'],
@@ -542,14 +616,18 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     name: 'set_header_footer',
     description:
       'Set the page header or footer text (the current contents are listed in the message context). Plain text; \\n separates lines; the tokens {PAGE} and {NUMPAGES} become live page-number fields; an empty string clears the text. ' +
-      'Per-line alignment/styling of the existing header/footer is preserved; images in it are untouched. view "first"/"even" writes the different-first-page / even-page variant (enabling that setting if needed).',
+      'Use {STYLEREF:Heading 1} for the current chapter heading (one reference to an existing Heading 1–6 per variant). Per-line alignment/styling of the existing header/footer is preserved; images in it are untouched. view "first"/"even" writes the different-first-page / even-page variant (enabling that setting if needed).',
     inputSchema: {
       type: 'object',
       properties: {
         kind: { type: 'string', enum: ['header', 'footer'] },
+        section: {
+          type: 'integer', minimum: 0,
+          description: 'Zero-based section. Defaults to first for header, last for footer. Later linked sections inherit. To skip cover pages, target the body section explicitly.',
+        },
         text: {
           type: 'string',
-          description: 'new text; \\n between lines; may contain {PAGE} / {NUMPAGES}; "" clears',
+          description: 'new text; \\n between lines; may contain {PAGE} / {NUMPAGES} / {STYLEREF:Heading 1}; "" clears',
         },
         view: {
           type: 'string',
@@ -590,6 +668,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
       required: ['title', 'content'],
     },
   },
+  MIND_MAP_TOOL,
 ]
 
 /**
@@ -600,7 +679,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
 export interface AiHeaderFooterAccess {
   read(): AiHfState
   /** returns an error message, or null on success */
-  set(kind: 'header' | 'footer', view: 'default' | 'first' | 'even', text: string): string | null
+  set(kind: 'header' | 'footer', view: 'default' | 'first' | 'even', text: string, section?: number): string | null
 }
 
 /**
@@ -610,8 +689,14 @@ export interface AiHeaderFooterAccess {
  */
 /** Document-level stores beyond the PM doc (styles.xml, the page watermark), handed to the tool executor. */
 export interface AiDocExtras {
+  tocLayout?: import('./ops').OpContext['tocLayout']
+  /** Report the count to a closed-file host without returning any document text. */
+  onPicturesRemoved?: (count: number) => void
+  readonly revisionsLocked?: boolean
+  storyRevisions?: StoryRevisionAccess
   styles?: AiStyleAccess
   watermark?: AiWatermarkAccess
+  mediaAnalysis?: MediaAnalysisAccess
 }
 
 export interface AiCommentsAccess {
@@ -651,6 +736,7 @@ export interface ToolExecution {
   mutated: boolean
   /** short human-readable label for the chat activity chip */
   summary: string
+  display?: ToolDisplay
 }
 
 const fail = (summary: string, output: string): ToolExecution => ({
@@ -668,7 +754,7 @@ const clipText = (text: string, max: number): string =>
  * html argument (raw {"index":…} block dumps, literal </tool_response> tags);
  * reject those so protocol artifacts never land in the document as text.
  */
-function toolEchoError(html: string): string | null {
+export function toolEchoError(html: string): string | null {
   if (/<\/?tool_response>/i.test(html)) {
     return 'html contains a literal <tool_response> tag — that is tool-protocol output, not document content; retry with the actual restricted-HTML fragment'
   }
@@ -805,7 +891,15 @@ async function executeAsyncTool(
     case 'web_search': {
       const query = String(call.input.query ?? '').trim()
       if (!query) return fail(t('aiSumWebSearch'), 'query must not be empty')
-      const r = await window.desktop.webSearch(query, Number(call.input.maxResults) || 6)
+      if (typeof window.desktop?.webSearch !== 'function')
+        return fail(t('aiSumWebSearch'), 'web search is not available here')
+      let r
+      try {
+        r = await window.desktop.webSearch(query, Number(call.input.maxResults) || 6)
+      } catch {
+        return fail(t('aiSumWebSearch'), signal?.aborted ? 'CANCELED' : 'web search failed (service error)')
+      }
+      if (signal?.aborted) return fail(t('aiSumWebSearch'), 'CANCELED')
       // a backend failure must not read as "no results" — the model would fabricate conclusions
       if (r.method === 'error') {
         return fail(
@@ -827,7 +921,15 @@ async function executeAsyncTool(
     case 'image_search': {
       const query = String(call.input.query ?? '').trim()
       if (!query) return fail(t('aiSumImageSearch'), 'query must not be empty')
-      const r = await window.desktop.imageSearch(query, Number(call.input.maxResults) || 8)
+      if (typeof window.desktop?.imageSearch !== 'function')
+        return fail(t('aiSumImageSearch'), 'image search is not available here')
+      let r
+      try {
+        r = await window.desktop.imageSearch(query, Number(call.input.maxResults) || 8)
+      } catch {
+        return fail(t('aiSumImageSearch'), signal?.aborted ? 'CANCELED' : 'image search failed (service error)')
+      }
+      if (signal?.aborted) return fail(t('aiSumImageSearch'), 'CANCELED')
       // a backend failure must not read as an empty gallery — the model would fabricate image choices
       if (r.method === 'error') {
         return fail(
@@ -848,22 +950,43 @@ async function executeAsyncTool(
     case 'insert_picture':
       return insertPicture(editor, call, signal)
     case 'insert_image': {
-      const url = String(call.input.url ?? '')
-      if (!/^https?:\/\//.test(url)) return fail(t('aiSumInsertImage'), 'invalid url')
-      return insertImageFromUrl(editor, url, Number(call.input.maxWidthPx) || 480, signal, {
-        failLabel: t('aiSumInsertImage'),
-        doneLabel: t('aiSumInsertWebImage'),
-        blockLabel: 'Image (web)',
-      })
+      const url = typeof call.input.url === 'string' ? call.input.url : ''
+      // Match wordTools' embedded image policy. Never send data URLs through the host.
+      const data = /^data:(image\/(?:png|jpeg|gif));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(url)
+      if (!data && !/^https?:\/\//.test(url)) return fail(t('aiSumInsertImage'), 'invalid url')
+      if (data && sniffImageMime(data[2]!) !== data[1]!.toLowerCase())
+        return fail(t('aiSumInsertImage'), 'invalid image data')
+      const width = call.input.maxWidthPx ?? 480
+      if (data && (!Number.isSafeInteger(width) || Number(width) < 1))
+        return fail(t('aiSumInsertImage'), 'maxWidthPx must be a positive integer')
+      return insertImageFromUrl(
+        editor,
+        url,
+        Number(width) || 480,
+        signal,
+        {
+          failLabel: t('aiSumInsertImage'),
+          doneLabel: data ? t('aiSumInsertImage') : t('aiSumInsertWebImage'),
+          blockLabel: data ? 'Image' : 'Image (web)',
+        },
+        data ? { base64: data[2]! } : undefined,
+      )
     }
     case 'generate_image': {
       const prompt = String(call.input.prompt ?? '').trim()
       if (!prompt) return fail(t('aiSumGenerateImage'), 'prompt must not be empty')
       const aspectRatio = String(call.input.aspectRatio ?? '').trim()
-      const generated = await window.desktop.aiGenerateImage({
-        prompt,
-        ...(aspectRatio ? { aspectRatio } : {}),
-      })
+      if (typeof window.desktop?.aiGenerateImage !== 'function')
+        return fail(t('aiSumGenerateImage'), 'image generation is not available here')
+      let generated
+      try {
+        generated = await window.desktop.aiGenerateImage({
+          prompt,
+          ...(aspectRatio ? { aspectRatio } : {}),
+        })
+      } catch {
+        return fail(t('aiSumGenerateImage'), signal?.aborted ? 'CANCELED' : 'image generation failed (service error)')
+      }
       if (signal?.aborted)
         return fail(t('aiSumGenerateImage'), 'stopped by the user; the image was not inserted')
       if (!generated.url) {
@@ -908,9 +1031,13 @@ async function executeAsyncTool(
       if (!r.ok) return fail(t('aiSumCreateDocument'), r.error ?? 'creating the document failed')
       const name = `${title}.${type}`
       return {
-        output: r.path
-          ? `Created the new document at ${r.path} and opened it in a new tab.`
-          : `Created the new document "${name}" in a new tab; it saves itself into the default folder.`,
+        output:
+          (r.path
+            ? `Created the new document at ${r.path} and opened it in a new tab.`
+            : `Created the new document "${name}" in a new tab; it saves itself into the default folder.`) +
+          (type === 'docx' || type === 'pdf'
+            ? layoutAuditNote(content, DEFAULT_TEXT_WIDTH_TWIPS, type)
+            : ''),
         mutated: false,
         summary: t('aiSumCreatedDocument', { name }),
       }
@@ -935,6 +1062,9 @@ export function sniffImageMime(base64: string): 'image/png' | 'image/jpeg' | 'im
   return null
 }
 
+const IMAGE_FETCH_ERROR =
+  'download failed (the image host refused or the link expired); do not retry this URL — pick a different result from the image search or search again'
+
 /** set_watermark with an image: download / decode, then hand the measured bytes to the store */
 async function setPictureWatermark(
   call: AgentToolCall,
@@ -950,7 +1080,8 @@ async function setPictureWatermark(
     ? { base64: url.slice(url.indexOf(',') + 1) }
     : await window.desktop.fetchImage(url)
   if (signal?.aborted) return fail(summary, 'stopped by the user; the watermark was not set')
-  if (!fetched) return fail(summary, 'download failed (the image may not be accessible)')
+  if (!fetched)
+    return fail(summary, IMAGE_FETCH_ERROR)
   const mime = sniffImageMime(fetched.base64)
   if (!mime) return fail(summary, 'unsupported image format (only png/jpg/gif can be embedded)')
   let natural: { width: number; height: number }
@@ -959,6 +1090,7 @@ async function setPictureWatermark(
   } catch {
     return fail(summary, 'the image could not be decoded')
   }
+  if (signal?.aborted) return fail(summary, 'stopped by the user; the watermark was not set')
   const resolved = resolvePictureWatermark(call.input, {
     base64: fetched.base64,
     mime,
@@ -982,6 +1114,7 @@ async function insertPicture(
   signal: AbortSignal | undefined,
 ): Promise<ToolExecution> {
   const summary = t('aiSumInsertPicture')
+  if (editor.isDestroyed || !editor.isEditable) return fail(summary, 'STALE_RANGE')
   const url = String(call.input.url ?? '')
   if (!/^https?:\/\/|^data:image\//.test(url))
     return fail(summary, 'url must be an http(s) or data: image URL')
@@ -997,7 +1130,8 @@ async function insertPicture(
     ? { base64: url.slice(url.indexOf(',') + 1) }
     : await window.desktop.fetchImage(url)
   if (signal?.aborted) return fail(summary, 'stopped by the user; the picture was not inserted')
-  if (!fetched) return fail(summary, 'download failed (the image may not be accessible)')
+  if (!fetched)
+    return fail(summary, IMAGE_FETCH_ERROR)
   const mime = sniffImageMime(fetched.base64)
   if (!mime) return fail(summary, 'unsupported image format (only png/jpg/gif can be embedded)')
   let natural: { width: number; height: number }
@@ -1007,6 +1141,8 @@ async function insertPicture(
     return fail(summary, 'the image could not be decoded')
   }
   if (signal?.aborted) return fail(summary, 'stopped by the user; the picture was not inserted')
+  // The host can revoke editing while the image downloads or decodes.
+  if (editor.isDestroyed || !editor.isEditable) return fail(summary, 'STALE_RANGE')
   const built = pictureNode({
     base64: fetched.base64,
     mime,
@@ -1021,7 +1157,9 @@ async function insertPicture(
   if (editedExternally(editor)) return fail(summary, STALE_DOC_ERROR)
   const pos = insertPosition(editor, call.input.afterBlockIndex)
   if ('error' in pos) return fail(summary, pos.error)
-  editor.chain().insertContentAt(pos.pos, built.node).run()
+  const before = editor.state.doc
+  const inserted = editor.chain().insertContentAt(pos.pos, built.node).run()
+  if (!inserted || before === editor.state.doc) return fail(summary, 'the picture could not be inserted')
   markDocSeen(editor)
   return {
     output: `Inserted the ${float ? 'floating ' : ''}picture (${built.widthPx}x${built.heightPx}px) after block ${at.after}.`,
@@ -1030,19 +1168,22 @@ async function insertPicture(
   }
 }
 
-/** download a direct image URL and insert it at the cursor as a protected image block */
+/** Decode an embedded image or download a direct link, then insert at the cursor. */
 async function insertImageFromUrl(
   editor: Editor,
   url: string,
   maxW: number,
   signal: AbortSignal | undefined,
   labels: { failLabel: string; doneLabel: string; blockLabel: string },
+  embedded?: { base64: string },
 ): Promise<ToolExecution> {
-  const fetched = await window.desktop.fetchImage(url)
+  const target = embedded && editor.state
+  const fetched = embedded ?? (await window.desktop.fetchImage(url))
   // never write after the user hit stop (the download may resolve long after the abort)
   if (signal?.aborted)
     return fail(labels.failLabel, 'stopped by the user; the image was not inserted')
-  if (!fetched) return fail(labels.failLabel, 'download failed (the image may not be accessible)')
+  if (!fetched)
+    return fail(labels.failLabel, IMAGE_FETCH_ERROR)
   const mime = sniffImageMime(fetched.base64)
   if (!mime) {
     return fail(
@@ -1055,17 +1196,52 @@ async function insertImageFromUrl(
     const natural = await imageSizeOf(dataUrl)
     if (signal?.aborted)
       return fail(labels.failLabel, 'stopped by the user; the image was not inserted')
+    if (
+      target &&
+      (editor.isDestroyed ||
+        !editor.isEditable ||
+        target.doc !== editor.state.doc ||
+        !target.selection.eq(editor.state.selection))
+    )
+      return fail(labels.failLabel, 'STALE_RANGE')
     const scale = Math.min(1, maxW / natural.width)
     const w = Math.round(natural.width * scale)
     const h = Math.round(natural.height * scale)
+    if (embedded && h < 1) return fail(labels.failLabel, 'image height would be less than 1px')
     // The download can take long: user edits made meanwhile must keep the
     // freshness baseline stale, so only our own insertion may mark the doc
     // seen. Checked right before the write — there is no async gap after.
     const userEditedDuringFetch = editedExternally(editor)
-    editor
-      .chain()
-      .focus()
-      .insertContent({
+    // GenOffice 0688a850 insert-picture.ts: the body accepts a picture paragraph,
+    // but in a cell the picture belongs to the current paragraph as an inline run.
+    const { $from, $to } = editor.state.selection
+    let cellDepth = $from.depth
+    while (cellDepth > 0 && !['docTableCell', 'docTableHeader'].includes($from.node(cellDepth).type.name))
+      cellDepth--
+    const before = editor.state.doc
+    let inserted: boolean
+    if (cellDepth > 0) {
+      if (!$from.sameParent($to) || !$from.parent.isTextblock)
+        return fail(labels.failLabel, 'select text inside one cell paragraph to insert the image')
+      const cell = editor.view.nodeDOM($from.before(cellDepth))
+      let available = 0
+      if (cell instanceof HTMLElement) {
+        const style = getComputedStyle(cell)
+        const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+        available = Math.floor(cell.clientWidth - (Number.isFinite(padding) ? padding : 0))
+      }
+      const fit = available > 0 && w > available ? available / w : 1
+      inserted = editor.chain().focus().insertContent({
+        type: 'docInlineImage',
+        attrs: {
+          dataUrl,
+          widthPx: Math.max(1, Math.round(w * fit)),
+          heightPx: Math.max(1, Math.round(h * fit)),
+          xml: 'dw001:cell-picture',
+        },
+      }).run()
+    } else {
+      inserted = editor.chain().focus().insertContent({
         type: 'docProtected',
         attrs: {
           docxIndex: null,
@@ -1076,8 +1252,10 @@ async function insertImageFromUrl(
           imageHeightPx: h,
           genImage: { base64: fetched.base64, mime, widthPx: w, heightPx: h },
         },
-      })
-      .run()
+      }).run()
+    }
+    if (!inserted || before === editor.state.doc)
+      return fail(labels.failLabel, 'the image could not be inserted')
     if (!userEditedDuringFetch) markDocSeen(editor)
     return {
       output: `Inserted the image (${w}×${h}px).`,
@@ -1103,7 +1281,9 @@ export function executeTool(
   extras?: AiDocExtras,
   notes?: AiNotesAccess,
 ): ToolExecution | Promise<ToolExecution> {
-  const scope = frozen && frozen.doc === editor.state.doc ? frozen.scope : null
+  if (signal?.aborted) return fail(call.name, 'CANCELED')
+  if (frozen && frozen.doc !== editor.state.doc) return fail(call.name, 'STALE_RANGE')
+  const scope = frozen?.scope ?? null
   const staleSummary = staleSummaryOf(call)
   if (staleSummary && editedExternally(editor)) return fail(staleSummary(), STALE_DOC_ERROR)
   const settle = (exec: ToolExecution): ToolExecution => {
@@ -1115,6 +1295,8 @@ export function executeTool(
   // synchronously (doesn't break existing tests). No settle here: marking the doc
   // seen after the long download would baptize user edits made meanwhile —
   // insert_image maintains the baseline itself right at its synchronous write.
+  if (call.name === 'analyze_media')
+    return analyzeMedia(editor, call, extras?.mediaAnalysis, signal)
   if (
     call.name === 'web_search' ||
     call.name === 'image_search' ||
@@ -1126,7 +1308,7 @@ export function executeTool(
     return executeAsyncTool(editor, call, signal)
   }
   if (call.name === 'write_document')
-    return writeDocument(editor, call, numIds, track, signal, writer)
+    return writeDocument(editor, call, numIds, track, signal, writer, pageSetup)
   if (call.name === 'set_watermark' && typeof call.input.image === 'string')
     return setPictureWatermark(call, signal, extras)
   return settle(
@@ -1141,6 +1323,7 @@ async function writeDocument(
   track: AiTrack | undefined,
   signal: AbortSignal | undefined,
   writer: AiDocWriter | undefined,
+  pageSetup?: AiPageSetupAccess,
 ): Promise<ToolExecution> {
   const summary = t('aiSumWriteDocument')
   const plan = String(call.input.plan ?? '').trim()
@@ -1180,6 +1363,9 @@ async function writeDocument(
     rendered = draft.finish()
   }
   if (editor.isDestroyed) return fail(summary, 'the document was closed')
+  // Stopping the stream can still lead to an explicit Keep decision in AiPanel.
+  // A late full reply has no such confirmation and must never land after cancellation.
+  if (signal?.aborted && result.ok && result.truncated !== true) return fail(summary, 'CANCELED')
   if (!result.ok || !result.html) {
     return fail(
       t('aiSumWriteDocumentFailed'),
@@ -1211,11 +1397,13 @@ async function writeDocument(
     insertBlocksAfter(editor, draft.indexBefore(), nodes, track)
   }
   markDocSeen(editor)
+  const section = pageSetup && sectionOfBlock(pageSetup.list(), Math.max(0, draft.indexBefore()))
+  const layout = layoutAuditNote(result.html, section && textColumnWidthTwips(section))
   const note = result.truncated
     ? ' The stream ended early, so the content is INCOMPLETE (the user chose to keep it): the tail is missing. Say so and offer to finish the missing sections with write_document (afterBlockIndex at the end) or insert_content.'
     : ''
   return {
-    output: `Content written by the system (${nodes.length} block(s), ${result.html.length} chars). Block indexes have changed; use get_document_context if needed.${note}\nReply with one or two sentences describing what was written; do not paste the content.`,
+    output: `Content written by the system (${nodes.length} block(s), ${result.html.length} chars). Block indexes have changed; use get_document_context if needed.${note}${layout}\nReply with one or two sentences describing what was written; do not paste the content.`,
     mutated: true,
     summary: result.truncated ? t('aiSumWriteDocumentPartial') : summary,
   }
@@ -1245,6 +1433,26 @@ function executeSyncTool(
         mutated: false,
         summary: t('aiSumReadDocContext'),
       }
+
+    case 'generate_mindmap': {
+      const summary = mindMapText(getLang(), 'aiSumMindMap')
+      const parsed = parseMindMapTree(call.input, editor.state.doc.childCount)
+      if (!parsed.ok) return fail(summary, parsed.error)
+      const focus = typeof call.input.focus === 'string' ? call.input.focus.trim() : ''
+      const trimmedNote = parsed.trimmed
+        ? ` (trimmed to the ${MIND_MAP_LIMITS.maxNodes}-node / depth-${MIND_MAP_LIMITS.maxDepth} limit)`
+        : ''
+      return {
+        output:
+          `Mind map rendered as an interactive card in the chat: ${parsed.nodeCount} nodes, depth ${parsed.depth}` +
+          `${focus ? `, focused on "${focus.slice(0, MIND_MAP_LIMITS.maxFocusChars)}"` : ''}${trimmedNote}. ` +
+          'The user can expand branches, click a node to ask about it, jump to the cited block, or export the map. ' +
+          'Do not repeat the map content; reply with one short sentence.',
+        mutated: false,
+        summary,
+        display: { kind: 'mindmap', tree: parsed.tree },
+      }
+    }
 
     case 'read_blocks': {
       const range = validRange(editor, call.input.startBlockIndex, call.input.endBlockIndex)
@@ -1288,7 +1496,10 @@ function executeSyncTool(
       if (echo) return fail(t('aiSumInsertContent'), echo)
       let nodes: ReturnType<typeof parseHtmlFragment>
       try {
-        nodes = parseHtmlFragment(html, numIds)
+        const anchor = call.input.afterBlockIndex === undefined
+          ? getCursorBlockIndex(editor, scope)
+          : Number(call.input.afterBlockIndex)
+        nodes = parseHtmlFragment(html, numIds, pictureRefs(editor, anchor, anchor, scope).resolve)
       } catch (e) {
         return fail(t('aiSumInsertContent'), e instanceof Error ? e.message : String(e))
       }
@@ -1321,20 +1532,27 @@ function executeSyncTool(
     case 'replace_blocks': {
       const range = validRange(editor, call.input.startBlockIndex, call.input.endBlockIndex)
       if (!range) return fail(t('aiSumReplaceContent'), rangeError(editor))
+      const pictures = pictureRefs(editor, range.start, range.end, scope)
       const html = String(call.input.html ?? '')
       const echo = toolEchoError(html) ?? contextMarkerError(html)
       if (echo) return fail(t('aiSumReplaceContent'), echo)
       let nodes: ReturnType<typeof parseHtmlFragment>
       try {
-        nodes = parseHtmlFragment(html, numIds)
+        nodes = parseHtmlFragment(html, numIds, pictures.resolve)
       } catch (e) {
         return fail(t('aiSumReplaceContent'), e instanceof Error ? e.message : String(e))
       }
       if (nodes.length === 0)
         return fail(t('aiSumReplaceContent'), 'html did not parse into any content blocks')
+      const lost = pictures.lost()
       replaceBlockRange(editor, range.start, range.end, nodes, track)
+      if (lost > 0) extras?.onPicturesRemoved?.(lost)
+      const pictureNote =
+        lost > 0
+          ? ` ${lost} picture(s) that were in the replaced range are not in the new content and have been deleted${track ? ' (as a tracked change the user can reject)' : ' (the user can undo this)'}; tell the user if that was not intended. To keep pictures, include their <img src="doc:B.I"> tags from read_blocks in the new HTML.`
+          : ''
       return {
-        output: `Replaced blocks ${range.start}-${range.end} with ${nodes.length} block(s); the new blocks kept the replaced blocks' formatting. Block indexes have changed; use get_document_context if needed.`,
+        output: `Replaced blocks ${range.start}-${range.end} with ${nodes.length} block(s); the new blocks kept the replaced blocks' formatting.${pictureNote} Block indexes have changed; use get_document_context if needed.`,
         mutated: true,
         summary: t('aiSumReplacedBlocks', { start: range.start, end: range.end }),
       }
@@ -1362,7 +1580,11 @@ function executeSyncTool(
       }
       let inline: ReturnType<typeof parseInlineFragment>
       try {
-        inline = parseInlineFragment(html)
+        const block = $from.index(0)
+        const pictures = pictureRefs(editor, block, block, {
+          startIndex: block, endIndex: block, isRange: true, ...range,
+        })
+        inline = parseInlineFragment(html, pictures.resolve)
       } catch (e) {
         return fail(t('aiSumReplaceSelection'), e instanceof Error ? e.message : String(e))
       }
@@ -1370,7 +1592,7 @@ function executeSyncTool(
         return fail(t('aiSumReplaceSelection'), 'html did not parse into any text')
       }
       const schema = editor.schema
-      const fragmentStyled = inline.some((n) => (n.marks ?? []).length > 0)
+      const fragmentStyled = inline.some((n) => n.type === 'text' && (n.marks ?? []).length > 0)
       const anchor = $from.parent.childAfter($from.parentOffset).node
       const inherited = (anchor?.marks ?? []).filter(
         (m) =>
@@ -1532,11 +1754,11 @@ function executeSyncTool(
         : null
       const { from } = blockRangePositions(editor, idx, idx)
       editor.view.dispatch(
-        editor.state.tr.setNodeMarkup(from, undefined, {
+        closeHistory(editor.state.tr.setNodeMarkup(from, undefined, {
           ...node.attrs,
           chartDisplay: next,
           genChart: nextGen,
-        }),
+        })),
       )
       return {
         output: `Updated the data of chart "${next.title ?? ''}" (changes are written back to the chart on save).`,
@@ -1547,7 +1769,7 @@ function executeSyncTool(
 
     case 'read_revisions':
       return {
-        output: buildRevisionsContext(editor),
+        output: buildRevisionsContext(editor, extras?.storyRevisions?.list()),
         mutated: false,
         summary: t('aiSumReadRevisions'),
       }
@@ -1556,11 +1778,16 @@ function executeSyncTool(
     case 'reject_changes': {
       const mode = call.name === 'accept_changes' ? 'accept' : 'reject'
       const summary = t(mode === 'accept' ? 'aiSumAcceptChanges' : 'aiSumRejectChanges')
+      if (extras?.revisionsLocked)
+        return fail(
+          summary,
+          'document protection enforces tracked changes (or read-only editing): revisions cannot be accepted or rejected until the protection is removed',
+        )
       const sel = validateSelector(call.input)
       if ('error' in sel) return fail(summary, sel.error)
-      const r = applyRevisionSelection(editor, sel, mode)
+      const r = applyRevisionSelection(editor, sel, mode, extras?.storyRevisions)
       if ('error' in r) return fail(summary, r.error)
-      const left = listRevisionEntries(editor.state.doc)
+      const left = listRevisionEntries(editor.state.doc, extras?.storyRevisions?.list())
       const verb = mode === 'accept' ? 'Accepted' : 'Rejected'
       return {
         output: `${verb} ${r.entries.length} tracked change(s) (${r.entries.map((e) => e.id).join(', ')}). ${left.length ? `Still ${describePending(left)}.` : 'No tracked changes remain.'}`,
@@ -1642,7 +1869,7 @@ function executeSyncTool(
       const where = noteInsertPos(editor.state.doc, Number(call.input.blockIndex), afterText)
       if ('error' in where) return fail(summary, where.error)
       const id = notes.add(kind, text)
-      insertNoteRef(editor, kind, id, where.pos)
+      insertNoteRef(editor, kind, id, where.pos, notes.numbering?.())
       return {
         output: `Inserted ${kind} ${id} in block ${call.input.blockIndex}.`,
         mutated: true,
@@ -1666,10 +1893,48 @@ function executeSyncTool(
           `the reference mark of ${kind} ${id} sits in protected block ${locked} (a paragraph the editor cannot rewrite); the note was left in place`,
         )
       }
-      const removed = removeNoteRefs(editor, kind, id)
+      const removed = removeNoteRefs(editor, kind, id, notes.numbering?.())
       notes.remove(kind, id)
       return {
         output: `Deleted ${kind} ${id}${removed ? ' and its reference mark' : ' (it had no reference mark in the text)'}.`,
+        mutated: true,
+        summary,
+      }
+    }
+
+    case 'edit_note': {
+      const summary = t('aiSumEditNote')
+      if (!notes) return fail(summary, 'footnotes and endnotes are not available here')
+      const id = String(call.input.id ?? '').trim()
+      if (!id) return fail(summary, 'id must not be empty')
+      const kinds: NoteKind[] =
+        call.input.kind === undefined || call.input.kind === null
+          ? ['footnote', 'endnote']
+          : call.input.kind === 'footnote' || call.input.kind === 'endnote'
+            ? [call.input.kind]
+            : []
+      if (kinds.length === 0) return fail(summary, 'kind must be "footnote" or "endnote"')
+      const found = kinds
+        .map((kind) => ({ kind, note: notes.list(kind).find((n) => n.id === id) }))
+        .filter((hit): hit is { kind: NoteKind; note: NoteInfo } => hit.note !== undefined)
+      if (found.length === 0)
+        return fail(summary, `no note with id ${id}; call read_notes for the current ids`)
+      if (found.length > 1)
+        return fail(summary, `both a footnote and an endnote have id ${id}; pass kind`)
+      const { kind, note } = found[0]!
+      const find = typeof call.input.find === 'string' ? call.input.find : ''
+      if (!find) return fail(summary, 'find must not be empty')
+      const replace = call.input.replace == null ? '' : String(call.input.replace)
+      const edited = editNoteText(note, find, replace, call.input.matchCase !== false)
+      if (edited.count === 0)
+        return fail(
+          summary,
+          `${kind} ${id} does not contain "${clipExcerpt(find)}"; the note was left as is`,
+        )
+      if (!notes.replace(kind, id, edited.note, editor, note))
+        return fail(summary, 'the note could not be updated; check permissions and call read_notes again')
+      return {
+        output: `Edited ${kind} ${id}: ${edited.count} occurrence${edited.count === 1 ? '' : 's'} of "${clipExcerpt(find)}" replaced.`,
         mutated: true,
         summary,
       }
@@ -1756,11 +2021,13 @@ function executeSyncTool(
         return fail(summaryOf(), 'view must be "default", "first" or "even"')
       }
       if (typeof call.input.text !== 'string') return fail(summaryOf(), 'text must be a string')
-      const text = call.input.text
-      if (text.length > 2000) {
-        return fail(summaryOf(), 'text is too long for a header/footer (2000 characters max)')
+      const { section } = call.input
+      if ('blockIndex' in call.input || (section !== undefined && (typeof section !== 'number' || !Number.isSafeInteger(section) || section < 0))) {
+        return fail(summaryOf(), 'Use a zero-based section number, not blockIndex')
       }
-      const error = hf.set(kind, view, text)
+      const resolved = resolveHeaderFooterText(call.input.text, editor, extras?.styles)
+      if ('error' in resolved) return fail(summaryOf(), resolved.error)
+      const error = hf.set(kind, view, resolved.text, section)
       if (error) return fail(summaryOf(), error)
       return {
         output: `Updated the ${kind}${view !== 'default' ? ` (${view}-page variant)` : ''}.`,
@@ -1791,12 +2058,17 @@ function executeSyncTool(
       } else {
         targets = sections.map((s) => s.index)
       }
-      const lines: string[] = []
+      // Validate every target first: later sections may have narrower paper.
+      const changes: [number, ResolvedPageSetup][] = []
       for (const index of targets) {
         const current = pageSetup.current(index)
         if (!current) return fail(summary, `section ${index} is not available`)
         const resolved = resolvePageSetup(fields, current)
         if ('error' in resolved) return fail(summary, resolved.error)
+        changes.push([index, resolved])
+      }
+      const lines: string[] = []
+      for (const [index, resolved] of changes) {
         const error = pageSetup.set(index, resolved)
         if (error) return fail(summary, error)
       }
@@ -1893,8 +2165,15 @@ function executeSyncTool(
         numIds,
         track,
         selection: scope,
+        // A run-only selection edit must not mutate paragraph attributes. The
+        // host compares their original hashes before allowing a follow-up read.
+        markAi:
+          scope?.isRange && Array.isArray(call.input.ops) &&
+          call.input.ops.every(op => op?.op === 'setFont' && op.target?.scope === 'selection')
+            ? false : undefined,
         dryRun,
         styles: extras?.styles,
+        tocLayout: extras?.tocLayout,
       })
       if (!outcome.ok) return fail(t('aiSumApplyCommands'), outcome.error ?? 'op execution failed')
       if (dryRun) {

@@ -3,6 +3,7 @@ import type { Editor } from '@tiptap/core'
 import { latexToOmml, ommlToMathML } from '@genoffice/docx-engine'
 import { t, useI18n, type StringKey } from '../i18n/locale'
 import { equationBlockJson, inlineEquationNodeJson } from '../editor/equation'
+import { mathTypeLabels } from '../editor/math-type-labels'
 import { useModalKeys } from './modal-keys'
 
 /** Built-in equation library (the common preset set for the "Insert Equation" dropdown) */
@@ -59,6 +60,7 @@ export interface MathEditTarget {
   pos: number
   latex: string
   kind: 'inline' | 'block'
+  isMathType?: boolean
 }
 
 /** MathML preview (returns null with an error message when the LaTeX is invalid) */
@@ -123,6 +125,7 @@ export function EquationModal({
     >
       <div className="modal equation-modal">
         <h2>{t('appInsertEquation')}</h2>
+        {editTarget?.isMathType && <p className="equation-mathtype-note">{mathTypeLabels().ConvertNote}</p>}
         <label>
           LaTeX
           <input
@@ -155,7 +158,7 @@ export function EquationModal({
             {t('appCancel')}
           </button>
           <button className="btn-primary" disabled={!canInsert} onClick={insert}>
-            {editTarget ? t('appUpdate') : t('appInsert')}
+            {editTarget?.isMathType ? mathTypeLabels().ConvertAction : editTarget ? t('appUpdate') : t('appInsert')}
           </button>
         </div>
       </div>

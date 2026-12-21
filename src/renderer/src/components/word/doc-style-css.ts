@@ -1,3 +1,4 @@
+import { isSongFace, latinPadScale } from './text-layout/mixed-script'
 import {
   readSections,
   tocLevelOf,
@@ -20,6 +21,8 @@ import {
   cssGridLineMaxExpr,
   cssGridSpacingPt,
   cssLineHeight,
+  cssLeadTop,
+  exactBaselineBox,
   WORD_AUTO_SPACING_PT,
   isBundledFont,
   isCjkFontName,
@@ -35,7 +38,18 @@ import { DARK_PAPER_HEX, DK_SIDE, darkPageBorderCss, darkPageColor } from './edi
 import { fillInk } from './editor/shading-ink'
 import { textOutlineDecl } from './editor/text-outline'
 import { textAlignDecl } from './editor/text-effects'
-import { paraBorderCss, paraBorderPadding, paraBorderPaddingDecls } from './editor/hf-dom'
+import {
+  paraBorderCss,
+  paraBorderPadding,
+  paraBorderPaddingDecls,
+  paraBorderShadowDecls,
+} from './editor/para-border-css'
+
+/** a style's indent as the margin, and as `--pind-s/e` for a direct border that stands out from it */
+function indentDecls(edge: 's' | 'e', twips: number): string[] {
+  const pt = `${(twips / 20).toFixed(1)}pt`
+  return [`margin-inline-${edge === 's' ? 'start' : 'end'}:${pt}`, `--pind-${edge}:${pt}`]
+}
 
 /** lines laid out on list geometry: list items and the numbered stray line of a textbox anchor */
 const LIST_LINES = '.doc-li, .doc-li-stray'
@@ -398,12 +412,51 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     decls.push(`--doc-line-factor-kr:${krLineFactor(normalEaKr ?? dd?.eastAsiaFont)}`)
     // dual-slot baseline: Latin families first, then the East Asian chain
     const baseAscii = normal?.fontAscii ?? dd?.asciiFont
-    const baseEa = normal?.font ?? dd?.eastAsiaFont
+    // GenOffice Docs 0688a850 (Apache-2.0). When only a Latin slot is
+    // supplied, Han text must use the same fallback as docCjkFactor above.
+    const inheritedEa = !normal?.font && !dd?.eastAsiaFont && !!baseAscii && !isCjkFontName(baseAscii)
+    const baseEa = normal?.font ?? dd?.eastAsiaFont ?? (inheritedEa ? 'SimSun' : undefined)
+    // YaHei contributes its own inline box to the baseline, even when a
+    // Latin face supplies the paragraph strut. Keep grid aliasing separate.
+    if (baseEa && !typedGrid && (inheritedEa || /yahei|雅黑/i.test(baseEa))) {
+      rules.push(`.doc-page .doc-east-asian-font { font-family:${cssFontFamily(baseEa)} }`)
+    }
     const baseFamily =
       baseAscii && baseEa && baseAscii !== baseEa
         ? cssDualFontFamily(baseAscii, baseEa)
         : cssFontFamily(baseEa ?? baseAscii ?? 'Calibri')
-    decls.push(`font-family:${baseFamily}`)
+    decls.push(`font-family:${baseFamily}`, exactBaselineBox(baseFamily))
+    decls.push(`--doc-latin-pad:${latinPadScale(baseAscii)}`)
+    // The glyphless face carries the SimSun box for BOTH slots, so the
+    // browser cannot union a taller Latin run box into every mixed line.
+    // Song metrics from word-faces.json, with half of 1.3 - 1.0 leading.
+    const blankSong = blankFontFaceSrc()
+    if (blankSong) {
+      rules.push(
+        "@font-face {font-family:'GenOffice Mixed Song';" +
+          `src:${blankSong};ascent-override:100.94%;descent-override:29.06%;line-gap-override:0%}`,
+      )
+      // A paragraph explicitly naming w:default has the same body slots
+      // as one with no pStyle. Preserve custom paragraph styles.
+      const defaultPara = [...parsed.styles.values()].find(
+        (style) => style.type === 'paragraph' && style.isDefault,
+      )
+      const named = defaultPara
+        ? `,[data-doc-mixed="style"][data-style="${CSS.escape(defaultPara.styleId)}"]`
+        : ''
+      const mixed = isSongFace(baseEa)
+        ? `.doc-page :is(.doc-mixed-song,[data-doc-mixed="default"]${named})`
+        : '.doc-page .doc-mixed-song'
+      const head = "'GenOffice Mixed Song'"
+      if (baseEa && isSongFace(baseEa)) {
+        decls.push(`--doc-mixed-tail:${baseFamily}`, `--doc-mixed-ea:${cssFontFamily(baseEa)}`)
+      }
+      rules.push(
+        `${mixed} {font-family:${head},var(--doc-mixed-tail) !important}`,
+        `${mixed} span[style*="--doc-mixed-run"] {font-family:${head},var(--doc-mixed-run) !important}`,
+        `${mixed} .doc-mixed-ea {font-family:${head},var(--doc-mixed-ea)}`,
+      )
+    }
     // Mixed declared/inherited-font paragraphs under a typed grid (blockAttrs
     // .doc-grid-strut): Chromium's line box unions the strut's and every inline
     // box's half-leading geometry, so a Latin-primary strut under EA-primary
@@ -475,6 +528,10 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     // grid span snapping scales by the document default multiple (inherits to runs)
     const lhSrc = normalLh ? normal : ddLh ? dd : undefined
     const docMult = cssAutoLineMult(lhSrc?.lineRule, lhSrc?.lineRawTwips, lhSrc?.lineSpacing)
+    const lead = cssLeadTop(lhSrc?.lineRule, lhSrc?.lineRawTwips, lhSrc?.lineSpacing)
+    if (lead) decls.push('--doc-lead-top:' + lead)
+    if (lhSrc?.lineRule === 'exact' && lhSrc.lineRawTwips)
+      decls.push('--doc-lh-cap:' + (lhSrc.lineRawTwips / 20).toFixed(1) + 'pt')
     if (docMult) decls.push(`--doc-line-mult:${docMult}`)
     if (typedGrid && lhSrc && (lhSrc.lineRule === 'exact' || lhSrc.lineRule === 'atLeast')) {
       rules.push(`${gridBlocks} span { line-height:inherit }`)
@@ -512,7 +569,7 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     // declared per block so --doc-line-factor set inline on a paragraph re-evaluates
     // the line-height var (it wouldn't through inheritance)
     const blockSel =
-      '.doc-page p, .doc-page .doc-li, .doc-page h1, .doc-page h2, .doc-page h3, .doc-page h4, .doc-page h5, .doc-page h6, .doc-page .doc-protected-field'
+      '.doc-page p, .doc-page .doc-li, .doc-page h1, .doc-page h2, .doc-page h3, .doc-page h4, .doc-page h5, .doc-page h6, .doc-page .doc-protected-field, .doc-page .doc-protected-formula-display, .doc-page .doc-img-para:where(.doc-protected-image)'
     const beforePt =
       (normal?.spaceBeforeAuto ?? dd?.spaceBeforeAuto)
         ? WORD_AUTO_SPACING_PT
@@ -531,7 +588,7 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     // per-style variants; scoped to unstyled items (styled ones resolve their
     // margins per style) and left un-!important so direct spacing still wins
     const unstyledBlock =
-      ':is(p, .doc-li, h1, h2, h3, h4, h5, h6, .doc-protected-field):not([data-style])'
+      ':is(p, .doc-li, h1, h2, h3, h4, h5, h6, .doc-protected-field, .doc-protected-formula-display):not([data-style])'
     if (normal?.spaceAfterAuto ?? dd?.spaceAfterAuto) {
       rules.push(`.doc-page .doc-li:not([data-style]):has(+ .doc-li) { margin-bottom:0 }`)
       rules.push(`${CELL_BLOCK}${unstyledBlock}${CELL_LAST} { margin-bottom:0 }`)
@@ -541,15 +598,13 @@ export function docStyleCss(parsed: ParsedDocFull): string {
       rules.push(`.doc-page > ${unstyledBlock}${DOC_FIRST_BLOCK} { margin-top:0 }`)
       rules.push(`${CELL_BLOCK}${unstyledBlock}${CELL_FIRST} { margin-top:0 }`)
     }
-    // textbox paragraphs re-evaluate the line-height var per block too;
-    // inheriting .doc-page's computed length forced the body's pixel strut
-    // onto every textbox line regardless of the box's own runs/snapToGrid
-    rules.push(`.doc-page .doc-textbox-para { line-height:${lh ?? cssGridLineBase()} }`)
+    // Textbox paragraphs share body spacing as well as the per-line font strut.
+    rules.push(`.doc-page .doc-textbox-para { ${blockDecls.join(';')} }`)
     // Normal's first-line indent applies to plain body paragraphs (not lists —
     // their geometry runs on --li-left/--li-hang)
     if ((normal?.indentFirstLineTwips ?? 0) > 0) {
       rules.push(
-        `.doc-page p { text-indent:${((normal!.indentFirstLineTwips as number) / 20).toFixed(1)}pt }`,
+        `.doc-page p { text-indent:${((normal!.indentFirstLineTwips as number) / 20).toFixed(1)}pt;--doc-mid-break:inline }`,
       )
     }
     // Normal's left/right indents reach unstyled paragraphs only: styled ones
@@ -558,12 +613,12 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     {
       const decls: string[] = []
       if (normal?.indentLeftTwips)
-        decls.push(`margin-inline-start:${(normal.indentLeftTwips / 20).toFixed(1)}pt`)
+        decls.push(...indentDecls('s', normal.indentLeftTwips))
       if (normal?.indentRightTwips)
-        decls.push(`margin-inline-end:${(normal.indentRightTwips / 20).toFixed(1)}pt`)
+        decls.push(...indentDecls('e', normal.indentRightTwips))
       if (decls.length > 0) {
         rules.push(
-          `.doc-page :is(p, h1, h2, h3, h4, h5, h6, .doc-protected-field):not([data-style]) { ${decls.join(';')} }`,
+          `.doc-page :is(p, h1, h2, h3, h4, h5, h6, .doc-protected-field, .doc-protected-formula-display):not([data-style]) { ${decls.join(';')} }`,
         )
       }
     }
@@ -595,18 +650,21 @@ export function docStyleCss(parsed: ParsedDocFull): string {
       }
       if (decls.length > 0) rules.push(`${sel} td, ${sel} th { ${decls.join(';')} }`)
     }
-    // band1 = first data row after the header → even nth-child when a header row exists
-    if (t.band1Fill) {
-      const bandSel = `${sel} tr:nth-child(even) td`
-      rules.push(`${bandSel} { background:#${t.band1Fill} }`)
-      darkTwin(bandSel, [`background:${darkPageColor(t.band1Fill)}`])
-      autoInk(bandSel, t.band1Fill, tableDark)
+    // w:tblLook opts a table out of its style's bands / header row (data-tbl-* set
+    // from tblLook); band1 = first data row after the header, or row 1 without one
+    const banded = `${sel}:not([data-tbl-nohband])`
+    const bandRules = (fill: string, withHeader: string, noHeader: string) => {
+      const bandSel = [
+        `${banded}:not([data-tbl-nofirstrow]) ${withHeader} td`,
+        `${banded}[data-tbl-nofirstrow] ${noHeader} td`,
+      ].join(', ')
+      rules.push(`${bandSel} { background:#${fill} }`)
+      darkTwin(bandSel, [`background:${darkPageColor(fill)}`])
+      autoInk(bandSel, fill, tableDark)
     }
+    if (t.band1Fill) bandRules(t.band1Fill, 'tr:nth-child(even)', 'tr:nth-child(odd)')
     if (t.band2Fill) {
-      const bandSel = `${sel} tr:nth-child(odd):not(:first-child) td`
-      rules.push(`${bandSel} { background:#${t.band2Fill} }`)
-      darkTwin(bandSel, [`background:${darkPageColor(t.band2Fill)}`])
-      autoInk(bandSel, t.band2Fill, tableDark)
+      bandRules(t.band2Fill, 'tr:nth-child(odd):not(:first-child)', 'tr:nth-child(even)')
     }
     if (t.firstRow) {
       const decls: string[] = []
@@ -629,8 +687,10 @@ export function docStyleCss(parsed: ParsedDocFull): string {
       else if (t.firstRow.caps === 'small') decls.push('font-variant-caps:small-caps')
       // Word extends header-row formatting over the leading w:tblHeader rows;
       // kept as a comma list because the ink helpers split on ','
-      const headerTr = 'tr[data-repeat-header="1"]:not(tr:not([data-repeat-header="1"]) ~ tr)'
-      const firstRowSel = [`${sel} tr:first-child`, `${sel} ${headerTr}`]
+      const headerTr =
+        'tr[data-repeat-header="1"]:not(tr[data-repeat-header="0"] ~ tr):not(tr[data-gap-row] ~ tr)'
+      const headed = `${sel}:not([data-tbl-nofirstrow])`
+      const firstRowSel = [`${headed} tr:first-child`, `${headed} ${headerTr}`]
         .flatMap((tr) => [`${tr} td`, `${tr} th`])
         .join(', ')
       if (decls.length > 0) rules.push(`${firstRowSel} { ${decls.join(';')} }`)
@@ -699,6 +759,7 @@ export function docStyleCss(parsed: ParsedDocFull): string {
         `text-decoration:${[d.underline && 'underline', d.strike && 'line-through'].filter(Boolean).join(' ')}`,
       )
     }
+    if (d.fontAscii) decls.push(`--doc-latin-pad:${latinPadScale(d.fontAscii)}`)
     if (d.font) {
       // no ascii slot at all = a genuine eastAsia-only style: its Latin glyphs
       // keep the inherited ascii chain (Word resolves them there, probe 2026-08-23)
@@ -708,7 +769,7 @@ export function docStyleCss(parsed: ParsedDocFull): string {
           : d.fontAscii
             ? cssFontFamily(d.font)
             : cssEaOnlyFontFamily(d.font)
-      decls.push(`font-family:${styleFamily}`)
+      decls.push(`font-family:${styleFamily}`, exactBaselineBox(styleFamily))
       // the strut alias tail must follow the style's own chain, not the doc base
       if (gridStrut) decls.push(`--doc-grid-strut-tail:${styleFamily}`)
       if (d.fontAscii) decls.push(`--doc-latin-chain:${docLatinChainCss(d.fontAscii)}`)
@@ -719,8 +780,9 @@ export function docStyleCss(parsed: ParsedDocFull): string {
         decls.push(`--doc-line-factor-cjk:${lineHeightFactor(d.font)}`)
       }
     } else if (d.fontAscii) {
-      decls.push(`font-family:${cssFontFamily(d.fontAscii)}`)
-      if (gridStrut) decls.push(`--doc-grid-strut-tail:${cssFontFamily(d.fontAscii)}`)
+      const styleFamily = cssFontFamily(d.fontAscii)
+      decls.push(`font-family:${styleFamily}`, exactBaselineBox(styleFamily))
+      if (gridStrut) decls.push(`--doc-grid-strut-tail:${styleFamily}`)
       decls.push(`--doc-latin-chain:${docLatinChainCss(d.fontAscii)}`)
     }
     // Latin lines of a paragraph style follow the style's own face, not the
@@ -755,16 +817,23 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     const offNormalChain =
       info.type === 'paragraph' && !info.isDefault && !chainReachesDefault(parsed.styles, info)
     const dd = offNormalChain ? parsed.docDefaults : undefined
-    const styleLh =
-      cssLineHeight(d.lineRule, d.lineRawTwips, d.lineSpacing) ??
-      (offNormalChain
-        ? (cssLineHeight(dd?.lineRule, dd?.lineRawTwips, dd?.lineSpacing) ?? cssGridLineBase())
-        : undefined)
+    const ownLh = cssLineHeight(d.lineRule, d.lineRawTwips, d.lineSpacing)
+    const defaultLh = cssLineHeight(dd?.lineRule, dd?.lineRawTwips, dd?.lineSpacing)
+    const styleLh = ownLh ?? (offNormalChain ? (defaultLh ?? cssGridLineBase()) : undefined)
+    const line = ownLh || !offNormalChain
+      ? d
+      : defaultLh && dd
+        ? dd
+        : { lineRule: undefined, lineRawTwips: undefined, lineSpacing: 1 }
+    const lead = cssLeadTop(line.lineRule, line.lineRawTwips, line.lineSpacing)
+    if (lead) decls.push('--doc-lead-top:' + lead)
+    if (line.lineRule === 'exact' && line.lineRawTwips)
+      decls.push('--doc-lh-cap:' + (line.lineRawTwips / 20).toFixed(1) + 'pt')
     if (styleLh) decls.push(`line-height:${styleLh}`)
     // grid span snapping scales by the style's multiple (an explicit single
     // still overrides an inherited document multiple); the extra rule keeps
     // tallest-run snapping when the document default line is exact/atLeast
-    const styleMult = cssAutoLineMult(d.lineRule, d.lineRawTwips, d.lineSpacing)
+    const styleMult = cssAutoLineMult(line.lineRule, line.lineRawTwips, line.lineSpacing)
     if (styleMult) {
       decls.push(`--doc-line-mult:${styleMult}`)
       if (typedGrid) {
@@ -823,14 +892,14 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     }
     // explicit 0 emits too: a child style's w:ind 0 cancels its parent's indent
     if (d.indentRightTwips != null)
-      decls.push(`margin-inline-end:${(d.indentRightTwips / 20).toFixed(1)}pt`)
+      decls.push(...indentDecls('e', d.indentRightTwips))
     // first-line indent must not hit list items (hanging is expressed by the
     // marker box; a style text-indent double-shifts the first line and leaks
     // into the ::before marker) — w:hanging feeds the fallback chain instead
     if (d.indentFirstLineTwips != null) {
       const s = `[data-style="${CSS.escape(info.styleId)}"]`
       rules.push(
-        `.doc-page ${s}:not(${LIST_LINES}) { text-indent:${(d.indentFirstLineTwips / 20).toFixed(1)}pt }`,
+        `.doc-page ${s}:not(${LIST_LINES}) { text-indent:${(d.indentFirstLineTwips / 20).toFixed(1)}pt;--doc-mid-break:${d.indentFirstLineTwips ? 'inline' : 'block'} }`,
       )
       if (d.indentFirstLineTwips < 0) {
         rules.push(
@@ -857,13 +926,16 @@ export function docStyleCss(parsed: ParsedDocFull): string {
       let drawn = ''
       for (const side of ['top', 'bottom', 'left', 'right'] as const) {
         const line = d.borderSides[DK_SIDE[side]]
-        if (!line) continue
+        if (!line || line.none) continue
         drawn += DK_SIDE[side]
         const css = paraBorderCss(line)
         decls.push(`border-${side}:${css}`)
         darkDecls.push(`border-${side}:${darkPageBorderCss(css)}`)
       }
-      decls.push(...paraBorderPaddingDecls(paraBorderPadding(drawn, d.borderSides)))
+      decls.push(
+        ...paraBorderPaddingDecls(paraBorderPadding(drawn, d.borderSides)),
+        ...paraBorderShadowDecls(d.borderSides),
+      )
     }
     // the static sheet guesses italic for h4-h6 (Word's built-in defaults);
     // a real style definition without w:i means upright
@@ -878,7 +950,7 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     if (d.indentLeftTwips != null) {
       const s = `[data-style="${CSS.escape(info.styleId)}"]`
       const pt = (d.indentLeftTwips / 20).toFixed(1)
-      rules.push(`.doc-page ${s}:not(${LIST_LINES}) { margin-inline-start:${pt}pt }`)
+      rules.push(`.doc-page ${s}:not(${LIST_LINES}) { ${indentDecls('s', d.indentLeftTwips).join(';')} }`)
       rules.push(`.doc-page :is(${LIST_LINES})${s} { --style-li-left:${pt}pt }`)
     }
     // w:contextualSpacing: consecutive same-style paragraphs swallow the spacing
@@ -926,6 +998,14 @@ export function docStyleCss(parsed: ParsedDocFull): string {
     rules.push(
       `.doc-page .doc-grid-strut { font-family:'GenOffice Grid Strut',var(--doc-grid-strut-tail,serif) }`,
     )
+  }
+  // An explicitly sized super/subscript must not increase the height of
+  // the base text's line. Keep inherited-size runs on their existing metrics.
+  {
+    const blocks = '.doc-page :is(p, h1, h2, h3, h4, h5, h6, .doc-li, .doc-textbox-para)'
+    const raised =
+      'span[data-doc-style*="sizeHalfPoints"]:is([style*="vertical-align:super"], [style*="vertical-align: super"], [style*="vertical-align:sub"], [style*="vertical-align: sub"])'
+    rules.push(`${blocks} ${raised}, ${blocks} ${raised} :is(span, .doc-run-lf) { line-height:0 }`)
   }
   if (darkRules.length > 0) rules.push(`@media screen {\n${darkRules.join('\n')}\n}`)
   return rules.join('\n')

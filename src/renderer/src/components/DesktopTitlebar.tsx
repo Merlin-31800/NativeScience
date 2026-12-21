@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, PanelLeft, PanelRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, PanelLeft } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { useDesktopText } from '../i18n/desktop'
 import { useLayoutStore } from '../workspace/layout-store'
@@ -16,9 +16,6 @@ interface Props {
   find: () => void
   word: () => void
   showWorkspace: () => void
-  catsSidebarAvailable?: boolean
-  catsSidebarOpen?: boolean
-  onToggleCatsSidebar?: () => void
 }
 
 export function DesktopTitlebar(props: Props) {
@@ -86,18 +83,6 @@ export function DesktopTitlebar(props: Props) {
           </div>
         ))}
       </div>
-      {props.catsSidebarAvailable && props.onToggleCatsSidebar && (
-        <button
-          className="ns-icon ml-auto"
-          data-testid="cats-sidebar-toggle"
-          aria-pressed={Boolean(props.catsSidebarOpen)}
-          onClick={props.onToggleCatsSidebar}
-          title="切换右侧边栏 (Ctrl+L)"
-          aria-label="切换右侧边栏 (Ctrl+L)"
-        >
-          <PanelRight />
-        </button>
-      )}
     </header>
   )
 }

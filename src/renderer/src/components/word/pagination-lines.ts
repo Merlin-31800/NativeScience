@@ -40,11 +40,12 @@ export function sliceWithLineSplit(
   zoomFactor: number,
   metaOf?: BlockMetaOf,
   out?: SliceOutputs,
+  noteSeparatorHeight?: number,
 ): PageSlice[] {
   if (metaOf) applyBlockMeta(blocks, metaOf, zoomFactor)
   const outs: SliceOutputs = out ?? {}
   outs.colWrapRequests ??= []
-  let slices = computeSectionedSlicesF2(blocks, geoms, totalHeight, outs)
+  let slices = computeSectionedSlicesF2(blocks, geoms, totalHeight, outs, noteSeparatorHeight)
   // re-slicing can surface new candidate blocks (a block pushed to a page top only
   // after an earlier block gained line data) — iterate to a fixed point, bounded.
   // The cascade can run one block per page boundary (a dense two-column grid doc
@@ -55,7 +56,7 @@ export function sliceWithLineSplit(
     const changed = fillLineBoxes(blocks, geoms, zoomFactor, slices, metaOf)
     const wrapped = fillColWraps(blocks, colWrapRequestsOf(blocks, slices, geoms, outs), zoomFactor)
     if (!changed && !wrapped) break
-    slices = computeSectionedSlicesF2(blocks, geoms, totalHeight, outs)
+    slices = computeSectionedSlicesF2(blocks, geoms, totalHeight, outs, noteSeparatorHeight)
   }
   return insertParityBlanks(slices, geoms)
 }
@@ -408,11 +409,15 @@ export function fillLineBoxes(
     const hit = cached?.sig === sig ? cached : null
 
     if (block.el.querySelector('tr')) {
-      // flags mutate the rows, so cached rows are cloned per use
-      const rows = hit?.rows
-        ? hit.rows.map((r) => ({ ...r }))
-        : domTableRows(block.el, textH, zoomFactor)
-      if (!hit?.rows) lineSampleCache.set(block.el, { sig, rows: rows.map((r) => ({ ...r })) })
+      // Cache geometry only. Toggling a header leaves the text, size and node
+      // count unchanged, so flags must come from the current DOM on every pass.
+      const trs = outerTableRows(block.el)
+      const reuse = hit?.rows?.length === trs.length ? hit.rows : undefined
+      const rows = reuse
+        ? reuse.map((r) => ({ ...r }))
+        : domTableRows(block.el, trs, textH, zoomFactor)
+      if (!reuse) lineSampleCache.set(block.el, { sig, rows: rows.map((r) => ({ ...r })) })
+      overlayLiveRowFlags(trs, rows)
       if (rows.length > 0) {
         const flags =
           block.docxIndex !== undefined ? metaOf?.(block.docxIndex)?.tableRowFlags : undefined
@@ -422,7 +427,7 @@ export function fillLineBoxes(
             // it must beat the source XML so turning repetition off takes effect
             // before the document is saved and reopened.
             if (r.isHeader === undefined && flags[i]?.isHeader) r.isHeader = true
-            if (flags[i]?.cantSplit) r.cantSplit = true
+            if (r.cantSplit === undefined && flags[i]?.cantSplit) r.cantSplit = true
             if (flags[i]?.keepNext) r.keepNext = true
             if (flags[i]?.minHPx) r.minHPx = flags[i].minHPx
           })
@@ -599,23 +604,46 @@ export function gapAccumulator(gaps: DOMRect[]): (top: number) => number {
   }
 }
 
-function domTableRows(el: HTMLElement, blockHeight: number, zoomFactor: number): TableRowBox[] {
+// Adapted from GenOffice Docs 0688a850, pagination-lines.ts (Apache-2.0).
+// Native Science reuses the outer-row lookup on cache misses.
+function overlayLiveRowFlags(trs: HTMLElement[], rows: TableRowBox[]): void {
+  rows.forEach((row, i) => {
+    const tr = trs[i]
+    if (!tr) return
+    if (tr.hasAttribute('data-repeat-header'))
+      row.isHeader = tr.getAttribute('data-repeat-header') === '1'
+    if (tr.hasAttribute('data-cant-split'))
+      row.cantSplit = tr.getAttribute('data-cant-split') === '1'
+  })
+}
+
+// A collapsed row must retain its slot, or later flags bind to the wrong row.
+function indexedRowBoxes(rowTops: number[], blockHeight: number) {
+  const tops: number[] = [0]
+  for (let i = 1; i < rowTops.length; i++)
+    tops.push(Math.min(Math.max(rowTops[i], tops[i - 1]), blockHeight))
+  return tops.map((top, i) => ({
+    offsetInBlock: top,
+    height: (tops[i + 1] ?? blockHeight) - top,
+  }))
+}
+
+function domTableRows(
+  el: HTMLElement,
+  trs: HTMLElement[],
+  blockHeight: number,
+  zoomFactor: number,
+): TableRowBox[] {
   const gaps = Array.from(el.querySelectorAll('.page-gap-inline')).map((g) =>
     g.getBoundingClientRect(),
   )
   const gapAbove = gapAccumulator(gaps)
   const elTop = el.getBoundingClientRect().top
-  const trs = outerTableRows(el)
-  const tops: number[] = []
-  // skip trs[0]: the first row starts at box 0 by definition — its measured
-  // offset is just the collapsed-border half-width (1px at w:sz=12), and
-  // letting it through creates a phantom row that shifts the trs[i] pairing
-  for (const tr of trs.slice(1)) {
+  const tops = trs.map((tr) => {
     const trTop = tr.getBoundingClientRect().top
-    const off = (trTop - elTop - gapAbove(trTop)) / zoomFactor
-    if (off > 0.5) tops.push(off)
-  }
-  return tileBoxes(tops, blockHeight).map((b, i) => {
+    return (trTop - elTop - gapAbove(trTop)) / zoomFactor
+  })
+  return indexedRowBoxes(tops, blockHeight).map((b, i) => {
     if (!trs[i]) return { height: b.height }
     const { cuts, contentBottom, cells } = rowCutYs(
       trs[i],
@@ -629,9 +657,6 @@ function domTableRows(el: HTMLElement, blockHeight: number, zoomFactor: number):
     return {
       height: b.height,
       contentBottom,
-      ...(trs[i].hasAttribute('data-repeat-header')
-        ? { isHeader: trs[i].getAttribute('data-repeat-header') === '1' }
-        : {}),
       ...(cuts.length > 0 ? { cutYs: cuts } : {}),
       ...(cells ? { cells } : {}),
       ...(splitExtra > 0 ? { splitExtra } : {}),

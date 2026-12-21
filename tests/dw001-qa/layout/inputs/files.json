@@ -1,0 +1,18 @@
+{
+  "adjacent.docx": {
+    "bytes": 9828,
+    "sha256": "b555eb63a377cbb334998c4f736ff529545f1194449833f88e5f490e118ba34e"
+  },
+  "format.docx": {
+    "bytes": 4269,
+    "sha256": "45330dd2c660528254bdf29460172bdc8f6affa93eed41db37afa80f9cfccbdf"
+  },
+  "gap.docx": {
+    "bytes": 9834,
+    "sha256": "bc7fdc33cb52b392519553f2be6a274e44c59efcdcf6ea7488f53ea9fc7faf46"
+  },
+  "wrap.docx": {
+    "bytes": 7521,
+    "sha256": "5f8e3ef653350c63288152e488f17ffcd819940b7f845629be5057027d8dd013"
+  }
+}

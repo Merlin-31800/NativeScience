@@ -1,3 +1,4 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0. Modified by Native Science for DW-001 DOCX integrity.
 import type JSZip from 'jszip'
 
 /**
@@ -209,7 +210,8 @@ function addReachableOwnedParts(
  * - inbound references from any surviving part retain a shared target and its dependencies;
  * - unknown/custom parts are never selected for deletion.
  */
-export async function cleanupDocxOwnedResources(zip: JSZip, documentPath: string): Promise<void> {
+export async function cleanupDocxOwnedResources(zip: JSZip, documentPath: string, before?: string): Promise<void> {
+  const previouslyUsed = before === undefined ? null : referencedRelationshipIds(before)
   const documentFile = zip.file(documentPath)
   const relsPath = relationshipPartPath(documentPath)
   const relsFile = zip.file(relsPath)
@@ -225,6 +227,7 @@ export async function cleanupDocxOwnedResources(zip: JSZip, documentPath: string
     if (
       !id ||
       !type ||
+      (previouslyUsed && !previouslyUsed.has(id)) ||
       referencedIds.has(id) ||
       !DOCUMENT_OWNED_REL_TYPES.has(relationshipTypeName(type))
     ) {

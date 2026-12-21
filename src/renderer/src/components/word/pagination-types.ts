@@ -428,6 +428,9 @@ export interface ColumnBlockPlacement {
   gridPitchPt?: number
   /** owning section's character-grid letter-spacing delta (pt, docGrid charSpace/4096) */
   charSpacePt?: number
+  charSpaceSbPt?: number
+  charCellPt?: number
+  rightIndentPt?: number
   dx: number
   dy: number
   /** left edge of the block's page on the shared paper (--page-cx): pages narrower
@@ -492,6 +495,8 @@ export interface FloatBox {
 /** Page-bottom footnote entry (number/text/estimated height): shared by canvas page gaps and the pagination preview */
 export interface PageNoteItem {
   no: number
+  /** Final reference text, including the section format or a custom marker. */
+  marker?: string
   id: string
   text: string
   /** note body has no self-reference mark run: Word draws the entry without a numeral */

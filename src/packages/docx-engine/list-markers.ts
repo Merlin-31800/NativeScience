@@ -13,7 +13,8 @@ const BULLET_GLYPHS: Record<string, string> = {
 
 const DEFAULT_BULLETS = ['•', '◦', '▪', '•', '◦', '▪', '•', '◦', '▪']
 
-function toLetters(value: number): string {
+function toLetters(rawValue: number): string {
+  const value = Math.max(1, rawValue)
   // Word: 1..26 -> A..Z, 27 -> AA (repeated same letter, not positional notation)
   const n = ((value - 1) % 26) + 1
   const repeat = Math.floor((value - 1) / 26) + 1
@@ -214,7 +215,9 @@ export function customEnumItems(format: string): string[] | null {
   return items.length >= 2 && items.every(Boolean) ? items : null
 }
 
-export function formatNumber(value: number, numFmt: string, customFormat?: string): string {
+export function formatNumber(rawValue: number, numFmt: string, customFormat?: string): string {
+  // Bound expansion of untrusted counters, as in GenOffice Docs 0688a850.
+  const value = Number.isFinite(rawValue) ? Math.min(Math.floor(rawValue), 999_999) : 0
   if (numFmt === 'custom') {
     const items = customFormat ? customEnumItems(customFormat) : null
     // enumeration exhausted: cycle (best-effort; Word's continuation rules are undocumented)
@@ -410,9 +413,7 @@ export function computeListMarkerInfos(
       if (level.isLgl && !ARABIC_FORMATS.has(fmt)) return String(value)
       return formatNumber(value, fmt, refDef?.customFormat)
     })
-    // numFmt "none": an explicit empty marker (Word shows nothing) so renderer
-    // counter fallbacks don't kick in on the null
-    if (!marker && level.numFmt !== 'none') return null
+    // An empty level is intentional. A null here would display the CSS counter.
     return { text: marker }
   })
 }
@@ -431,7 +432,7 @@ export function computeListMarkers(
  * grid only beyond the last custom stop (a custom stop clears the default stops
  * left of it). All positions are twips relative to the text column edge.
  * Returns the marker-box width (marker start -> text start), or null when the
- * hanging area already fits.
+ * hanging area fits and no earlier explicit stop catches the tab.
  */
 export function markerTabAdvance(
   markerStart: number,
@@ -441,10 +442,101 @@ export function markerTabAdvance(
   customStops: number[] = [],
 ): number | null {
   const end = markerStart + markerWidth
-  if (markerStart < textIndent && end <= textIndent) return null
   const custom = customStops.filter((s) => s > end).sort((a, b) => a - b)[0]
+  if (markerStart < textIndent && end <= textIndent) {
+    return custom !== undefined && custom < textIndent ? custom - markerStart : null
+  }
   if (custom !== undefined) return custom - markerStart
+  if (!(defaultTab > 0)) return markerWidth
   const floor = Math.max(end, ...customStops)
   const stop = (Math.floor(floor / defaultTab) + 1) * defaultTab
   return stop - markerStart
+}
+
+// Adapted from Mainfunc GenOffice Docs 0688a850 (Apache-2.0).
+/** a list item as a cross-reference to its number reads it */
+export interface ListNumberSite {
+  /** the number the page shows; empty for a bullet */
+  text: string
+  ilvl: number
+  /** index of the item it sits under in the same list; -1 at the top */
+  parent: number
+  /** the shallowest level whose number the text already carries */
+  from: number
+}
+
+export function computeListNumberSites(
+  items: ListItemRef[],
+  defs: Map<string, NumberingDef>,
+): (ListNumberSite | null)[] {
+  const infos = computeListMarkerInfos(items, defs)
+  const open = new Map<string, number[]>()
+  return items.map((item, i) => {
+    const def = item.numId !== null ? defs.get(item.numId) : undefined
+    const ilvl = Math.max(0, item.ilvl)
+    const level = def?.levels[ilvl]
+    if (!def || !level) return null
+    const path = open.get(def.abstractNumId) ?? []
+    open.set(def.abstractNumId, path)
+    path.length = ilvl
+    let parent = -1
+    for (let l = ilvl - 1; l >= 0 && parent < 0; l--) parent = path[l] ?? -1
+    path[ilvl] = i
+    const numbered = level.numFmt !== 'bullet'
+    const shown = [...level.lvlText.matchAll(/%(\d)/g)].map((m) => Number(m[1]) - 1)
+    return {
+      text: numbered ? (infos[i]?.text ?? '') : '',
+      ilvl,
+      parent,
+      from: numbered && shown.length > 0 ? Math.min(ilvl, ...shown) : ilvl,
+    }
+  })
+}
+
+/** REF \r, \n and \w: the number relative to the paragraph of the field, alone, or with every level above it */
+export type ParagraphNumberContext = 'relative' | 'none' | 'full'
+
+const withoutFinalPeriod = (text: string): string => text.trim().replace(/\.$/, '')
+
+/**
+ * The number of item `target` as Word's REF field shows it: one final period dropped,
+ * the levels above put in front where the number does not carry them itself.
+ * `separator` (REF \d) goes between the levels in place of their own punctuation.
+ */
+export function paragraphNumberText(
+  sites: ReadonlyArray<ListNumberSite | null>,
+  target: number,
+  context: ParagraphNumberContext,
+  options: { from?: number; separator?: string } = {},
+): string | null {
+  const site = sites[target]
+  if (!site || !site.text.trim()) return null
+  if (context === 'none') return withoutFinalPeriod(site.text)
+  const pathOf = (index: number): number[] => {
+    const path: number[] = []
+    for (let at = index; at >= 0 && sites[at]; at = sites[at]!.parent) path.unshift(at)
+    return path
+  }
+  let floor = 0
+  if (context === 'relative' && options.from !== undefined && sites[options.from]) {
+    const mine = pathOf(target)
+    const theirs = pathOf(options.from)
+    let shared = 0
+    while (shared < mine.length && mine[shared] === theirs[shared]) shared++
+    floor = shared < mine.length ? sites[mine[shared]]!.ilvl : site.ilvl
+  }
+  const pieces: string[] = []
+  for (let at = target; ;) {
+    const here = sites[at]!
+    if (here.text.trim()) {
+      pieces.unshift(here.text.trim())
+    }
+    let up = here.parent
+    while (up >= 0 && sites[up] && sites[up]!.ilvl >= here.from) up = sites[up]!.parent
+    if (here.from <= 0 || up < 0 || !sites[up] || sites[up]!.ilvl < floor) break
+    at = up
+  }
+  return options.separator !== undefined
+    ? pieces.map(withoutFinalPeriod).join(options.separator)
+    : withoutFinalPeriod(pieces.join(''))
 }

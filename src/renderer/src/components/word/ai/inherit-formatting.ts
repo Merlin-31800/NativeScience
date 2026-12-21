@@ -9,6 +9,8 @@
  * set for tables, whose cells only ever reach the model as plain text.
  */
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+// GenOffice Docs 0688a850, Apache-2.0. Native Science DW-001 validates before rebuilding.
+import { checkedGrid } from './table-ops'
 import { inlineToRuns, pmTableToModel, type PmMark, type PmNode } from '../editor/convert'
 
 const hasDelMark = (node: ProseMirrorNode) => node.marks.some((m) => m.type.name === 'del')
@@ -302,10 +304,8 @@ function inheritCell(
   const attrs: Record<string, unknown> =
     mode === 'full' ? { ...oldJson.attrs } : { ...(next.attrs ?? {}) }
   if (mode === 'style') {
-    for (const key of CELL_STYLE_ATTRS) {
-      const value = oldJson.attrs?.[key]
-      if (value != null) attrs[key] = value
-    }
+    // A null source style must override synthetic defaults on the new header row.
+    for (const key of CELL_STYLE_ATTRS) attrs[key] = oldJson.attrs?.[key] ?? null
   }
   return { type: oldJson.type, attrs, content: inheritCellContent(old, oldJson, next) }
 }
@@ -429,7 +429,10 @@ export function inheritTableFormatting(
   const oldJson = old.toJSON() as PmNode
   const oldRows = oldJson.content ?? []
   const newRows = next.content ?? []
-  if (oldRows.length === 0 || newRows.length === 0) return next
+  const map = checkedGrid(old)
+  const invalidRow = newRows.findIndex(row => !row.content?.length)
+  if (!newRows.length || invalidRow !== -1)
+    throw new Error('INVALID_GRID: empty replacement row ' + invalidRow)
   const grid = pmTableToModel(oldJson).rows
   // the model saw one <td> per grid entry — a spanning cell once, a merged-away
   // slot as an empty cell — so an equal <td> count means the column grid is
@@ -458,6 +461,15 @@ export function inheritTableFormatting(
     return live === (oldRows[r].content?.length ?? 0)
   }
   const exact = newRows.length === oldRows.length && newRows.every((row, r) => exactRow(r, row))
+  // Never infer new geometry for a merged source. A continuation has no independent text.
+  const merged = new Set(map.map).size !== map.width * map.height
+  if (merged && !exact) throw new Error('INVALID_GRID: merged geometry changed')
+  if (exact) grid.forEach((row, r) => row.forEach((cell, c) => {
+    if (cell.vMerge === 'continue' && cellText(newRows[r].content![c]) !== '')
+      throw new Error('INVALID_GRID: nonempty continuation at ' + r + ',' + c)
+  }))
+  if (!exact && newRows.some(row => row.content?.length !== newCols))
+    throw new Error('INVALID_GRID: ragged replacement')
 
   /**
    * Row r of the old table, cell by cell against the parsed row. `dissolve`
@@ -495,6 +507,8 @@ export function inheritTableFormatting(
         return newRows.map((row, r) => {
           const j = template[r]
           if (sameGrid && exactRow(j, row)) return mapGridRow(j, row, rowMerged(j))
+          if (!Number.isSafeInteger(j) || j < 0 || j >= old.childCount)
+            throw new Error('INVALID_GRID: no template for row ' + r)
           const oldRow = old.child(j)
           const oldRowJson = oldRows[j]
           const oldCells = oldRowJson.content ?? []
@@ -504,6 +518,7 @@ export function inheritTableFormatting(
           const geometry =
             sameGrid && !rowMerged(j) && oldCells.length === (row.content?.length ?? 0)
           const cells = (row.content ?? []).map((newCell, c) => {
+            if (!oldCells.length) throw new Error('INVALID_GRID: empty source row ' + j)
             const k = Math.min(c, oldCells.length - 1)
             const cell = inheritCell(oldRow.child(k), oldCells[k], newCell, 'style')
             if (geometry) {

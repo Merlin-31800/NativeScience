@@ -1,3 +1,9 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0. Modified by Native Science for DW-001 DOCX integrity.
+import { applyRevisionResolutions } from './revision-xml'
+import { decodeEntities } from './parse-xml-text'
+import { applyPropertyChanges, setDocxProperties, type PropertyChanges } from './doc-properties'
+import { parseRels } from './parse-package'
+import { checkPackage, unsafeRoundtrip, internalTarget } from './package-integrity'
 import JSZip from 'jszip'
 import {
   applyImageWrap,
@@ -44,7 +50,7 @@ import {
   applyThemeFonts,
   buildThemeXml,
 } from './theme'
-import { buildChartPartXml, buildChartWorkbookXlsxBase64, CHART_WORKBOOK_REL_TYPE } from './chart'
+import { colLetter, patchChartWorkbookXlsxBase64, parseChartPartXml, buildChartPartXml, buildChartWorkbookXlsxBase64, CHART_WORKBOOK_REL_TYPE } from './chart'
 import type {
   CommentInfo,
   DocProtection,
@@ -64,7 +70,8 @@ import type {
 import { DATE_MARK, PAGE_MARK, STYLEREF_MARK, TIME_MARK, TOTAL_PAGES_MARK } from './types'
 import { patchParagraphTexts } from './text-patch'
 import { balanceFieldChars } from './field-balance'
-import { mergeStyleXml, type StyleUpsert } from './style-upsert'
+import type { StyleUpsert } from './style-upsert'
+import { mergedStylesXml } from './style-preview'
 import {
   WATERMARK_NS,
   isPictureWatermark,
@@ -74,7 +81,7 @@ import {
   watermarkParagraphXml,
   type Watermark,
 } from './watermark'
-import { escapeXmlAttr, escapeXmlText } from './xml-utils'
+import { attrsOf, findChildren, nameOf, xmlParser, type XNode, escapeXmlAttr, escapeXmlText } from './xml-utils'
 import {
   CUSTOM_PROPERTIES_CONTENT_TYPE,
   CUSTOM_PROPERTIES_PATH,
@@ -112,7 +119,8 @@ export type SaveBlock = (
 }
 
 export interface SaveOptions {
-  /** save timestamp (ISO), written to docProps/core.xml dcterms:modified; default = now */
+  properties?: PropertyChanges
+  /** save timestamp (ISO), written to docProps/core.xml dcterms:modified; omit to preserve metadata */
   savedAt?: string
   /** Zotero document preferences; written as Word-compatible 255-character custom-property chunks */
   zoteroDocumentData?: string
@@ -147,7 +155,7 @@ export interface SaveOptions {
    * reference injected into this section's sectPr (the section becomes independent,
    * earlier sections are unaffected).
    */
-  sectionHf?: Array<{ lastBlockIndex: number; kind: 'header' | 'footer'; hf: HeaderFooter }>
+  sectionHf?: Array<{ lastBlockIndex: number; kind: 'header' | 'footer'; variant?: 'default' | 'first' | 'even'; hf: HeaderFooter }>
   /** "different odd & even pages": set/remove settings.xml w:evenAndOddHeaders */
   evenAndOddHeaders?: boolean
   /**
@@ -258,6 +266,24 @@ const IMAGE_EXT: Record<NewImage['mime'], string> = {
 
 const EMU_PER_PX = 9525
 
+// Chart edits resolve the relationship, read the XLSX, then save. Validate a
+// private copy at save strength once for that sequence. Keep at most one
+// small package, weakly keyed so closing a document releases its copy too.
+type ChartSource = { bytes: Uint8Array; zip: JSZip; chart: string; workbook: string }
+let chartSource = new WeakMap<Uint8Array, ChartSource>()
+
+function checkedChartSource(bytes: Uint8Array): ChartSource | undefined {
+  const source = chartSource.get(bytes)
+  if (!source) return
+  // IPC buffers can be reused or modified in place. Identity alone is unsafe.
+  if (source.bytes.length === bytes.length) {
+    let i = 0
+    while (i < bytes.length && source.bytes[i] === bytes[i]) i++
+    if (i === bytes.length) return source
+  }
+  chartSource.delete(bytes)
+}
+
 /**
  * Given the original docx bytes and a chart part path (e.g.
  * "word/charts/chart1.xml"), returns the zip-relative path of the embedded
@@ -269,24 +295,53 @@ export async function findChartWorkbookPath(
   chartPath: string,
 ): Promise<string | null> {
   try {
-    const zip = await loadDocxZip(docxBytes)
-    // chart path: word/charts/chart1.xml → rels: word/charts/_rels/chart1.xml.rels
-    const dir = chartPath.substring(0, chartPath.lastIndexOf('/'))
-    const file = chartPath.substring(chartPath.lastIndexOf('/') + 1)
-    const relsPath = `${dir}/_rels/${file}.rels`
-    const relsFile = zip.file(relsPath)
-    if (!relsFile) return null
-    const relsXml = await relsFile.async('text')
-    // find Relationship with Type ending in /package
-    const m = relsXml.match(/Type="[^"]*\/package"[^/]*Target="([^"]+)"/)
-    if (!m) return null
-    // Target is relative to dir (word/charts/)
-    const target = m[1]
-    if (target.startsWith('/')) return target.slice(1)
-    return `${dir}/${target}`
+    if (docxBytes.byteLength <= 8 * 1024 * 1024 && docxBytes.buffer instanceof ArrayBuffer) {
+      const bytes = new Uint8Array(docxBytes)
+      let zip: JSZip
+      try {
+        zip = await loadDocxZip(bytes, true)
+      } catch (error) {
+        // Signed or normalized documents can still be read, but must never
+        // supply a cached package to saveDocx.
+        if ((error as { code?: string }).code !== 'UNSAFE_ROUNDTRIP') throw error
+        return await workbookInZip(await loadDocxZip(bytes), chartPath)
+      }
+      const workbook = await workbookInZip(zip, chartPath)
+      if (workbook) {
+        chartSource = new WeakMap()
+        chartSource.set(docxBytes, { bytes, zip, chart: chartPath, workbook })
+      }
+      return workbook
+    }
+    return await workbookInZip(await loadDocxZip(docxBytes), chartPath)
   } catch {
     return null
   }
+}
+
+function externalDataId(xml: string): string | undefined {
+  const chart = (xmlParser.parse(xml) as XNode[]).find(n => nameOf(n) === 'c:chartSpace')
+  const links = chart ? findChildren(chart, 'c:externalData') : []
+  return links.length === 1 ? attrsOf(links[0])['r:id'] : undefined
+}
+
+async function workbookInZip(
+  zip: JSZip,
+  chartPath: string,
+  externalId?: string,
+): Promise<string | null> {
+  // chart path: word/charts/chart1.xml → rels: word/charts/_rels/chart1.xml.rels
+  const dir = chartPath.substring(0, chartPath.lastIndexOf('/'))
+  const file = chartPath.substring(chartPath.lastIndexOf('/') + 1)
+  const relsPath = `${dir}/_rels/${file}.rels`
+  const id = externalId ?? externalDataId((await zip.file(chartPath)?.async('string')) ?? '')
+  const rels = await parseRels(zip, relsPath)
+  const packages = [...rels.values()].filter(
+    rel => rel.type.endsWith('/package') && rel.targetMode !== 'External',
+  )
+  if (packages.length !== 1 || !id || rels.get(id) !== packages[0]) return null
+  const path = internalTarget(chartPath, packages[0].target)
+  return (zip.file(path) ?? zip.file(decodeURIComponent(path)))?.name ?? null
 }
 
 /**
@@ -298,7 +353,8 @@ export async function readDocxPartBase64(
   path: string,
 ): Promise<string | null> {
   try {
-    const zip = await loadDocxZip(docxBytes)
+    const source = checkedChartSource(docxBytes)
+    const zip = source?.workbook === path ? source.zip : await loadDocxZip(docxBytes)
     const file = zip.file(path)
     if (!file) return null
     const bytes = await file.async('uint8array')
@@ -387,11 +443,76 @@ export async function saveDocx(
     options.themeColors === undefined &&
     (options.partXml === undefined || Object.keys(options.partXml).length === 0) &&
     (options.partBinary === undefined || Object.keys(options.partBinary).length === 0)
-  if (isUnchanged && !scrubPersonalInfo) return originalBytes
-
-  const zip = await loadDocxZip(originalBytes)
+  // The save plan may have crossed IPC. A no-op must not return unchecked
+  // bytes after a caller replaced or truncated the input buffer.
+  const unchanged = isUnchanged && !scrubPersonalInfo
+  if (unchanged && options.properties !== undefined) {
+    return setDocxProperties(originalBytes, options.properties)
+  }
+  const source = options.partXml && options.partBinary ? checkedChartSource(originalBytes) : undefined
+  if (source) chartSource.delete(originalBytes)
+  const zip = source && options.partXml?.[source.chart] && options.partBinary?.[source.workbook]
+    ? source.zip
+    : await loadDocxZip(originalBytes, !unchanged)
+  if (unchanged) return originalBytes
   assertZipWithinLimits(zip)
   const docPath = (await resolveMainDocumentPath(zip)) ?? 'word/document.xml'
+
+  // A partial IPC payload must not detach edited values from their workbook.
+  // The ZIP is authoritative even when the caller omits its parsed chart map.
+  const checkedBooks = new Set<string>()
+  for (const [path,xml] of Object.entries(options.partXml ?? {})) {
+    if (/\.xlsx$/i.test(path)) unsafeRoundtrip('嵌入工作簿不能作为 XML 改写')
+    const original = await zip.file(path)?.async('string')
+    if (!original || original === xml || !/<c:externalData\b/.test(original)) continue
+    const externalId = externalDataId(original)
+    if (!externalId || externalId !== externalDataId(xml))
+      unsafeRoundtrip('图表编辑不能改变工作簿引用')
+    const drawingData = (s: string) => s.match(/<c:ser\b[^>]*>[\s\S]*?<\/c:ser>/g)?.join('')
+    if (drawingData(original) === drawingData(xml)) {
+      const workbook = await workbookInZip(zip, path, externalId)
+      if (workbook && options.partBinary?.[workbook] &&
+          options.partBinary[workbook] !== await zip.file(workbook)?.async('base64'))
+        unsafeRoundtrip('仅修改图表标题不能更改工作表')
+      continue
+    }
+    const workbook = await workbookInZip(zip, path, externalId)
+    if (!workbook || !options.partBinary?.[workbook])
+      unsafeRoundtrip('图表缓存与嵌入工作簿必须同时更新')
+    const display = parseChartPartXml(xml, path)
+    const source = await zip.file(workbook)?.async('base64')
+    if (!display || !source)
+      unsafeRoundtrip('无法确认工作簿数据范围')
+    // The workbook patcher speaks the standard Sheet1 layout only. Binding
+    // any other chart formula to these coordinates would edit unrelated cells.
+    const end = display.categories.length + 1
+    const formulas = (part: string) =>
+      Array.from(part.matchAll(/<c:f>([^<]*)<\/c:f>/g), m => m[1].replace(/'/g, ''))
+    const expected = display.series.flatMap((_, i) => {
+      const col = '$' + colLetter(i)
+      return ['Sheet1!' + col + '$1', 'Sheet1!$A$2:$A$' + end, 'Sheet1!' + col + '$2:' + col + '$' + end]
+    })
+    if ([original, xml].some(part => JSON.stringify(formulas(part)) !== JSON.stringify(expected)))
+      unsafeRoundtrip('图表引用超出可验证的工作表范围')
+    // Never turn a stale chart cache into an edit of a neighbouring cell.
+    const prior = parseChartPartXml(original, path)
+    if (!prior) unsafeRoundtrip('原图表缓存与工作簿数据不一致')
+    const rebuilt = await patchChartWorkbookXlsxBase64(
+      source,
+      display.categories,
+      display.series.map((s, i) => ({ name: s.name ?? 'Series' + (i + 1), values: s.values })),
+      prior,
+    )
+    if (!rebuilt || rebuilt !== options.partBinary[workbook])
+      unsafeRoundtrip('图表缓存与工作簿数据不一致')
+    checkedBooks.add(workbook)
+  }
+  for (const [path, data] of Object.entries(options.partBinary ?? {})) {
+    if (checkedBooks.has(path)) continue
+    if (/\.(xlsx|xml|rels)$/i.test(path) && data !== await zip.file(path)?.async('base64')) {
+      unsafeRoundtrip('二进制部件未经图表与工作簿配对校验')
+    }
+  }
 
   const customPropertiesEntry = zip.file(CUSTOM_PROPERTIES_PATH)
   const shouldWriteZoteroData =
@@ -537,6 +658,28 @@ export async function saveDocx(
       ? applyImageWrap(xml, image.wrap, image.posOffsetEmu, undefined, image.zOrder)
       : xml
   }
+  // Cell pictures travel through generated table XML. Reuse the regular image
+  // allocator so repeated bytes share one part and each drawing gets its own id.
+  let originalDrawingIds: Set<number> | undefined
+  const resolveCellPictures = (table: string): string => {
+    if (!table.includes('<dw001-cell-picture')) return table
+    if (documentXml.includes('<dw001-cell-picture') || !table.includes('<w:tbl'))
+      unsafeRoundtrip('Unexpected cell picture token')
+    originalDrawingIds ??= new Set(Array.from(
+      documentXml.matchAll(/<wp:docPr\b[^>]*\bid=["'](\d+)["']/g), m => Number(m[1]),
+    ))
+    const ids = originalDrawingIds
+    const resolved = table.replace(
+      /<dw001-cell-picture w="(\d+)" h="(\d+)" src="data:(image\/(?:png|jpeg|gif));base64,([A-Za-z0-9+/]+={0,2})"\/>/g,
+      (_, w, h, mime, base64) => {
+        while (ids.has(9000 + docPrSeq + 1)) docPrSeq++
+        const para = embedImage({ widthPx: Number(w), heightPx: Number(h), mime, base64 })
+        return para.slice(para.indexOf('<w:drawing>'), para.lastIndexOf('</w:r>'))
+      },
+    )
+    if (resolved.includes('<dw001-cell-picture')) unsafeRoundtrip('Invalid cell picture token')
+    return resolved
+  }
   /** the pictures' runs collected into the first picture's holder paragraph */
   const embedImages = (images: NewImage[]): string => {
     const paras = images.map(embedImage)
@@ -564,6 +707,8 @@ export async function saveDocx(
     let n = 1
     while (
       zip.file(`word/charts/chart${n}.xml`) ||
+      zip.file(`word/charts/embeddings/workbook${n}.xlsx`) ||
+      zip.file(`word/charts/_rels/chart${n}.xml.rels`) ||
       newChartParts.some((p) => p.path === `word/charts/chart${n}.xml`)
     ) {
       n++
@@ -714,6 +859,12 @@ export async function saveDocx(
     if (relsChanged) hfRelsOut.set(relsPath, relsXml)
     return xml
   }
+  const verifyHf = (hf: HeaderFooter, id: string | undefined) => {
+    if (!hf.revisionsResolved?.length) return
+    const source = id && parsed.hfParts?.[id]?.paras[0]?.reviewSource
+    if (!source || !hf.paras?.length || hf.paras.some(p => p.reviewSource !== source))
+      unsafeRoundtrip('页眉页脚修订来自其他区域或旧会话')
+  }
   const planHeaderFooter = async (
     kind: 'header' | 'footer',
     hf: HeaderFooter | undefined,
@@ -730,6 +881,7 @@ export async function saveDocx(
         ? (refs.find((r) => r.includes('w:type="odd"')) ?? refs.find((r) => !/w:type="/.test(r)))
         : undefined)
     const rId = existing ? /r:id="([^"]+)"/.exec(existing)?.[1] : undefined
+    verifyHf(hf, rId)
     const target = rId ? relTargets.get(rId) : undefined
     if (target) {
       const path = target.startsWith('/') ? target.slice(1) : `word/${target}`
@@ -793,11 +945,13 @@ export async function saveDocx(
     const sectPr =
       block?.originalXml?.match(/<w:sectPr[^>]*\/>|<w:sectPr[\s\S]*?<\/w:sectPr>/)?.[0] ?? ''
     const refs = sectPr.match(new RegExp(`<w:${edit.kind}Reference[^>]*/>`, 'g')) ?? []
+    const variant = edit.variant ?? 'default'
     const existing =
-      refs.find((r) => r.includes('w:type="default"')) ??
-      refs.find((r) => r.includes('w:type="odd"')) ??
-      refs.find((r) => !/w:type="/.test(r))
+      refs.find((r) => r.includes('w:type="'+variant+'"')) ??
+      (variant === 'default' ? refs.find((r) => r.includes('w:type="odd"')) ??
+        refs.find((r) => !/w:type="/.test(r)) : undefined)
     const rId = existing ? /r:id="([^"]+)"/.exec(existing)?.[1] : undefined
+    verifyHf(edit.hf, rId)
     const target = rId ? relTargets.get(rId) : undefined
     if (target) {
       const path = target.startsWith('/') ? target.slice(1) : `word/${target}`
@@ -820,11 +974,17 @@ export async function saveDocx(
         `<Override PartName="/word/${filename}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${edit.kind}+xml"/>`,
       )
       const tags = sectionRefTags.get(edit.lastBlockIndex) ?? []
-      tags.push(`<w:${edit.kind}Reference w:type="default" r:id="${newRId}"/>`)
+      tags.push(`<w:${edit.kind}Reference w:type="${variant}" r:id="${newRId}"/>`)
       sectionRefTags.set(edit.lastBlockIndex, tags)
     }
   }
 
+  // Two sections may own the same relationship. Never choose one of two
+  // conflicting decisions by incidental array order.
+  for (const part of hfParts) {
+    if (hfParts.some(other => other.path === part.path && other.xml !== part.xml))
+      unsafeRoundtrip('共享页眉页脚收到冲突决定')
+  }
   // ---- numbering: append numbering definitions (create the part from the blank
   // template when missing) ----
   const numberingPath = 'word/numbering.xml'
@@ -884,22 +1044,7 @@ export async function saveDocx(
   const stylesPath = 'word/styles.xml'
   let stylesXmlOut: string | null = null
   if ((options.styleUpserts?.length ?? 0) > 0) {
-    const file = zip.file(stylesPath)
-    let xml = file
-      ? await file.async('string')
-      : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' +
-        '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:styles>'
-    for (const up of options.styleUpserts ?? []) {
-      const existing = new RegExp(
-        `<w:style [^>]*w:styleId="${up.styleId.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}"[\\s\\S]*?</w:style>`,
-      )
-      const match = existing.exec(xml)
-      const styleXml = mergeStyleXml(match?.[0] ?? null, up)
-      xml = match
-        ? xml.replace(existing, () => styleXml)
-        : xml.replace('</w:styles>', `${styleXml}</w:styles>`)
-    }
-    stylesXmlOut = xml
+    stylesXmlOut = await mergedStylesXml(zip, stylesPath, options.styleUpserts ?? [])
   }
 
   // ---- comments: regenerate word/comments.xml from the full desired list ----
@@ -961,6 +1106,16 @@ export async function saveDocx(
   const notesParts: Array<{ path: string; xml: string; isNew: boolean; kind: NoteKind }> = []
   const planNotes = async (kind: NoteKind, notes: NoteInfo[] | undefined) => {
     if (!notes) return
+    const sourceNotes = kind === 'footnote' ? parsed.footnotes : parsed.endnotes
+    // The renderer has one notesDirty flag and submits both lists. An edit
+    // in one story must not regenerate (or create) its unmodified sibling.
+    if (!notes.some(n => n.revisionsResolved?.length) &&
+        JSON.stringify(notes) === JSON.stringify(sourceNotes)) return
+    const sources = new Map(sourceNotes.map(n => [n.id,n.reviewSource]))
+    for (const note of notes) {
+      if (note.revisionsResolved?.length && (!note.reviewSource || sources.get(note.id) !== note.reviewSource))
+        unsafeRoundtrip('注释修订来自其他区域或旧会话')
+    }
     const path = NOTE_PART_PATH[kind]
     const file = zip.file(path)
     const originalXml = file ? await file.async('string') : null
@@ -1032,6 +1187,10 @@ export async function saveDocx(
     }
   }
 
+  // Aligned edits keep whitespace, comments and other inter-element bytes.
+  const aligned = finalBlocks.length === visibleOriginalOrder.length &&
+    finalBlocks.every((fb,i) => (fb.kind === 'original' || fb.kind === 'xml') &&
+      fb.docxIndex === visibleOriginalOrder[i]) && elements.length === parsed.blocks.length
   const parts: string[] = []
   for (let i = 0; i < finalBlocks.length; i++) {
     const fb = finalBlocks[i]
@@ -1044,12 +1203,13 @@ export async function saveDocx(
       fbDocxIndex = fb.docxIndex
     } else if (fb.kind === 'generated') {
       xml = generateParagraphXml(fb.block, genCtx)
+      if (xml.includes('<dw001-cell-picture')) unsafeRoundtrip('Cell picture moved outside its table')
       // If the original paragraph was inside a w:sdt shell, re-wrap it
       if (fb.block.sdtShell) {
         xml = fb.block.sdtShell.openXml + xml + fb.block.sdtShell.closeXml
       }
     } else if (fb.kind === 'xml') {
-      xml = fb.xml
+      xml = resolveCellPictures(fb.xml)
       fbDocxIndex = fb.docxIndex
       if (fb.replaceImage) xml = retargetImageBlip(xml, embedImageMedia(fb.replaceImage))
     } else if (fb.kind === 'chart') {
@@ -1107,10 +1267,13 @@ export async function saveDocx(
     }
   }
 
-  let newDocumentXml =
-    documentXml.slice(0, bodyInnerStart) +
-    balanceFieldChars(parts.join('')) +
-    documentXml.slice(bodyInnerEnd)
+  if (aligned && parts.length === elements.length) {
+    for (let i = 1; i < parts.length; i++)
+      parts[i] = documentXml.slice(elements[i-1].end, elements[i].start) + parts[i]
+  }
+  const body = parts.join('')
+  if (balanceFieldChars(body) !== body) unsafeRoundtrip('域的起止标记不完整')
+  let newDocumentXml = documentXml.slice(0, bodyInnerStart) + body + documentXml.slice(bodyInnerEnd)
 
   // every ref-less body sectPr picks up the new header/footer references
   // (the trailing sectPr already received them above and is skipped by the
@@ -1131,7 +1294,11 @@ export async function saveDocx(
 
   // editor-generated formulas need the math namespace on the document root;
   // docx produced by non-Word generators may not declare it
-  if (newDocumentXml.includes('<m:') && !/<w:document[^>]*xmlns:m=/.test(newDocumentXml)) {
+  // A formula can declare its namespace locally. Preserve the original root
+  // when only chart parts or unrelated text changed.
+  if (newDocumentXml.includes('<m:') && !/<w:document[^>]*xmlns:m=/.test(newDocumentXml) &&
+      finalBlocks.some(b => b.kind === 'xml' ? b.xml.includes('<m:') &&
+        !b.xml.includes('xmlns:m=') : b.kind === 'generated' && b.block.runs.some(r => r.math))) {
     newDocumentXml = newDocumentXml.replace(
       /<w:document /,
       '<w:document xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" ',
@@ -1294,7 +1461,7 @@ export async function saveDocx(
   }
 
   const coreEntry = zip.file(CORE_PROPS_PATH)
-  const coreXmlOut = coreEntry
+  const coreXmlOut = coreEntry && options.savedAt
     ? patchCoreProps(await coreEntry.async('string'), options.savedAt)
     : null
 
@@ -1402,8 +1569,19 @@ export async function saveDocx(
   if (customPropertiesIsNew && customPropertiesXml !== null) {
     out.file(CUSTOM_PROPERTIES_PATH, customPropertiesXml)
   }
-  await cleanupDocxOwnedResources(out, docPath)
+  await cleanupDocxOwnedResources(out, docPath, documentXml)
+  if (options.properties !== undefined) await applyPropertyChanges(out, options.properties)
   if (scrubPersonalInfo) await scrubPersonalMetadata(out)
+  // JSZip creates parent directory entries implicitly for file(). Do not
+  // introduce unrelated names in an existing package.
+  for (const [path,file] of Object.entries(out.files)) {
+    if (file.dir && !zip.files[path]) delete out.files[path]
+  }
+  try {
+    await checkPackage(out, true)
+  } catch {
+    unsafeRoundtrip('生成的 XML、部件或关系不完整')
+  }
   return out.generateAsync({
     type: 'uint8array',
     compression: 'DEFLATE',
@@ -1471,6 +1649,23 @@ function headerFooterPartXml(
   watermarkXml: string | undefined = undefined,
   originalXml: string | null = null,
 ): string {
+  if (hf.revisionsResolved?.length || hf.keepContent) {
+    if (!originalXml) unsafeRoundtrip('页眉页脚原始部件缺失')
+    const replayed = applyRevisionResolutions(originalXml, hf.revisionsResolved)
+    // Pending edits must not disappear behind the replay. Fields/tables need
+    // display substitution, so only compare plain paragraph text directly.
+    if (hf.revisionsResolved?.length && hf.paras &&
+        !/<w:(?:fldChar|fldSimple|tab|ptab|br|cr|sym|drawing|pict|tbl|sdt|object|vanish)\b/.test(replayed)) {
+      const exact = [...replayed.matchAll(/<w:(t|delText)(?:\s[^>]*)?>([^<]*)<\/w:\1>/g)]
+        .map(m => decodeEntities(m[2])).join('')
+      const displayed = hf.paras.flatMap(p => p.runs).map(r => r.text).join('')
+      if (displayed.trim() !== exact.trim()) unsafeRoundtrip('页眉页脚文字与修订结果不一致')
+    }
+    if (hf.revisionsResolved?.length && hf.keepContent === false)
+      unsafeRoundtrip('请先保存页眉页脚的修订决定再继续改文')
+    if (watermarkXml === undefined) return replayed
+    return patchWatermarkInPart(replayed, watermarkXml) ?? unsafeRoundtrip('水印与修订无法同时保留')
+  }
   const root = kind === 'header' ? 'w:hdr' : 'w:ftr'
   const textRun = (t: string) =>
     t ? `<w:r><w:t xml:space="preserve">${escapeXmlText(t)}</w:t></w:r>` : ''
@@ -1605,6 +1800,57 @@ function headerFooterPartXml(
       const children = splitXmlChildren(originalXml.slice(openIdx + open.length, closeIdx))
       const isProtectedPara = (xml: string) =>
         /<w:drawing[\s>]|<w:pict[\s>]|<w:object[\s>]/.test(xml)
+      // Text and a logo/watermark may share one paragraph. Keeping that entire
+      // paragraph after injecting its edited text would duplicate the old text.
+      // Preserve the paragraph and its leading/trailing drawing runs in place.
+      if (
+        watermarkXml === undefined &&
+        children.length === 1 &&
+        children[0].name === 'w:p' &&
+        isProtectedPara(children[0].xml) &&
+        hf.paras?.length === 1 &&
+        !hf.paras[0].cells
+      ) {
+        const para = children[0].xml
+        const start = /^<w:p(?:\s[^>]*)?>/.exec(para)?.[0]
+        const replacement = splitXmlChildren(content)
+        if (start && replacement.length === 1 && replacement[0].name === 'w:p') {
+          const oldRuns = splitXmlChildren(para.slice(start.length, -'</w:p>'.length))
+          const fresh = splitXmlChildren(content.slice('<w:p>'.length, -'</w:p>'.length))
+          const picture = (xml: string) =>
+            isProtectedPara(xml) && !/<w:(?:t|fldChar|instrText|tab|br)\b/.test(xml)
+          const text = oldRuns.filter((c) => c.name === 'w:r' && !picture(c.xml))
+          const first = oldRuns.indexOf(text[0])
+          const last = oldRuns.indexOf(text[text.length - 1])
+          if (
+            first >= 0 &&
+            text.length === last - first + 1 &&
+            text.every(
+              (c) => !isProtectedPara(c.xml) && /<w:(?:t|fldChar|instrText|tab|br)\b/.test(c.xml),
+            ) &&
+            text.every(
+              (c) =>
+                !/<w:instrText\b/.test(c.xml) ||
+                /<w:instrText[^>]*>\s*(?:PAGE|NUMPAGES)\s*<\/w:instrText>/.test(c.xml),
+            ) &&
+            oldRuns.every((c) => c.name === 'w:r' || c.name === 'w:pPr')
+          ) {
+            const oldPr = oldRuns.find((c) => c.name === 'w:pPr')?.xml ?? '<w:pPr/>'
+            const props = mergePPrFormat(oldPr, hf.paras[0])
+            const runsXml = (runs: typeof oldRuns) =>
+              runs
+                .filter((c) => c.name === 'w:r')
+                .map((c) => c.xml)
+                .join('')
+            const merged =
+              props +
+              runsXml(oldRuns.slice(0, first)) +
+              runsXml(fresh) +
+              runsXml(oldRuns.slice(last + 1))
+            return originalXml.replace(para, () => start + merged + '</w:p>')
+          }
+        }
+      }
       const isTextPara = (c: { name: string; xml: string }) =>
         c.name === 'w:p' && !isWatermarkChild(c) && !isProtectedPara(c.xml)
       if (children.some((c) => !isTextPara(c))) {

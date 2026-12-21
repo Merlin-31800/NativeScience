@@ -25,6 +25,7 @@ vi.mock("../apps/mobile/node_modules/react-native/index.js", () => ({
   }),
 }));
 // Native-only material and font imports are unrelated to touch dispatch.
+vi.mock("../apps/mobile/node_modules/react-native-svg",()=>({default:()=>null,Path:()=>null}));
 vi.mock("../apps/mobile/src/Glass", () => ({
   Glass: rn.View,
   GlassBackdrop: rn.View,
@@ -173,11 +174,12 @@ it("keeps composer and drawer search focused during layout-induced history scrol
     '[data-testid="conversation-history"]',
   )!;
   const field = document.querySelector("textarea")!;
-  const search = document.querySelector<HTMLInputElement>(
-    '[aria-label="搜索会话"]',
-  )!;
-  for (const target of [field, search]) {
-    if (target === search) act(() => ref.current!.show("left"));
+  for (const panel of ["center","left"]) {
+    if(panel==="left"){
+      act(()=>ref.current!.show("left"));
+      act(()=>[...document.querySelectorAll<HTMLElement>('[role="button"]')].find(el=>el.textContent==="搜索")!.click());
+    }
+    const target=panel==="left"?document.querySelector<HTMLInputElement>('[aria-label="搜索会话"]')!:field;
     act(() => target.focus());
     expect(document.activeElement).toBe(target);
     act(() => {

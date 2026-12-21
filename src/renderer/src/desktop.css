@@ -212,26 +212,25 @@
 .ns-tabbar > div:first-child { scrollbar-width: none }
 .ns-tabbar [data-kind] { height: 28px; background: transparent; box-shadow: none; border: 0; font-size: 13px; font-weight: 400 }
 .ns-tabbar [data-selected=true] { color: var(--ns-ink); background: var(--ns-hover); font-weight:500 }
-[data-pane-tabs="1"] .ns-tabbar [data-kind=chat] { background: none; max-width: 65% !important; margin-left: 3px; font-weight: 600 }
-[data-pane-tabs="1"] .ns-tabbar [data-kind=chat] > span > svg { display: none }
-[data-pane-tabs="1"] .ns-tabbar [data-kind=chat] > button:not(.ns-chat-menu) { opacity: 0 }
+[data-pane-tabs="1"] .ns-tabbar:not(.ns-side-tabs) [data-kind=chat] { background: none; max-width: 65% !important; margin-left: 3px; font-weight: 600 }
+[data-pane-tabs="1"] .ns-tabbar:not(.ns-side-tabs) [data-kind=chat] > span > svg { display: none }
+[data-pane-tabs="1"] .ns-tabbar:not(.ns-side-tabs) [data-kind=chat] > button:not(.ns-chat-menu) { opacity: 0 }
 .ns-chat-menu { height:22px; display:grid; place-items:center; border-radius:5px; padding-inline:1px }
 .ns-chat-menu:hover { background:var(--ns-hover) }
-[data-pane-tabs="1"] .ns-tabbar [data-kind=chat]:is(:hover,:focus-within) > button { opacity: 1 }
+[data-pane-tabs="1"] .ns-tabbar:not(.ns-side-tabs) [data-kind=chat]:is(:hover,:focus-within) > button { opacity: 1 }
 .ns-tab-tools { gap: 5px; padding-inline: 6px; color: var(--ns-ink) }
 .ns-tab-tools > button, .ns-tab-tools > .relative > button { color: inherit; padding: 7px; border-radius: 8px }
 .ns-tab-tools > button:is([data-testid^=split-],[data-testid=new-chat-tab]) { order:-1; opacity:0 }
 .ns-tabbar:is(:hover,:focus-within) .ns-tab-tools > button { opacity:1 }
 @container (max-width: 450px) {
   .ns-tab-tools > button:is([data-testid=new-chat-tab],[data-testid^=split-]) { display:none }
-  [data-pane-tabs="1"] .ns-tabbar [data-kind=chat] { max-width: calc(100% - 6px) !important; padding-right: 0 }
-  [data-pane-tabs="1"] .ns-tabbar [data-kind=chat] > button:not(.ns-chat-menu) { width: 0; padding: 0; margin-left: -6px }
-  [data-pane-tabs="1"] .ns-tabbar [data-kind=chat]:is(:hover,:focus-within) > button:not(.ns-chat-menu) { width: 18px; margin-left: 0 }
+  [data-pane-tabs="1"] .ns-tabbar:not(.ns-side-tabs) [data-kind=chat] { max-width: calc(100% - 6px) !important; padding-right: 0 }
+  [data-pane-tabs="1"] .ns-tabbar:not(.ns-side-tabs) [data-kind=chat] > button:not(.ns-chat-menu) { width: 0; padding: 0; margin-left: -6px }
+  [data-pane-tabs="1"] .ns-tabbar:not(.ns-side-tabs) [data-kind=chat]:is(:hover,:focus-within) > button:not(.ns-chat-menu) { width: 18px; margin-left: 0 }
 
 }
 .ns-surface[data-split=true] .ns-tabbar { box-shadow: 0 1px var(--ns-rule) }
 .ns-surface[data-split=true] .ns-tab-tools { padding-right:0 }
-.ns-surface[data-split=true] [data-testid=desktop-right] { display:none }
 .ns-settings { top: 36px; background: var(--ns-glass) }
 .ns-settings > div:first-child { width: min(260px, 24vw); background: none; border: 0 }
 .ns-settings > div:first-child > div:first-child { min-height: 0 }

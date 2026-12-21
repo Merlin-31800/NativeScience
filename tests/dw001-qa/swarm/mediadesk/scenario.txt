@@ -1,0 +1,98 @@
+// Use the desktop runner's user-like clicks. Supply a synthetic clipboard payload
+// directly to the paste event so that the test never reads the system clipboard.
+await click('button.ai-entry')
+const start = '.dw-writing-start'
+await click('.ai-composer textarea')
+await key('Tab',['shift'])
+await key('Home')
+await key('Down')
+assert.equal(await read("document.querySelector('.ai-composer select').value"), 'ask')
+await click('.ai-composer textarea')
+await key('a',['control'])
+await wc.insertText('这张图是什么颜色？')
+await wait(100)
+assert.equal(await read("document.querySelector('.dw-writing-start').disabled"), false)
+const choices=await read("Array.from(document.querySelector('.ai-composer select').options, o=>o.value)")
+assert(!choices.includes('analyze_media'))
+const pasted=await read(`(()=>{
+  const dt=new DataTransfer()
+  const bytes=Uint8Array.from(atob('__PNG__'),c=>c.charCodeAt(0))
+  dt.items.add(new File([bytes],'blue-local.png',{type:'image/png'}))
+  const e=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt})
+  document.querySelector('.ai-composer textarea').dispatchEvent(e)
+  return e.defaultPrevented
+})()`)
+assert(pasted)
+await wait(220)
+const view=await read(`(async ()=>{
+ const img=document.querySelector('.ai-attachment-thumb img')
+ await img.decode()
+ const canvas=document.createElement('canvas')
+ const ctx=canvas.getContext('2d')
+ ctx.drawImage(img,0,0)
+ const btn=document.querySelector('.dw-writing-start')
+ return {title:btn.title,disabled:btn.disabled,name:img.alt,blob:img.src.startsWith('blob:'),
+  pixel:[...ctx.getImageData(0,0,1,1).data],
+  attachments:document.querySelectorAll('.ai-attachment-thumb').length,
+  notice:document.querySelector('.ai-input-box [role=status]').innerText}
+})()`)
+assert.equal(view.name,'blue-local.png')
+assert(view.disabled&&view.blob)
+assert.match(view.notice,/图片仅本地预览|Local previews only/i)
+assert.equal(view.attachments,1)
+assert.deepEqual(view.pixel,[0,0,255,255])
+await shot('preview-only')
+await record('disabled')
+await click('.ai-attachment-thumb-remove')
+assert.equal(await read("document.querySelectorAll('.ai-attachment-thumb').length"),0)
+assert.equal(await read("document.querySelector('.dw-writing-start').disabled"),false)
+await click(start)
+const dialog=(await record('text-preview')).dialog
+assert(dialog.includes('这张图是什么颜色？')&&dialog.includes(selected.dom))
+assert(!/blue-local|blob:|base64|data:image/.test(dialog))
+await shot('text-only-consent')
+await click('dialog .ai-ask-cancel')
+assert.equal(await read("document.querySelectorAll('dialog[open]').length"),0)
+await record('cancelled')
+await click('.ai-panel-header button')
+await wait(200)
+// Closing the side pane re-fits the paper. Scroll the real target into
+// the editor viewport before hit testing instead of clicking the ribbon.
+await read(`(async()=>{
+  const imgs=[...document.querySelectorAll('[data-word-host] .ProseMirror img')].filter(im=>im.naturalWidth===16)
+  await document.fonts.ready
+  imgs[1].scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
+  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+})()`)
+const hit=await read(`(()=>{
+ const imgs=[...document.querySelectorAll('[data-word-host] .ProseMirror img')].filter(im=>im.naturalWidth===16)
+ const im=imgs[1]
+ if(imgs.length!==2) return {count:imgs.length}
+ const r=im.getBoundingClientRect()
+ const canvas=document.createElement('canvas')
+ const ctx=canvas.getContext('2d')
+ ctx.drawImage(im,0,0)
+ const target=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
+ return {onImage:target===im,target:target?.className,tag:target?.tagName,x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2),pixel:[...ctx.getImageData(0,0,1,1).data]}
+})()`)
+assert(hit.onImage, JSON.stringify(hit))
+assert.deepEqual(hit.pixel,[0,0,255,255],JSON.stringify(hit))
+for(const type of ['mouseDown','mouseUp'])wc.sendInputEvent({type,x:hit.x,y:hit.y,button:'left',clickCount:1})
+await wait(340)
+await shot('selected-blue')
+const image=await read(`(()=>{
+ const selection=window.__aidocs.editor.state.selection
+ const imgs=[...document.querySelectorAll('[data-word-host] .ProseMirror img')].filter(im=>im.naturalWidth===16)
+ return {kind:selection.node?.type.name,second:selection.node?.attrs.dataUrl===imgs[1].src,
+   mode:document.querySelector('.ai-composer select')?.value,
+   dialog:!!document.querySelector('dialog[open]')}
+})()`)
+assert.equal(image.kind,'docInlineImage',JSON.stringify({hit,image}))
+assert(image.second&&!image.dialog)
+await record('single-picture')
+for(const state of trace){
+  assert(!state.dirty&&!state.undo&&!state.redo)
+  assert.equal(state.text,selected.text)
+  assert.equal(state.hash,selected.hash)
+}
+return {choices,view,dialog,trace,image}

@@ -26,6 +26,19 @@ export const LINE_PRSTS = new Set([
   'curvedConnector4',
 ])
 
+// Adapted from GenOffice Docs 0688a850, Apache-2.0. Copyright 2026 Mainfunc, Inc.
+/** a:xfrm flipH / flipV onto a display box */
+export function applyXfrmFlips(
+  box: { flipH?: boolean; flipV?: boolean },
+  xfrmAttrs: Record<string, string>,
+): void {
+  if (xfrmAttrs['flipH'] === '1' || xfrmAttrs['flipH'] === 'true') box.flipH = true
+  if (xfrmAttrs['flipV'] === '1' || xfrmAttrs['flipV'] === 'true') box.flipV = true
+}
+
+/** the box a level or vertical line takes across its stroke */
+export const LINE_BAND_PX = 12
+
 /** wps line shape → display-only line box (synthetic prst carries the arrow ends) */
 export function lineBoxOf(shape: XNode, theme?: ThemeColors | null): TextboxDisplay | null {
   const spPr = findChild(shape, 'wps:spPr')
@@ -63,21 +76,30 @@ export function lineBoxOf(shape: XNode, theme?: ThemeColors | null): TextboxDisp
   const cy = ext ? parseInt(attrsOf(ext)['cy'] ?? '', 10) : NaN
   if (Number.isFinite(cx) && cx > 0) box.widthPx = Math.round(cx / EMU_PER_PX)
   const straight = box.prst === 'line' || box.prst === 'lineArrow' || box.prst === 'lineArrowDouble'
+  const vertical = straight && cx === 0 && Number.isFinite(cy) && cy > 0
   // flips apply at any height: Word's horizontal lines carry cy="0", and a
   // flipH there still reverses which tip holds the arrow
-  if (straight) {
-    if (xfrmAttrs['flipH'] === '1' || xfrmAttrs['flipH'] === 'true') box.flipH = true
-    if (xfrmAttrs['flipV'] === '1' || xfrmAttrs['flipV'] === 'true') box.flipV = true
-  }
+  applyXfrmFlips(box, xfrmAttrs)
+  // a:xfrm rot (60000ths of a degree) and a:ln w (EMU) round-trip on lines the
+  // same way they do on text-bearing shapes, so a rotated/resized connector
+  // keeps its transform across save and reload
+  const rot = parseInt(xfrmAttrs['rot'] ?? '', 10)
+  if (Number.isFinite(rot) && rot !== 0) box.rotDeg = Math.round(rot / 60000)
+  const lnW = parseInt(ln ? (attrsOf(ln)['w'] ?? '') : '', 10)
+  if (Number.isFinite(lnW) && lnW > 0)
+    box.borderWidthPx = Math.round((lnW / EMU_PER_PX) * 100) / 100
   if (Number.isFinite(cy) && cy > 0) {
     box.heightPx = Math.round(cy / EMU_PER_PX)
     box.minHeightPx = box.heightPx
     // a real vertical extent means the connector runs corner to corner
     // (≤12 px stays level: our own inserted lines keep a 12 px grab band)
-    if (straight && (box.heightPx > 12 || box.flipH || box.flipV)) box.lineDiag = true
+    if (vertical) {
+      box.lineVert = true
+      box.widthPx = LINE_BAND_PX
+    } else if (straight && (box.heightPx > 12 || box.flipH || box.flipV)) box.lineDiag = true
   } else {
     // zero-height extent = Word's horizontal line; keep a 12 px grab band
-    box.heightPx = 12
+    box.heightPx = LINE_BAND_PX
   }
   // a:headEnd decorates the start point: a head-only arrow renders as the
   // reversed segment so the renderer's single arrowhead lands on the right tip
@@ -187,6 +209,20 @@ export function colorNodeHex(
         .toUpperCase(),
     )
     .join('')
+}
+
+const COLOR_NODE_NAMES = ['a:srgbClr', 'a:schemeClr', 'a:sysClr', 'a:prstClr']
+
+/** a:alpha of a solid fill's color as 0..1; undefined when opaque or absent */
+export function solidFillAlpha(solidFill: XNode | undefined): number | undefined {
+  if (!solidFill) return undefined
+  for (const name of COLOR_NODE_NAMES) {
+    const color = findChild(solidFill, name)
+    if (!color) continue
+    const raw = parseInt(attrsOf(findChild(color, 'a:alpha') ?? {})['val'] ?? '', 10)
+    return Number.isFinite(raw) && raw >= 0 && raw < 100000 ? raw / 100000 : undefined
+  }
+  return undefined
 }
 
 /** anchored-drawing placement of one top-level w:drawing fragment */

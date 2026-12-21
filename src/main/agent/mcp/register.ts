@@ -65,7 +65,6 @@ export function wrapMcpTool(
     parametersJsonSchema: tool.inputSchema,
     isMcp: true,
     mcpInfo: { serverName, toolName: tool.name },
-    mcpAnnotations: { ...annotations },
     // annotation 风险推导（对齐 zcode createMcpToolEntry）
     isReadOnly: () => readOnly,
     isConcurrencySafe: () => readOnly || annotations.idempotentHint === true,

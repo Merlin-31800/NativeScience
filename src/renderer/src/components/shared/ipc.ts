@@ -1,4 +1,9 @@
+import type { DocRef, DocxWritingApi, WritingMenuCommand, WritingReceipt } from '@shared/docxWriting'
+
 export interface OpenFileResult {
+  ref?: DocRef
+  grantId?: string
+  readOnly?: boolean
   path: string
   name: string
   /** raw docx bytes */
@@ -120,6 +125,7 @@ export interface DocsTabInfo {
 
 /** commands dispatched from the native application menu to the renderer */
 export type MenuCommand =
+  | WritingMenuCommand
   | 'new'
   | 'open'
   | 'open-path'
@@ -134,6 +140,7 @@ export type MenuCommand =
   | 'zoom-whole-page'
   | 'toggle-ai'
   | 'toggle-dark'
+  | 'insert-index-tables'
   | 'insert-table'
   | 'insert-image'
   | 'insert-page-break'
@@ -247,6 +254,7 @@ export type McpEditorCommand =
   | 'insert_footnote'
   | 'insert_endnote'
   | 'delete_note'
+  | 'edit_note'
   | 'read_notes'
   | 'insert_chart'
   | 'edit_chart'
@@ -286,6 +294,7 @@ export const MCP_EDITOR_COMMANDS = [
   'insert_footnote',
   'insert_endnote',
   'delete_note',
+  'edit_note',
   'read_notes',
   'insert_chart',
   'edit_chart',
@@ -322,6 +331,8 @@ export interface McpSaveResult {
 }
 
 export interface DesktopApi {
+  readonly docxWriting: DocxWritingApi
+  onWritingReceipt(handler: (receipt: WritingReceipt) => void): () => void
   /** current UI language (persisted by the shell in app-settings.json) */
   getLanguage(): Promise<'zh' | 'en' | 'ja' | 'ko' | 'fr' | 'de' | 'es' | 'th' | 'id' | 'ru' | 'ar'>
   /** language switched from the shell home page */

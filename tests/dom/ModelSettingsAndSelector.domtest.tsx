@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, fireEvent, screen } from '@testing-library/react'
+import { act, render, fireEvent, screen, waitFor } from '@testing-library/react'
 import {
   createDefaultProviders,
   getEnabledModelsGrouped,
@@ -138,21 +138,21 @@ describe('Multi-Provider & Model Systems', () => {
     expect(getByText('GLM-5.3')).toBeDefined()
 
     // Open dropdown
-    fireEvent.click(getByText('GLM-5.3'))
+    await act(async()=>{fireEvent.click(getByText('GLM-5.3'))})
 
     // Provider heading
     expect(getByText('Z.ai Coding Plan 2')).toBeDefined()
     expect(getByText('GLM-5.3-Flash')).toBeDefined()
 
     // Click another model
-    fireEvent.click(getByText('GLM-5.3-Flash'))
-    await vi.waitFor(() => {
+    await act(async()=>{fireEvent.click(getByText('GLM-5.3-Flash'))})
+    await waitFor(() => {
       expect(window.electronAPI.switchModel).toHaveBeenCalledWith('GLM-5.3-Flash', 'custom-zai')
       expect(onModelChange).toHaveBeenCalledWith('GLM-5.3-Flash', 'custom-zai')
     })
   })
 
-  it('ModelSelector disambiguates identical model IDs when currentProviderId is provided', () => {
+  it('ModelSelector disambiguates identical model IDs when currentProviderId is provided', async () => {
     const multiProviders: ModelProvider[] = [
       {
         id: 'provider-a',
@@ -222,10 +222,10 @@ describe('Multi-Provider & Model Systems', () => {
     expect(pingBtn).toBeDefined()
 
     // Trigger test
-    fireEvent.click(pingBtn)
+    await act(async()=>{fireEvent.click(pingBtn)})
 
     // Verify electronAPI called with right params
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(window.electronAPI.testProviderConnectivity).toHaveBeenCalledWith({
         baseURL: 'https://api.deepseek.com',
         apiKey: 'sk-test',
@@ -254,57 +254,26 @@ describe('Multi-Provider & Model Systems', () => {
 
     // Open add provider modal
     const addBtn = await findByText('添加供应商')
-    fireEvent.click(addBtn)
+    await act(async()=>{fireEvent.click(addBtn)})
 
-    // Click Moonshot (Kimi) template
-    const kimiTmpl = await findByText('Moonshot')
-    fireEvent.click(kimiTmpl)
-
-    // Should auto-fill Base URL
-    const urlInput = getByPlaceholderText('https://api.z.ai/api/anthropic') as HTMLInputElement
-    expect(urlInput.value).toBe('https://api.moonshot.cn/v1')
+    const kimi = await findByText('Kimi')
+    await act(async()=>{fireEvent.click(kimi)})
+    expect((getByPlaceholderText('https://api.example.com/v1') as HTMLInputElement).value).toBe('https://api.moonshot.cn/anthropic')
+    expect(screen.getByText('kimi-k3')).toBeDefined()
+    expect(screen.getByRole('switch',{name:'启用供应商'}).getAttribute('aria-checked')).toBe('false')
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'编辑模型配置 kimi-k3'}))})
+    await act(async()=>{fireEvent.click(screen.getByText('高级配置'))})
+    expect(Array.from(document.querySelectorAll('[data-model-reasoning-chip]')).map(el=>el.textContent)).toEqual(['low','high','max'])
+    await act(async()=>{fireEvent.click(screen.getByText('low'))})
+    const field=screen.getByLabelText('编辑推理等级')
+    fireEvent.change(field,{target:{value:'minimal'}})
+    fireEvent.blur(field)
+    await act(async()=>{fireEvent.click(screen.getByText('保存'))})
+    expect(window.electronAPI.saveProviderConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      providers:[expect.objectContaining({models:expect.arrayContaining([expect.objectContaining({id:'kimi-k3',supportedReasoningEfforts:['minimal','high','max']})])})]
+    }))
   })
 
-  it('SettingsModal supports model tag chips click-to-toggle', async () => {
-    const testConfig = {
-      activeModelId: 'deepseek-chat',
-      activeProviderId: 'deepseek',
-      providers: [
-        {
-          id: 'deepseek',
-          name: 'DeepSeek',
-          group: 'preset',
-          enabled: true,
-          baseURL: 'https://api.deepseek.com',
-          apiKey: 'sk-test',
-          apiFormat: 'chat_completions' as const,
-          models: [{ id: 'deepseek-chat', name: 'DeepSeek V3', enabled: true }]
-        }
-      ]
-    }
-    ;(window as any).electronAPI.getProviderConfig = vi.fn().mockResolvedValue(testConfig)
-
-    const { findByText, getByPlaceholderText } = render(
-      <SettingsModal isOpen={true} onClose={() => {}} />
-    )
-
-    // Open add model modal
-    const addModelBtn = await findByText('添加模型')
-    fireEvent.click(addModelBtn)
-
-    // Find tags input and chip
-    const tagsInput = getByPlaceholderText('例如: 1M, 思考, 视觉') as HTMLInputElement
-    expect(tagsInput.value).toBe('1M')
-
-    // Click '思考' chip
-    const thinkingChip = await findByText('思考')
-    fireEvent.click(thinkingChip)
-    expect(tagsInput.value).toContain('思考')
-
-    // Click '思考' chip again to remove
-    fireEvent.click(thinkingChip)
-    expect(tagsInput.value).not.toContain('思考')
-  })
   // 「只显示真实模型」:下拉按校验结果过滤,而不是把配置里写着的一律当成可用。
   // 实测背景:deepseek-v4.1-flash 被供应商 400 拒绝(不存在的模型名),
   // 而 deepseek-v4.1-flash-expires-on-0910 是可用别名(不在 /models 列表里)。
@@ -375,9 +344,10 @@ describe('Multi-Provider & Model Systems', () => {
         providers={providers}
       />
     )
-    fireEvent.click(getByText('deepseek-v4.1-flash-expires-on-0910'))
+    await act(async()=>{fireEvent.click(getByText('deepseek-v4.1-flash-expires-on-0910'))})
 
-    await vi.waitFor(() => expect(queryByText('Anthropic')).toBeNull())
+    await waitFor(() => expect(queryByText('deepseek-v4.1-flash')).toBeNull())
+    expect(queryByText('Anthropic')).toBeNull()
     expect(queryByText('Ollama (Local)')).toBeNull()
     expect(queryByText('deepseek-v4.1-flash')).toBeNull()
     expect(getAllByText('deepseek-v4.1-flash-expires-on-0910').length).toBeGreaterThan(0)
@@ -386,7 +356,7 @@ describe('Multi-Provider & Model Systems', () => {
     expect(queryByText('重新校验')).toBeNull()
   })
 
-  it('无可用性校验能力时(远端/网页端)退化为乐观渲染,不隐藏任何模型', async () => {
+  it('无校验能力时也不显示无密钥的云端模型', async () => {
     const providers: ModelProvider[] = [
       {
         id: 'anthropic',
@@ -399,14 +369,13 @@ describe('Multi-Provider & Model Systems', () => {
       }
     ]
 
-    const { getByText, getAllByText, queryByText } = render(
+    const { getByText, queryByText } = render(
       <ModelSelector currentModelId="" onModelChange={vi.fn()} providers={providers} />
     )
-    fireEvent.click(getByText('Claude Sonnet 3.5'))
-
-    expect(getByText('Anthropic')).toBeDefined()
-    expect(getAllByText('Claude Sonnet 3.5').length).toBeGreaterThan(0)
-    expect(queryByText('正在校验模型可用性…')).toBeNull()
+    await act(async()=>{fireEvent.click(getByText('选择模型'))})
+    expect(queryByText('Anthropic')).toBeNull()
+    expect(queryByText('Claude Sonnet 3.5')).toBeNull()
+    expect(getByText('未发现可用的模型')).toBeDefined()
   })
   // 列表只呈现可用项:被剔除的条目不出现在 DOM 里,也不留汇总计数/重试入口。
   it('ModelSelector 剔除不可用项时不留任何汇总提示', async () => {
@@ -445,11 +414,50 @@ describe('Multi-Provider & Model Systems', () => {
     const { getByText, queryByText } = render(
       <ModelSelector currentModelId="good" currentProviderId="mock" onModelChange={vi.fn()} providers={providers} />
     )
-    fireEvent.click(getByText('good'))
+    await act(async()=>{fireEvent.click(getByText('good'))})
 
-    await vi.waitFor(() => expect(queryByText('Ollama (Local)')).toBeNull())
+    await waitFor(() => expect(queryByText('Ollama (Local)')).toBeNull())
     expect(queryByText('Mock Provider')).toBeDefined()
     expect(queryByText(/已隐藏/)).toBeNull()
     expect(queryByText('重新校验')).toBeNull()
+  })
+
+  it('previews the drag locally and persists only on release, without probing on unrelated renders', async () => {
+    const provider:ModelProvider = {id:'kimi',name:'Kimi',baseURL:'https://api.moonshot.cn/anthropic',
+      apiKey:'mock',apiFormat:'anthropic_messages',enabled:true,
+      models:[{id:'kimi-k3',name:'Kimi K3',enabled:true}]}
+    const probe=vi.fn().mockResolvedValue({providers:[]})
+    window.electronAPI.getProviderAvailability=probe
+    const change=vi.fn()
+    const props={providers:[provider],currentModelId:'kimi-k3',currentProviderId:'kimi',onModelChange:vi.fn(),onReasoningEffortChange:change}
+    const {rerender}=render(<ModelSelector {...props}/>)
+    expect(probe).not.toHaveBeenCalled()
+    await act(async()=>{fireEvent.click(screen.getByTestId('model-selector-trigger'))})
+    await waitFor(()=>expect(probe).toHaveBeenCalledTimes(1))
+    const slider=screen.getByRole('slider')
+    expect(slider.getAttribute('aria-valuetext')).toBe('最高')
+    fireEvent.pointerDown(slider)
+    fireEvent.change(slider,{target:{value:'1'}})
+    fireEvent.change(slider,{target:{value:'0'}})
+    expect(change).not.toHaveBeenCalled()
+    fireEvent.pointerUp(slider)
+    expect(change).toHaveBeenCalledTimes(1)
+    expect(change).toHaveBeenCalledWith('low')
+    rerender(<ModelSelector {...props} reasoningEffort="low"/>)
+    await act(async()=>{fireEvent.click(screen.getByTestId('model-selector-trigger'))})
+    expect(probe).toHaveBeenCalledTimes(1)
+  })
+  it('does not display the legacy active name when the list is empty or the model was rejected',async()=>{
+    const props={currentModelId:'deepseek-chat',currentProviderId:'deepseek',onModelChange:vi.fn(),onReasoningEffortChange:vi.fn()}
+    const {rerender}=render(<ModelSelector {...props} providers={[]}/>)
+    expect(screen.getByTestId('model-selector-trigger').textContent).toEqual('选择模型')
+    const p:ModelProvider={id:'deepseek',name:'DeepSeek',baseURL:'https://api.deepseek.com',apiKey:'mock',enabled:true,apiFormat:'chat_completions',
+      models:[{id:'deepseek-chat',name:'DeepSeek V3',enabled:true}]}
+    window.electronAPI.getProviderAvailability=vi.fn().mockResolvedValue({providers:[{providerId:'deepseek',status:'unauthorized',models:[]}]})
+    rerender(<ModelSelector {...props} providers={[p]}/>)
+    await act(async()=>{fireEvent.click(screen.getByTestId('model-selector-trigger'))})
+    await waitFor(()=>expect(screen.queryByText('未发现可用的模型')).not.toBeNull())
+    expect(screen.queryByText('DeepSeek V3')).toBeNull()
+    expect(screen.queryByRole('slider')).toBeNull()
   })
 })

@@ -129,12 +129,14 @@ export function HeaderFooterArea({
   onCommit,
   pageNo,
   pageNoNum,
+  sectionIndex = 0,
   pageTotal,
   style,
   boxGeom,
   resolveStyleRef,
 }: {
   kind: 'header' | 'footer'
+  sectionIndex?: number
   value: HfValue
   /** logo and other images in the part, display-only (text edits do not affect their saved bytes) */
   images?: HfImage[]
@@ -209,7 +211,7 @@ export function HeaderFooterArea({
     }
     registerHfEditSession(session)
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('nexus-word-edit-hf', { detail: { active: true } }))
+      window.dispatchEvent(new CustomEvent('nexus-word-edit-hf', { detail: { active: true, sectionIndex } }))
     }
     return () => {
       // 被更新的会话顶替时(register 已指向别人)不派 active:false:React
@@ -237,7 +239,9 @@ export function HeaderFooterArea({
     onCommit(applyHfRich(value, el))
   }
 
-  const handleBlur = () => {
+  const handleBlur = (event: React.FocusEvent) => {
+    if (!closingRef.current && event.relatedTarget instanceof HTMLElement &&
+      event.relatedTarget.closest('.hf-distance')) return
     if (!closingRef.current && Date.now() - mountedAtRef.current < 250) {
       setTimeout(() => {
         editRef.current?.focus()

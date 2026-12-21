@@ -1,10 +1,11 @@
+import { applyModelOptions } from '../../../shared/modelSettings'
 import { AgentTool } from '../tools/ToolRegistry'
 import { ProviderConfig } from '@shared/types'
 import { sanitizeConversationHistory } from '../utils/messageSanitizer'
 import { resolveToolDescription, toolToJSONSchema } from '../utils/toolSchemas'
 import { createProviderWatchdog, fetchWithStreamingRetry } from '../utils/providerHttp'
 import { logger } from '../../utils/logger'
-import { ILLMProvider, LLMMessage, LLMStreamChunk, type LLMRequestOptions, splitDataUrl, resolveEffectiveEffort } from './LLMProvider'
+import { ILLMProvider, LLMMessage, LLMStreamChunk, type LLMRequestOptions, splitDataUrl } from './LLMProvider'
 import type { ToolContentBlock } from '@shared/types'
 
 export function responsesToolAttachmentItems(content: ToolContentBlock[] | undefined): any[] {
@@ -65,8 +66,8 @@ export class ResponsesProvider implements ILLMProvider {
     }
 
     if (options?.promptCacheKey) body.prompt_cache_key = options.promptCacheKey
-    const resolvedEffort = resolveEffectiveEffort(options?.reasoningEffort ?? this.config.reasoningEffort, 'responses')
-    if (resolvedEffort) body.reasoning = { effort: resolvedEffort.effectiveEffort }
+    const effort = options?.reasoningEffort ?? this.config.reasoningEffort
+    if (!applyModelOptions(this.config,body,effort) && effort) body.reasoning = { effort }
     if (options?.serviceTier) body.service_tier = options.serviceTier
 
     if (formattedTools.length > 0) {

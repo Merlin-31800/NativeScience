@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import type { PermissionMode, ProviderConfig } from '../../shared/types';
 import type { RemoteModelCatalog, RemoteModelSelection } from '../../shared/remoteProtocol';
 import { findActiveModelAndProvider } from '../../shared/models';
-import { deriveProviderType } from '../../shared/providerType';
 
 /** Deliberate projection: never serialize provider configuration to a phone. */
 export function remoteModelCatalog(config: ProviderConfig): RemoteModelCatalog {
@@ -23,20 +22,8 @@ export function resolveRemoteModel(config: ProviderConfig, selected?: RemoteMode
   const provider = config.providers?.find(p => p.id === selected.providerId && p.enabled);
   const model = provider?.models?.find(m => m.id === selected.modelId && m.enabled);
   if (!provider || !model) throw Object.assign(new Error('模型已停用或不存在，请刷新模型列表并重新选择'), { code: 'MODEL_UNAVAILABLE' });
-  // NEW-04 / J2AN: derive the legacy providerType tag through the shared rule instead of copying the
-  // raw provider id. Mirror ProviderFactory's narrow legacy carve-out: a resolved gemini entry
-  // without a recognized apiFormat keeps tag 'gemini' so the legacy fallback switch still builds
-  // GeminiProvider (deriveProviderType has no 'gemini' member by design). For every recognized
-  // apiFormat the tag matches what ProviderFactory computes onto effectiveConfig.providerType.
-  const apiFormat = provider.apiFormat as string | undefined
-  const hasRecognizedApiFormat =
-    apiFormat === 'anthropic_messages' ||
-    apiFormat === 'chat_completions' ||
-    apiFormat === 'responses'
   return { ...config, activeProviderId: provider.id, activeModelId: model.id,
-    model: model.id, apiKey: provider.apiKey, baseURL: provider.baseURL,
-    providerType:
-      provider.id === 'gemini' && !hasRecognizedApiFormat ? 'gemini' : deriveProviderType(provider) };
+    model: model.id, apiKey: provider.apiKey, baseURL: provider.baseURL, providerType: provider.id as ProviderConfig['providerType'] };
 }
 
 export function remoteTurnFingerprint(input: {

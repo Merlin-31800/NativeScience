@@ -1,0 +1,34 @@
+
+  if(k==='agent:event-batch'){
+   for(const {event:e} of args[0]){
+    if(!e)continue
+    const row={type:e.type,ms:performance.now()}
+    const t=e.request||e.toolCall
+    if(t){
+     const {toolAction,...a}=t.arguments||{}
+     if(toolAction!==undefined && typeof toolAction!=='string')throw Error('Invalid action text')
+     row.tool=t.toolName||t.name
+     row.keys=Object.keys(a)
+     row.read=row.tool==='docx_read_blocks'&&a.includeFormatting===true&&a.startBlockIndex===0&&a.endBlockIndex===0&&p.resolve(a.filePath)===p.join(root,'workspace','size.docx')&&Object.keys(a).every(x=>['filePath','startBlockIndex','endBlockIndex','includeFormatting','fields'].includes(x))&&(!a.fields||JSON.stringify(a.fields)==='["font"]')
+     row.intended=(t.toolName||t.name)==='docx_insert_content' &&
+       typeof a.filePath==='string'&&p.resolve(a.filePath)===p.join(root,'workspace','size.docx')&&
+       a.afterBlockIndex===0&&a.html==='<p>B</p>'&&Object.keys(a).every(key=>['afterBlockIndex','html','filePath'].includes(key))
+     const op=a.ops?.[0]
+     if((t.toolName||t.name)==='docx_apply_ops'&&a.ops?.length===1&&op?.op==='setFont'&&op.fontSize===16&&op.target?.scope==='selection'&&Object.keys(op.target).length===1&&Object.keys(op).length===3&&Object.keys(a).every(k=>k==='filePath'||k==='ops')&&p.resolve(a.filePath)===p.join(root,'workspace','size.docx'))row.intended=true
+     row.id=t.toolCallId||t.id
+    }
+    if(e.type==='tool_call_complete'){
+     row.id=e.result.toolCallId
+     row.applied=!e.result.isError&&(e.result.output==='applied'||e.result.output?.includes('"status":"applied"'))
+     if(!row.applied&&!e.result.isError&&e.result.output?.startsWith('{')){
+      const v=JSON.parse(e.result.output),item=v.items?.[0]
+      row.applied=v.mutated&&v.dirty&&v.saved===false&&v.status==='verified'&&item?.actual?.value===16&&item.changed===12
+     }
+     row.refused=!!e.result.isError
+    }
+    if(e.type==='approval_resolved')row.approved=e.approved
+    if(e.type==='status_change')row.status=e.status
+    if(e.type==='message_delta')row.chars=e.delta.length
+    out('probe',row)
+   }
+  }

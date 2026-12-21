@@ -1,10 +1,10 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { MemoryProject, MemoryFile, MemoryFileContent, MemoryWriteInput } from '../../../shared/memory'
-import { atomicWriteFileWithPolicy } from '../../utils/atomicWrite'
-import { KeyedWriteQueue, normalizeWriteKey } from '../../utils/keyedWriteQueue'
 import { canonicalGitRoot, getMemoryBaseDir, sanitizeProjectPath, resolveMemoryDirectoryOverride, MEMORY_SUMMARY_FILENAME, type MemoryDirectorySources } from './paths'
-import { parseMemoryFile, parseMemoryType } from './types'
+import { parseMemoryFile } from './types'
+import { parseMemoryType } from './memoryPromptSections'
 
 export const MAX_MEMORY_FILE_BYTES = 512 * 1024
 export const MAX_MEMORY_FILES = 500
@@ -44,17 +44,16 @@ export async function assertMemoryBoundary(target: string, base: string): Promis
 }
 
 export async function atomicMemoryWrite(filePath: string, content: string): Promise<void> {
-  await atomicWriteFileWithPolicy(filePath, content, {
-    durable: true,
-    fsyncDirectory: true,
-    renameRetries: 0,
-    renameRetryDelayMs: 50,
-    fallbackToInPlace: false,
-    tempMode: 0o600,
-  })
+  const temp = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${randomUUID()}.tmp`)
+  try {
+    const handle = await fs.open(temp, 'wx', 0o600)
+    try { await handle.writeFile(content, 'utf8'); await handle.sync() } finally { await handle.close() }
+    // Never fall back to an in-place write: rename failure must retain the original.
+    await fs.rename(temp, filePath)
+  } finally { await fs.unlink(temp).catch(() => {}) }
 }
 
-const memoryWriteQueue = new KeyedWriteQueue()
+const writeQueues = new Map<string, Promise<unknown>>()
 /**
  * The ONE shared queue-key scheme (cc-haha memory.ts:289 uses raw path.resolve;
  * we add win32 case-folding on top — consistently for every caller). Callers
@@ -62,10 +61,15 @@ const memoryWriteQueue = new KeyedWriteQueue()
  * realpath'd and raw spellings used to split one physical file into two queues.
  */
 export function normalizeMemoryWriteKey(filePath: string): string {
-  return normalizeWriteKey(filePath)
+  const resolved = path.resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 export async function enqueueMemoryWrite<T>(filePath: string, work: () => Promise<T>): Promise<T> {
-  return memoryWriteQueue.enqueue(filePath, work)
+  const key = normalizeMemoryWriteKey(filePath)
+  const previous = writeQueues.get(key) || Promise.resolve()
+  const current = previous.catch(() => {}).then(work)
+  writeQueues.set(key, current)
+  try { return await current } finally { if (writeQueues.get(key) === current) writeQueues.delete(key) }
 }
 
 interface MemoryFileServiceOptions { configDir?: string; cwd?: string; customMemoryDir?: string; autoMemoryDirectory?: string; sources?: MemoryDirectorySources }

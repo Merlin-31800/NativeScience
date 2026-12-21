@@ -99,7 +99,7 @@ async function scenario(name, test, options = {}) {
   try {
     page = await browser.newPage({
       viewport: { width: 390, height: 844 },
-      deviceScaleFactor: 1,
+      deviceScaleFactor: process.env.NEXUS_PHONE_3X==="1"?3:1,
       isMobile: true,
       hasTouch: true,
     });
@@ -123,6 +123,12 @@ async function scenario(name, test, options = {}) {
       await peer.click();
       await button("号码一致，连接电脑").click();
       await button("打开会话：会话 A").click();
+      if(name==="continuous"||name==="nested"){
+        await button("‹ 会话").click();
+        await id("toggle-theme").tap();
+        await id("session-drawer").getByRole("button",{name:"关闭",exact:true}).tap();
+        await id("session-drawer").waitFor({state:"hidden"});
+      }
       await button("工作区工具").click();
     };
     const width = async (size) => {
@@ -262,10 +268,11 @@ async function touchTarget(control, result) {
     )
     .toBe(true);
   const box = await control.boundingBox();
-  assert.ok(Math.min(box.width, box.height) >= 44, JSON.stringify(box));
   const name = await control.evaluate(
     (el) => el.dataset.testid || el.getAttribute("aria-label"),
   );
+  if(name==="发送任务")assert.deepEqual([box.width,box.height],[36,36]);
+  else assert.ok(Math.min(box.width, box.height) >= 44, JSON.stringify(box));
   (result.targets ??= []).push({
     name,
     viewport: control.page().viewportSize().width,
@@ -507,6 +514,62 @@ try {
       assert.equal(calls("file.write").length, 4);
     },
   );
+  await scenario("nested",async ({page,id,changes,shot})=>{
+    const showcase=process.env.NEXUS_PASEO_DEMO==="1";
+    if(showcase)await page.getByRole("tab",{name:"变更",exact:true}).click();
+    else await changes();
+    await id("git-continuous-open").tap();
+    await expect(id("git-continuous-file-0")).toContainText("Changelog");
+    await id("git-continuous-jump").tap();
+    const tree=id("git-file-switch"), folder=tree.getByText("packages/client/src",{exact:true});
+    const leaf=tree.getByText("reconnect-delay.ts",{exact:true});
+    await expect(leaf).toBeVisible();
+    await expect(tree.getByText("daemon-client.ts",{exact:true})).toBeVisible();
+    if(showcase){
+      await expect(tree).toContainText("+66-11");
+      await expect(tree).toContainText("+47-0");
+    }
+    await shot("tree");
+    await folder.tap();
+    await expect(leaf).toHaveCount(0);
+    await shot("folded");
+    await folder.tap();
+    await leaf.tap();
+    await expect(tree).toHaveCount(0);
+    await expect(page.getByText("reconnect-delay.ts",{exact:true}).first()).toBeInViewport();
+    await shot("selected");
+    if(showcase && process.env.NEXUS_PHONE_3X==="1"){
+      await (await import("./mobile-parity/phone-viewport.mjs")).emulatePhone(page);
+      await id("git-continuous-jump").tap();
+      await expect(tree).toBeVisible();
+      await shot("tree");
+      await tree.getByText("daemon-client.ts",{exact:true}).tap();
+      await expect(tree).toHaveCount(0);
+      await expect(id("git-continuous-header-3")).toBeInViewport();
+      await page.waitForTimeout(400);
+      const viewport=id("git-continuous-scroll");
+      await viewport.evaluate(el=>el.scrollTop=el.scrollHeight);
+      await page.waitForTimeout(500);
+      await expect.poll(()=>viewport.evaluate(el=>el.scrollTop)).toBeGreaterThan(500);
+      const code=id("git-continuous-file-3").getByText(/The countdown and the timer must agree/).first();
+      await expect(code).toBeInViewport();
+      const lines=id("git-continuous-lines-3");
+      const first=await lines.getByText("7167",{exact:true}).first().boundingBox();
+      const second=await lines.getByText("7168",{exact:true}).first().boundingBox();
+      assert.equal(second.y-first.y,18);
+      await shot("changes");
+      const scrollRight=await lines.evaluate(el=>{
+        for(let parent=el.parentElement;parent;parent=parent.parentElement){
+          if(!["auto","scroll"].includes(getComputedStyle(parent).overflowX)||parent.scrollWidth<=parent.clientWidth)continue;
+          parent.scrollLeft=120;
+          return parent.scrollLeft;
+        }
+        return 0;
+      });
+      assert.ok(scrollRight>0,"Code must scroll horizontally");
+      await shot("scrolled");
+    }
+  },{nested:true});
   await scenario(
     "continuous",
     async ({ page, id, button, changes, shot, width, calls }) => {
@@ -519,6 +582,41 @@ try {
       await expect(first).toContainText("observations");
       await expectSyntaxColors(id("git-continuous-lines-0"));
       await shot("opened");
+      await id("git-branch-menu").tap();
+      await expect(id("git-branch-info")).toContainText("查看变更列表");
+      await shot("branch");
+      await id("git-branch-menu").tap();
+      await expect(id("git-branch-info")).toHaveCount(0);
+      await id("git-continuous-options").tap();
+      const wrap = id("git-continuous-wrap"), initial = await wrap.textContent();
+      await wrap.tap();
+      await expect(wrap).not.toHaveText(initial);
+      await shot("options");
+      await wrap.tap();
+      await expect(wrap).toHaveText(initial);
+      await id("git-continuous-options").tap();
+      await expect(wrap).toHaveCount(0);
+      await id("git-continuous-jump").tap();
+      const sheet=id("git-file-switch");
+      await expect(sheet).toBeVisible();
+      await shot("tree");
+      const rect=await sheet.boundingBox();
+      assert.equal(rect.width,390);
+      assert.ok(Math.abs(rect.height-844*.65)<2);
+      await sheet.getByRole("button",{name:"完成",exact:true}).click();
+      await expect(sheet).toHaveCount(0);
+      const reads = () => [calls("git.status").length, calls("git.diff").length];
+      const beforeReturn = reads();
+      await page.getByRole("tab", { name: "会话", exact: true }).click();
+      const pill = id("composer-diff-stat-pill");
+      await expect(pill).toBeInViewport();
+      await expect(pill).toHaveText("+33-4");
+      await shot("summary");
+      assert.deepEqual(reads(), beforeReturn, "returning to chat should reuse loaded counts");
+      await pill.tap();
+      await expect(first).toContainText("observations");
+      await expect(scroll).toBeInViewport();
+      await page.waitForTimeout(400);
       await page.mouse.move(193, 480);
       await page.mouse.wheel(0, 175);
       await expect
@@ -536,18 +634,19 @@ try {
       await expect(first).toHaveCount(0);
       await expect(id("git-continuous-header-1")).toContainText("analysis.ts");
       await expect(id("git-continuous-file-1")).toContainText(
-        "+export const sampleSize = 64;",
+        "export const sampleSize = 64;",
       );
       await shot("folded");
       await id("git-continuous-collapse-0").tap();
       await expect(first).toContainText("observations");
       await width(320);
       await id("git-continuous-jump").tap();
+      await shot("file-tree");
       await button("切换到工作区：analysis.ts").click();
       const target = id("git-continuous-header-1");
       await expect(target).toBeInViewport();
       await expect(id("git-continuous-file-1")).toContainText(
-        "+export const sampleSize = 64;",
+        "export const sampleSize = 64;",
       );
       await shot("jump");
       await id("git-continuous-single-1").tap();

@@ -1,0 +1,51 @@
+{
+  "schema": "DW-001/qa/1",
+  "coordinates": "Zero-based paragraphs among direct body w:p, zero-based UTF-16 code units, [start,end), no paragraph terminator. Runs concatenate w:t verbatim. Each array in before/after is a paragraph. Bold uses b. Boundary is structural, never a newline in a run.",
+  "edits": {
+    "repeat": {
+      "file": "repeat.docx",
+      "before": [["甲组：反应时间为 24 ms。乙组：反应时间为 24 ms。（复测）"]],
+      "after": [["甲组：反应时间为 24 ms。乙组：耗时 24 ms。（复测）"]],
+      "parts": [{"p":0,"start":18,"end":30,"left":"甲组：反应时间为 24 ms。乙组：","selected":"反应时间为 24 ms。","right":"（复测）","replace":"耗时 24 ms。"}],
+      "occurrences": [[3,15],[18,30]],
+      "targetOrdinal": 2,
+      "preserve": ["24 ms", "24 ms"]
+    },
+    "cross": {
+      "file": "cross.docx",
+      "before": [["观察：Control 组显示",{"b":"稳定"}],[{"b":"差异"},"可重复。保留尾注"]],
+      "after": [["观察：Control 组保持",{"b":"平稳"}],[{"b":"差别"},"可复现。保留尾注"]],
+      "parts": [
+        {"p":0,"start":3,"end":16,"left":"观察：","selected":"Control 组显示稳定","right":"","replace":"Control 组保持平稳"},
+        {"p":1,"start":0,"end":6,"left":"","selected":"差异可重复。","right":"保留尾注","replace":"差别可复现。"}
+      ],
+      "boldBeforeAndAfter": [[0,14,16],[1,0,2]],
+      "paragraphBreaks": 1
+    }
+  },
+  "rich": {
+    "file":"rich.docx",
+    "body":[["试验报告 Report"],["中英混排 Sample A，",{"b":"24 ms"},"。","参见表一"],[]],
+    "paragraphStyles":["Heading1","Normal","Normal"],
+    "defaults":{"eastAsia":"宋体","ascii":"Calibri","halfPoints":22},
+    "header":"页眉 Study 007",
+    "footer":"页脚 End 007",
+    "comment":{"id":"7","author":"QA","range":"24 ms","text":"请保留单位 ms"},
+    "footnote":{"id":"2","text":"仅限合成样本"},
+    "link":{"label":"参见表一","target":"https://example.invalid/dw001#TableOne","bookmark":"TableOne","bookmarkText":"组别 Group"},
+    "table":[["组别 Group","时间 Time"],["A","24 ms"]],
+    "picture":{"name":"Marker","target":"word/media/marker.png","width":32,"height":16,"cx":609600,"cy":304800,"leftRGB":[22,105,189],"rightRGB":[241,151,34]},
+    "manualEdit":{"paragraph":1,"from":"Sample A","to":"Sample B","cell":[1,0],"cellFrom":"A","cellTo":"B"}
+  },
+  "versions": {
+    "base.docx":"结果 Version A：24 ms。",
+    "external.docx":"结果 Version B：29 ms。"
+  },
+  "negative": {
+    "missing-rel.docx":"relationship",
+    "bad-crc.docx":"crc",
+    "truncated.docx":"zip",
+    "wrong-occurrence.docx":"target",
+    "lost-bold.docx":"format"
+  }
+}

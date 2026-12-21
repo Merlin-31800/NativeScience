@@ -78,7 +78,7 @@ async function scenario(
   });
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
-    deviceScaleFactor: 1,
+    deviceScaleFactor: process.env.NEXUS_PHONE_3X==="1"?3:1,
     isMobile: true,
     hasTouch: true,
     reducedMotion: "no-preference",
@@ -91,6 +91,8 @@ async function scenario(
   const fixture = await installMobileUiFixture(page, origin, {
     longHistory: true,
     createStream,
+    files: name === "referenceTurn",
+    sample:name==="referenceTurn",
   });
   const { stream } = fixture;
   const id = (key) => page.getByTestId(key);
@@ -105,10 +107,16 @@ async function scenario(
   const input = page.getByLabel("任务消息", { exact: true });
   const stop = button("停止当前任务");
   try {
+    if (name === "referenceTurn") {
+      // Start with the full fixture (including the binary) committed,
+      // then edit a tracked text file in this temporary repository.
+      await fixture.files.git.clean();
+      await fixture.files.git.mutate();
+    }
     await page.goto(origin + "/");
     await page.getByText("本地测试电脑", { exact: true }).click();
     await button("号码一致，连接电脑").click();
-    await button("打开会话：会话 A").click();
+    await button(name==="referenceTurn"?"打开会话：Add jitter to reconnect backoff":"打开会话：会话 A").click();
     await id("conversation-message-long-a-199").waitFor();
     let reply;
     if (startTurn) {
@@ -152,6 +160,7 @@ async function scenario(
     result.fixtureErrors = fixture.errors;
     stream.close?.();
     await page.close();
+    await fixture.files?.dispose();
   }
 }
 
@@ -306,6 +315,104 @@ async function revealAndTool({
     "A multi-character delta appeared all at once",
   );
   assert.ok(result.burstFrames.every((n, i, a) => !i || n > a[i - 1]));
+  for (const [name, args, label] of [
+    ["read_file", { path: "data/observations.csv" }, "读取 data/observations.csv"],
+    ["edit_file", { file_path: "src/analysis.ts" }, "编辑 src/analysis.ts"],
+    ["Bash", { command: "npm run test" }, "命令 npm run test"],
+  ]) {
+    const call = { id: "task-" + name, name, arguments: args };
+    await stream.publish(
+      { type: "tool_call_start", toolCall: call },
+      { type: "tool_call_complete", result: { toolCallId: call.id, name, output: "OK", isError: false } },
+    );
+    const row = reply.getByTestId("tool-" + call.id);
+    const [verb, ...target]=label.split(" ");
+    await expect(row.getByText(verb,{exact:true})).toBeVisible();
+    await expect(row.getByText(target.join(" "),{exact:true})).toBeVisible();
+  }
+  if (await latest.isVisible()) await latest.click();
+  await expect.poll(atBottom).toBeLessThanOrEqual(2);
+  await shot("activity");
+  await reply.getByRole("button",{name:/读取 · data\/observations\.csv/}).click();
+  const detail=id("activity-sheet");
+  await expect(detail).toContainText("data/observations.csv");
+  await expect(detail).toContainText("OK");
+  await page.waitForTimeout(280);
+  await shot("detail");
+  await detail.getByRole("button",{name:"完成",exact:true}).click();
+  await expect(detail).toHaveCount(0);
+  result.toolSheet=true;
+  await tool.click();
+  await reply.getByRole("button",{name:"收起进度"}).click();
+  await stream.publish(delta("\n\n核对了三项变更，样本与分析代码一致。"),status("completed"));
+  await expect(reply).toContainText("样本与分析代码一致");
+  await expect(reply).not.toContainText("操作参数");
+  await page.waitForTimeout(300);
+  await shot("settled");
+  await button("‹ 会话").click();
+  await id("toggle-theme").click();
+  await id("session-drawer").getByRole("button",{name:"关闭",exact:true}).click();
+  await id("session-drawer").waitFor({state:"hidden"});
+  await page.waitForTimeout(400);
+  await shot("settled-dark");
+  if(process.env.NEXUS_PHONE_3X==="1"){
+    result.viewport=await (await import("./mobile-parity/phone-viewport.mjs")).emulatePhone(page);
+    if(await latest.isVisible())await latest.click();
+    await page.waitForTimeout(450);
+    await shot("tools-440");
+  }
+}
+
+// Optional parity scene. Read only the text and tool labels from the upstream
+// screenshot data. No commands or source code in that file are evaluated.
+async function referenceTurn({ page, stream, id, button, result, reply, shot }){
+  const file=path.resolve(import.meta.dirname,"../../../reference/paseo/assets/store-screenshots/demo/stage.mts");
+  const raw=await readFile(file,"utf8");
+  const scene=raw.slice(raw.indexOf('text: "The delay is calculated twice'),raw.indexOf("const terminal =",raw.indexOf('text: "The delay is calculated twice')));
+  const lead=JSON.parse(scene.match(/^text: (".*"),/)[1]);
+  const lines=scene.match(/text: \[([\s\S]*?)\]\.join/)[1].trim().split("\n").map(line=>line.trim().slice(1,-2));
+  assert.ok(lines.at(-1).startsWith("Tests pass."));
+  const calls=[...scene.matchAll(/kind: "tool",\s*name: "(\w+)",[\s\S]*?(filePath|command): "([^"]+)"/g)];
+  assert.equal(calls.length,5);
+  await stream.publish(delta(lead));
+  for(const [,name,key,value] of calls){
+    const toolCall={id:"sample-"+name+"-"+value.length,name,arguments:{[key]:value}};
+    await stream.publish({type:"tool_call_start",toolCall},{type:"tool_call_complete",result:{toolCallId:toolCall.id,name,output:"OK",isError:false}});
+  }
+  await stream.publish(delta(lines.join("\n")),status("completed"));
+  await expect(reply).toContainText("arriving together.");
+  await expect(reply.locator('[data-testid^="tool-"]')).toHaveCount(5);
+  await button("‹ 会话").click();
+  await id("toggle-theme").click();
+  await id("session-drawer").getByRole("button",{name:"关闭",exact:true}).click();
+  await id("session-drawer").waitFor({state:"hidden"});
+  await page.waitForTimeout(400);
+  const last=button("回到最新消息");
+  if(await last.isVisible())await last.click();
+  await page.waitForTimeout(400);
+  await expect(reply.getByRole("button",{name:"复制回复"})).toBeVisible();
+  await expect(button("查看工作区变更")).toBeVisible();
+  await shot("before-review");
+  await button("查看工作区变更").click();
+  await id("git-continuous-open").tap();
+  await expect(id("composer-diff-stat-pill")).toHaveCount(1);
+  await page.getByRole("tab", {name:"会话", exact:true}).click();
+  await expect(id("composer-diff-stat-pill")).toBeInViewport();
+  await page.waitForTimeout(450);
+  if (await last.isVisible()) await last.click();
+  await page.waitForTimeout(400);
+  await shot("chat");
+  if(process.env.NEXUS_PHONE_3X==="1"){
+    result.viewport=await (await import("./mobile-parity/phone-viewport.mjs")).emulatePhone(page);
+    if(await last.isVisible())await last.click();
+    await page.waitForTimeout(450);
+    await shot("chat-440");
+    await button("‹ 会话").click();
+    await id("session-drawer").waitFor();
+    await page.waitForTimeout(450);
+    await shot("drawer-440");
+  }
+  result.tools=calls.map(m=>m[1]);
 }
 
 async function scroll({ page, stream, id, button, result, reply, shot }) {
@@ -1478,6 +1585,7 @@ try {
   const only = process.env.NEXUS_STREAM_CASES?.split(",");
   for (const [test, options] of [
     [revealAndTool],
+    ...(only?.includes("referenceTurn") ? [[referenceTurn]]:[]),
     [scroll],
     [approvals],
     [reconnect],

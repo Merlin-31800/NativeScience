@@ -9,12 +9,14 @@ type ExplorerProps = {
   workspace: string
   folder: string
   active: boolean
+  images?: boolean
   selected?: string
   onDirectoryChange?: (path: string) => void
   browse: (path: string) => void
   open: (path: string) => void
 }
 
+const isImage = (name: string) => /\.(png|jpe?g|gif|webp)$/i.test(name)
 const ignored = new Set(['.git','node_modules','vendor','build','dist','target','out','.next','.venv','__pycache__','coverage'])
 const childOf = (entry: RemoteFileEntry, parent: string) =>
   entry.path === (parent ? parent + '/' : '') + entry.name &&
@@ -29,7 +31,7 @@ type Results = { entries: RemoteFileEntry[]; limited: boolean; error?: SourceErr
 
 // Each traversal stops at 96 directories, 128 pages or 100 results. An outstanding
 // list IPC cannot be interrupted, so check cancellation before dispatch and on receipt.
-async function search(api: SourceFileApi, workspace: string, query: string, showHidden: boolean, signal: AbortSignal) {
+async function search(api: SourceFileApi, workspace: string, query: string, showHidden: boolean, signal: AbortSignal, images?: boolean) {
   const todo: {path:string;cursor?:string}[] = [{path:''}]
   const seen = new Set([''])
   const result: Results = { entries:[],limited:false }
@@ -56,7 +58,7 @@ async function search(api: SourceFileApi, workspace: string, query: string, show
           if (seen.size >= 96) { result.limited = true; continue }
           seen.add(item.path)
           todo.push({path:item.path})
-        } else if (item.kind === 'file' && item.name.toLowerCase().includes(query)) {
+        } else if (item.kind === 'file' && (!images || isImage(item.name)) && item.name.toLowerCase().includes(query)) {
           if (result.entries.length >= 100) { result.limited = true; break }
           result.entries.push(item)
         }
@@ -67,18 +69,18 @@ async function search(api: SourceFileApi, workspace: string, query: string, show
   return result
 }
 
-function SearchResults({api,workspace,query,hidden,open}: Pick<ExplorerProps,'api'|'workspace'|'open'> & {query:string;hidden:boolean}) {
+function SearchResults({api,workspace,query,hidden,open,images}: Pick<ExplorerProps,'images'|'api'|'workspace'|'open'> & {query:string;hidden:boolean}) {
   const t = useSourceText()
   const [result,setResult] = useState<Results>()
   useEffect(()=>{
     const controller = new AbortController()
     const timer = setTimeout(()=>{
-      void search(api,workspace,query,hidden,controller.signal).then(results=>{
+      void search(api,workspace,query,hidden,controller.signal,images).then(results=>{
         if (!controller.signal.aborted) setResult(results)
       }).catch(()=>{ if (!controller.signal.aborted) setResult({entries:[],limited:false,error:'IO'}) })
     },200)
     return ()=>{clearTimeout(timer);controller.abort()}
-  },[api,workspace,query,hidden])
+  },[api,workspace,query,hidden,images])
   if (!result) return <p>{t('Searching files…')}</p>
   if (result.error) return <p role="alert">{t(sourceErrors[result.error])}</p>
   return <>
@@ -90,7 +92,7 @@ function SearchResults({api,workspace,query,hidden,open}: Pick<ExplorerProps,'ap
   </>
 }
 
-type TreeProps = Pick<ExplorerProps,'api'|'workspace'|'open'|'selected'> & {
+type TreeProps = Pick<ExplorerProps,'api'|'workspace'|'open'|'selected'|'images'> & {
   path: string; depth: number; hidden: boolean; expanded: Set<string>
   updates: Map<string,number>; toggle: (path:string)=>void
 }
@@ -112,10 +114,10 @@ function Directory(props:TreeProps) {
         return setError(reply.ok?'IO':reply.error)
       }
       setError(undefined)
-      const entries = reply.value.entries.filter(item=>childOf(item,path))
+      const entries = reply.value.entries.filter(item=>childOf(item,path) && (!props.images || item.kind==='directory' || isImage(item.name)))
       setPage(prev=>({...reply.value,entries:cursor && prev ? [...prev.entries,...entries] : entries}))
     } catch { if (serial.current === id) setError('IO') }
-  },[workspace,path,api,hidden])
+  },[workspace,path,api,hidden,props.images])
   useEffect(()=>{
     void refresh()
     return ()=>{ serial.current++ }
@@ -145,7 +147,7 @@ function Directory(props:TreeProps) {
   </>
 }
 
-export const SourceFileExplorer = memo(function SourceFileExplorer({api,workspace,active,selected,folder,browse,open,onDirectoryChange}:ExplorerProps) {
+export const SourceFileExplorer = memo(function SourceFileExplorer({api,workspace,active,images,selected,folder,browse,open,onDirectoryChange}:ExplorerProps) {
   const t = useSourceText()
   const [hidden,setHidden] = useState(false)
   const [filter,setFilter] = useState('')
@@ -191,8 +193,8 @@ export const SourceFileExplorer = memo(function SourceFileExplorer({api,workspac
       {query && <button type="button" title={t('Cancel')} onClick={()=>setFilter('')}><X/></button>}
     </div>
     <div className="source-files-rows" key={String(hidden)+':'+revision}>
-      {active && (query ? <SearchResults key={query} {...{api,workspace,hidden,query,open}}/> :
-        <Directory {...{api,workspace,hidden,expanded,updates,toggle,selected,open}} path="" depth={0}/>)}
+      {active && (query ? <SearchResults key={query} {...{api,workspace,hidden,query,open,images}}/> :
+        <Directory {...{api,workspace,hidden,expanded,updates,toggle,selected,open,images}} path="" depth={0}/>)}
     </div>
   </nav>
 })

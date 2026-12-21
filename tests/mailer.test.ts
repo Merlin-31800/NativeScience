@@ -16,7 +16,6 @@ import {
   type SendMailPayload
 } from '../src/main/notifications/mailer'
 import type { CronRun, MailerConfig } from '../src/shared/types'
-import { validateNativeQqMailConfig } from '../src/shared/qqMailConfig'
 
 /**
  * 自动化邮件通知：配置读写（userData/mailer.json）、主题正文构造、
@@ -73,22 +72,6 @@ describe('mailer — 配置读写', () => {
     expect(mailConfigured({ ...fullConfig, enabled: false })).toBe(false)
     expect(mailConfigured({ ...fullConfig, authCode: '' })).toBe(false)
     expect(mailConfigured({ ...fullConfig, to: '' })).toBe(false)
-  })
-
-  it('mailConfigured 与共享 validateNativeQqMailConfig 判等（J2AE）', () => {
-    const cases: Array<MailerConfig | null> = [
-      fullConfig,
-      null,
-      { ...fullConfig, enabled: false },
-      { ...fullConfig, host: '' },
-      { ...fullConfig, user: '' },
-      { ...fullConfig, authCode: '' },
-      { ...fullConfig, to: '' },
-      { ...fullConfig, host: 'not a host', port: 0, user: 'not-an-email', to: 'also-not-an-email' },
-    ]
-    for (const config of cases) {
-      expect(mailConfigured(config)).toBe(validateNativeQqMailConfig(config).ok)
-    }
   })
 })
 

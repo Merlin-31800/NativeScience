@@ -232,7 +232,17 @@ export const webSearchTool: AgentTool = {
       const uddg = /[?&]uddg=([^&]+)/.exec(href)
       if (uddg) href = decodeURIComponent(uddg[1])
       if (href.startsWith('//')) href = 'https:' + href
-      const title = m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      // GenOffice packages/ai-search (Apache-2.0), Copyright 2026 Mainfunc, Inc.
+      // Decode ampersands last so &amp;lt; stays &lt;.
+      const title = m[2]
+        .replace(/<[^>]+>/g, '')
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;|&#39;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ')
+        .trim()
       if (title && href.startsWith('http')) results.push({ title, url: href })
     }
 

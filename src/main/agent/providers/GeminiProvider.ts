@@ -1,3 +1,4 @@
+import { applyModelOptions } from '../../../shared/modelSettings'
 import { ILLMProvider, LLMMessage, LLMStreamChunk, splitDataUrl } from './LLMProvider'
 import { AgentTool } from '../tools/ToolRegistry'
 import { ProviderConfig } from '@shared/types'
@@ -30,7 +31,8 @@ export class GeminiProvider implements ILLMProvider {
     toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>
   }> {
     const apiKey = this.config.geminiApiKey || this.config.apiKey || ''
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.config.model}:streamGenerateContent?key=${apiKey}&alt=sse`
+    const base = (this.config.baseURL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '')
+    const url = base + '/models/' + encodeURIComponent(this.config.model || '') + ':streamGenerateContent?alt=sse'
 
     const functionDeclarations = tools.map((tool) => ({
       name: tool.name,
@@ -98,12 +100,20 @@ export class GeminiProvider implements ILLMProvider {
       body.tools = [{ functionDeclarations }]
     }
 
+    applyModelOptions(this.config, body)
+    // Adapt Interactions thinking options to the current generateContent transport.
+    if (body.generation_config) {
+      const g = body.generation_config
+      if (g.thinking_level) body.generationConfig.thinkingConfig = { thinkingLevel: g.thinking_level }
+      if (g.max_output_tokens) body.generationConfig.maxOutputTokens = g.max_output_tokens
+      delete body.generation_config
+    }
     const wd = createProviderWatchdog(signal)
     const response = await fetchWithStreamingRetry({
       url,
       init: {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify(body)
       },
       provider: 'GeminiProvider',

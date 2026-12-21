@@ -149,19 +149,11 @@ export function buildSchemaNotSentHint(tool: AgentTool, discoveredNames: Set<str
 }
 
 /**
- * Factory to create the ToolSearchTool.
- * G3 (T5): optional `getAllowedToolNames` filters the searchable set (and
- * prunes stale discovered names) so unauthorized MCP tools never appear in,
- * or leak via, search results. Undefined keeps legacy behavior.
+ * Factory to create the ToolSearchTool
  */
-export interface CreateToolSearchToolOptions {
-  getAllowedToolNames?: () => ReadonlySet<string> | undefined
-}
-
 export function createToolSearchTool(
   registry: ToolRegistry,
-  manager: ToolSearchManager,
-  options?: CreateToolSearchToolOptions
+  manager: ToolSearchManager
 ): AgentTool<{ query: string }> {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
@@ -174,26 +166,10 @@ export function createToolSearchTool(
       query: z.string().describe('Search terms (e.g. "github issue", "jupyter notebook") or "select:<tool_name>" to load a specific tool')
     }),
     execute: async ({ query }: { query: string }, _context: ToolContext) => {
-      const allowedToolNames = options?.getAllowedToolNames?.()
-      if (allowedToolNames) {
-        // Keep the activation set aligned with the effective allowlist even if
-        // a tool was discovered before the policy/allowlist changed.
-        for (const discovered of [...manager.discoveredToolNames]) {
-          if (!allowedToolNames.has(discovered)) manager.discoveredToolNames.delete(discovered)
-        }
-      }
       const allTools = registry.getAllTools()
-      const eligibleTools = allowedToolNames
-        ? allTools.filter((tool) => allowedToolNames.has(tool.name))
-        : allTools
-      const { matches, exactSelect } = manager.search(query, eligibleTools)
+      const { matches, exactSelect } = manager.search(query, allTools)
 
       if (matches.length === 0) {
-        if (allowedToolNames) {
-          // Do not echo select:<unauthorized-name> (or any query text) back:
-          // unauthorized tool names must not leak in the result content.
-          return 'No matching tools found: the requested tool is not in the active allowed toolset.'
-        }
         return `No matching tools found for query: "${query}". Call LS or Read to check project structure.`
       }
 

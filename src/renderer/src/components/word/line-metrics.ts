@@ -23,6 +23,9 @@
  *   - space-before/space-after keep their face value (Word does not grid-snap them)
  */
 
+// Font data and baseline model from GenOffice Docs 0688a850, Apache-2.0.
+// See docs/product/DW-001/reference/LICENSE. The data is generated from font metrics.
+import standInBoxes from './fonts/stand-in-boxes.json'
 import type { DocGrid } from '@genoffice/docx-engine'
 
 // ─── Font metrics interface (same interface as pptx-render/metrics.ts) ─────
@@ -202,6 +205,29 @@ const SYMBOL_FACE_FACTORS: Record<string, number> = {
 /** Segoe UI text family (not the Emoji/Symbol/Historic/Print/Script cuts) */
 const SEGOE_UI_TEXT_RE = /^segoe ui( (light|semilight|semibold|black|variable))?$/
 
+// Adapted from GenOffice 0688a850 (c) 2026 Mainfunc, Inc., Apache-2.0.
+/** line boxes of the open document's embedded faces, keyed like docFontTable */
+let embeddedLineBoxes = new Map<string, { factor: number; descent: number }>()
+
+function embeddedBox(fontFamily: string) {
+  if (!embeddedLineBoxes.size) return undefined
+  const key = fontFamily.normalize('NFKC').toLowerCase().trim()
+  return embeddedLineBoxes.get(key)
+}
+
+/** first entry per family wins: callers list the regular cut first */
+export function setEmbeddedLineMetrics(
+  faces: ReadonlyArray<{ family: string; ascent: number; descent: number; lineGap: number }>,
+): void {
+  embeddedLineBoxes = new Map()
+  for (const f of faces) {
+    const key = f.family.normalize('NFKC').toLowerCase().trim()
+    const factor = f.ascent + f.descent + f.lineGap
+    if (embeddedLineBoxes.has(key) || !(factor > 0.5 && factor < 4)) continue
+    embeddedLineBoxes.set(key, { factor: Math.round(factor * 1e4) / 1e4, descent: f.descent })
+  }
+}
+
 export function lineHeightFactor(fontFamily: string): number {
   const f = fontFamily.toLowerCase()
   const symbolFace = SYMBOL_FACE_FACTORS[f.trim()]
@@ -376,6 +402,12 @@ export function lineHeightFactor(fontFamily: string): number {
   if (/[가-힣]/.test(f)) return 1.3029
   // missing ideograph-named faces substitute SimSun (probe 2026-08-22/23)
   if (/[一-鿿]/.test(f)) return 1.3029
+  // Keep the explicit Office/CJK rules above. For private Western faces,
+  // the embedded regular face's hhea box determines automatic line spacing.
+  const embedded = embeddedBox(fontFamily)
+  if (embedded && !isCjkFontName(fontFamily)) return embedded.factor
+  const substitute = missingLatinSubstitute(fontFamily)
+  if (substitute) return substitute === 'Calibri' ? 1.2207 : 1.1724
   // unknown Western names: Word for Mac substitutes Cambria (probe 2026-08-23:
   // fabricated names and HCI Poppy both render as Cambria) — same factor as
   // the cambria branch above
@@ -427,7 +459,7 @@ export function symbolBulletLinePt(
   const asc = SYMBOL_FACE_ASCENT[symbolFont.trim().toLowerCase()]
   if (asc === undefined || !(markerPt > 0) || !(textPt > 0)) return null
   const f = (textFont ?? '').toLowerCase()
-  const desc = LATIN_DESCENT.find(([re]) => re.test(f))?.[1] ?? 0.25
+  const desc = LATIN_DESCENT.find(([re]) => re.test(f))?.[1] ?? embeddedBox(f)?.descent ?? 0.25
   const line = asc * markerPt + desc * textPt
   if (line <= lineHeightFactor(textFont ?? 'Calibri') * textPt + 0.01) return null
   return Math.round(line * 1000) / 1000
@@ -561,7 +593,7 @@ export function computeLineHeight(
   // max(rule value, snapped single). Holds for mult < 1 and atLeast; exact
   // never snaps; w:snapToGrid=0 opts a paragraph out (pitch 0 here).
   const pitchPx =
-    docGrid && (docGrid.type === 'lines' || docGrid.type === 'linesAndChars') && docGrid.linePitch
+    docGrid && (docGrid.type === 'lines' || docGrid.type === 'linesAndChars' || docGrid.type === 'snapToChars') && docGrid.linePitch
       ? docGrid.linePitch * TWIPS_TO_PX
       : 0
   const snapped = snapLineToPitch(naturalLineH, pitchPx)
@@ -691,19 +723,31 @@ export function fontChainMetricsPct(
 
 // ─── Document fontTable (word/fontTable.xml substitution hints) ─────────────
 
-/** current document's fontTable, keyed by NFKC-lowercased name */
-let docFontTable = new Map<string, { altName?: string; panose?: string }>()
+interface FontHints {
+  name: string
+  altName?: string
+  panose?: string
+  family?: string
+  charset?: string
+}
 
-export function setDocFontTable(
-  entries: ReadonlyArray<{ name: string; altName?: string; panose?: string }> | null | undefined,
-): void {
+/** Current document's fontTable, keyed by NFKC-lowercased name. */
+let docFontTable = new Map<string, FontHints>()
+
+export function setDocFontTable(entries: readonly FontHints[] | null | undefined): void {
   docFontTable = new Map()
-  for (const e of entries ?? []) {
-    docFontTable.set(e.name.normalize('NFKC').toLowerCase(), {
-      ...(e.altName ? { altName: e.altName } : {}),
-      ...(e.panose ? { panose: e.panose } : {}),
-    })
-  }
+  for (const e of entries ?? []) docFontTable.set(e.name.normalize('NFKC').toLowerCase(), e)
+}
+
+// A declared, unavailable Latin face follows w:family, not its PANOSE.
+// Do not substitute a live embedded face or the Korean charset route.
+function missingLatinSubstitute(font: string): 'Calibri' | 'Cambria' | undefined {
+  const key = font.normalize('NFKC').toLowerCase()
+  const hints = docFontTable.get(key)
+  if (!hints || hints.charset === '81' || embeddedBox(font) || isCjkFontName(font)) return
+  if (hints.altName && hints.altName.normalize('NFKC').toLowerCase() !== key) return
+  if (!isBundledFont(font) && isFontAvailable(font)) return
+  return hints.family?.toLowerCase() === 'roman' ? 'Cambria' : 'Calibri'
 }
 
 /** fontTable altName of a locally missing font (Word substitutes it wholesale) */
@@ -1091,6 +1135,8 @@ export function cssFontFamily(font: string, followAltName = true): string {
   if (altName && !/simhei|黑体|细黑|xihei/.test(altName.toLowerCase())) {
     return `${chain(font)},${cssFontFamily(altName, false)}`
   }
+  const substitute = missingLatinSubstitute(font)
+  if (substitute) return `${chain(font)},${cssFontFamily(substitute, false)}`
   // unknown font family: fontTable PANOSE decides serif-ness when the font is
   // missing, else guess by name (Song/Ming/Serif → serif fallback)
   const hint = missingLocally() ? panoseSerifHint(font) : undefined
@@ -1473,6 +1519,44 @@ export function cssLineHeight(
   // the unitless factor scales per run like before
   if (m) return m === 1 ? cssGridLineBase() : `var(--doc-line-max, calc(${FACTOR} * ${m}))`
   return null
+}
+
+/** A modelled Latin primary face sets the baseline even on a mixed-script line. */
+export function exactBaselineBox(chain: string): string {
+  const faces = chain
+    .split(',')
+    .map((name) => name.replace(/['"]/g, '').normalize('NFKC').toLowerCase().trim())
+  const clear = '--doc-font-skew:initial;--doc-font-box:initial'
+  // Do not borrow a Latin fallback's metrics when the primary face is unmodelled.
+  const modelled =
+    /aptos|calibri|carlito|cambria|caladea|times|liberation serif|\barial\b(?! unicode)|liberation sans|georgia|verdana|reference sans|tahoma|courier|trebuchet/
+  if (!modelled.test(faces[0])) return clear
+  type Boxes = Record<string, { ascent: number; descent: number }>
+  for (const face of faces) {
+    if (!face || face.startsWith('var(')) break
+    const box = (standInBoxes.bundled as Boxes)[face] ?? (standInBoxes.installed as Boxes)[face]
+    if (box) {
+      const skew = (box.ascent - box.descent).toFixed(4)
+      const height = (box.ascent + box.descent).toFixed(4)
+      return `--doc-font-skew:${skew};--doc-font-box:${height}`
+    }
+  }
+  return clear
+}
+
+export function cssLeadTop(
+  lineRule: 'auto' | 'atLeast' | 'exact' | undefined,
+  lineRawTwips: number | undefined,
+  lineSpacing: number | undefined,
+): string | null {
+  // exact: baseline at 0.8 x the rule (styles.css --doc-lead-exact from --doc-lh-cap
+  // and the face box); the fallback keeps the CSS centre where the box is unknown
+  if (lineRule === 'exact' && lineRawTwips) return 'var(--doc-lead-exact, 0px)'
+  if (lineRule === 'atLeast' && lineRawTwips != null) {
+    if (lineRawTwips === 0) return 'var(--doc-lead-gap, 0px)'
+    return `calc(max(0px, (${(lineRawTwips / 20).toFixed(1)}pt - var(--doc-line-grid, calc(var(--doc-line-factor,1.2) * 1em))) / 2) + var(--doc-lead-gap, 0px))`
+  }
+  return cssAutoLineMult(lineRule, lineRawTwips, lineSpacing) ? 'initial' : null
 }
 
 /** auto/multiple factor of a spacing declaration (grid span snapping scales by it) */

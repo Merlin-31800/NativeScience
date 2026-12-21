@@ -12,7 +12,7 @@ export interface PaneHostContextValue {
   currentModelId: string
   currentProviderId: string
   onModelChange: (modelId: string, providerId?: string) => void
-  /** 全局思考强度(undefined=跟随模型默认,不发送 reasoning_effort) */
+  /** 当前模型的推理档位，未指定时使用最高档 */
   reasoningEffort?: ReasoningEffort
   onReasoningEffortChange?: (effort?: ReasoningEffort) => void
   /** 落地页 Project or folder:系统目录选择器 → 切换全局工作区 */

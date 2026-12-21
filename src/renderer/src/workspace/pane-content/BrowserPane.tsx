@@ -1,3 +1,4 @@
+import { useTabLabel } from '../tab-label'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, Copy, Globe, RotateCw } from 'lucide-react'
 import type { TabContentProps } from '../tab-registry'
@@ -24,7 +25,8 @@ function webAddress(input: string): string | null {
   }
 }
 
-export function BrowserPane({ target, onTitle }: Props) {
+export function BrowserPane({ target, tabId, onTitle }: Props) {
+  const label = useTabLabel(tabId)
   const t = useDesktopText()
   const initial = webAddress(target.startUrl ?? '')
   const [address, setAddress] = useState(initial ?? '')
@@ -34,7 +36,7 @@ export function BrowserPane({ target, onTitle }: Props) {
   const view = useRef<Electron.WebviewTag | null>(null)
   const hasPage = !!src
   const titleHandler = useRef(onTitle)
-  titleHandler.current = onTitle
+  titleHandler.current = onTitle ?? label
 
   useEffect(() => {
     const el = view.current

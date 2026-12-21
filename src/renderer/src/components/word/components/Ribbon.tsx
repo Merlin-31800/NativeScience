@@ -1,13 +1,21 @@
+// GenOffice Docs 0688a850 · Copyright 2026 Mainfunc, Inc. · Apache-2.0
+// Native Science DW-001 RB: adapted keyboard, menu and command handling. See third-party/GenOffice-0688a850.
+import { useRibbonDensity } from './ribbon-density'
+import { densityLabels } from './density-labels'
+import { fitRibbon, styleCardRoom, wrapBigCaptions, fitTabRow } from './ribbon-tab-fit'
+import { LengthInput } from './LengthInput'
+import { MailingsTab, useMailPreview } from './ribbon-mailings-tab'
+import { menuKey } from '../shortcuts'
+import { useEditorState } from '@tiptap/react'
+// Derived from GenOffice Docs 0688a850 (Copyright 2026 Mainfunc, Inc., Apache-2.0).
+// Modified for Native Science DW-001. See third-party/GenOffice-0688a850/CHANGES.md.
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import type { ChainedCommands, Editor } from '@tiptap/core'
-import type { Command } from '@tiptap/pm/state'
+import { NodeSelection, type Command } from '@tiptap/pm/state'
+import { insertRowsOrColumns } from '../editor/table-ops'
 import type { Mark, Node as PMNode, ResolvedPos } from '@tiptap/pm/model'
 import {
-  addColumnAfter,
-  addColumnBefore,
-  addRowAfter,
-  addRowBefore,
   deleteColumn,
   deleteRow,
   deleteTable,
@@ -19,7 +27,7 @@ import {
 } from '@tiptap/pm/tables'
 import { setCellNineAlign, type NineH, type NineV } from '../editor/cell-nine-align'
 import { activeHfSurface, applyHfAlign, insertHfToken } from '../editor/hf-rich'
-import { DATE_TOKEN } from '../editor/hf-text'
+import { DATE_TOKEN, PAGE_TOKEN, TIME_TOKEN, TOTAL_TOKEN } from '../editor/hf-text'
 import type {
   Block,
   CustomNumberingLevel,
@@ -39,23 +47,22 @@ import type {
 import {
   ColorPicker,
   Dropdown,
-  RibbonCollapseButton,
   isSymbolFontFamily,
   useDismissablePopover,
-  useRibbonCollapse,
 } from '@genoffice/ui'
 import { HIGHLIGHT_CSS } from '../editor/extensions'
 import { applyCase, type CaseMode } from '../editor/case-transform'
 import { setParagraphDirection, setSelectionAlign } from '../editor/direction'
 import { setInactiveSelectionShown } from '../editor/inactive-selection'
 import { stepParagraphIndent } from '../editor/indent'
-import { beginForeignPaste, defaultPasteMode, stashPastePayload } from '../editor/paste-options'
 import { formatNumber } from '../editor/numbering'
 import type { InkTool } from '../editor/ink'
 import type { RibbonFormatState } from './ribbon-format-state'
+import { pxToTwips, twipsToPx } from './ruler-measurement'
 import { setSelectedColumnWidth } from '../editor/table-sizing'
 import {
   applyTablePreset,
+  clearTableStyle,
   repeatHeaderState,
   setTableAutoFit,
   setTableLookOption,
@@ -64,10 +71,8 @@ import {
 } from '../editor/table-properties'
 import { useI18n, type StringKey } from '../i18n/locale'
 import {
-  FONT_SIZES,
-  parseFontSizeInput,
+  CHINESE_FONT_SIZE_MAP,
   formatFontSizeDisplay,
-  PT_TO_CHINESE_FONT_SIZE,
 } from '../font-sizes'
 import { fontFamiliesFor, isEastAsianFontName } from '../font-list'
 import { useSystemFontFamilies } from '../system-fonts'
@@ -82,14 +87,16 @@ import {
   ReviewTab,
   ViewTab,
   type InkPenSettings,
+  type ReviewActions,
   type RevisionDisplayMode,
   type ViewMode,
-  insertImageFromDataUrl,
+  PasteSpecial,
+  pasteFromClipboard,
   applyParagraphStyle,
   setParaAttrs,
 } from './ribbon-tabs'
 import { getRecentWordFiles } from '../persistence'
-import { WRAP_OPTIONS } from './ContextMenu'
+import { setSelectedWrap, WRAP_OPTIONS } from './ContextMenu'
 import { CropDialog, CutoutDialog } from './PictureDialogs'
 import {
   IconAlignCenter,
@@ -109,6 +116,7 @@ import {
   IconBorderTop,
   IconBullets,
   IconCaret,
+  IconComments,
   IconGridSmall,
   IconCellAlignBottom,
   IconCellAlignMiddle,
@@ -157,7 +165,7 @@ import {
   IconPageNumber,
   IconClock,
 } from './icons'
-interface RibbonProps {
+interface RibbonProps extends ReviewActions {
   /** App keyboard shortcuts reuse ribbon closures through here (font-size stepping keeps its coalescing) */
   actionsRef?: React.MutableRefObject<{
     stepFontSize?: (dir: 1 | -1) => void
@@ -185,8 +193,10 @@ interface RibbonProps {
   onOpen: () => void
   onSave: () => void
   onSaveAs: () => void
+  onPrint: () => void
   section: SectionSettings | null
-  onSection: (next: SectionSettings) => void
+  onSection: (next: SectionSettings, sectionIndex?: number) => void
+  hfPosition?: { index: number; settings: SectionSettings | null }
   /** Multi-section documents: index of the cursor's section (0-based); null for single-section */
   activeSection: number | null
   onInsertSectionBreak: (type: 'nextPage' | 'continuous' | 'evenPage' | 'oddPage') => void
@@ -215,11 +225,11 @@ interface RibbonProps {
   zoteroNoteFields?: boolean
   onAddSource: (source: SourceInfo) => void
   /** TOC page-number backfill: docHeadings in document order → real page numbers (null when not computable) */
-  headingPages?: () => number[] | null
+  headingPages?: (positions?: number[]) => number[] | null
   zoom: number
   onZoom: (zoom: number) => void
   /** compute zoom from the current window size (Word: page width / whole page) */
-  onZoomFit: (mode: 'width' | 'page') => void
+  onZoomFit: (mode: 'width' | 'page' | 'multi') => void
   darkPage: boolean
   onDarkPage: (v: boolean) => void
   onAiPreset: (instruction: string) => void
@@ -230,6 +240,7 @@ interface RibbonProps {
   /** Word HF-02:enter in-place header editing (Insert > Header) */
   onEditHeader: () => void
   onPageNumFormat: () => void
+  onTocSettings?: () => void
   onInsertField: (instr: string) => void
   footer: HeaderFooter | null
   onFooter: (next: HeaderFooter) => void
@@ -248,6 +259,8 @@ interface RibbonProps {
   onShowRuler: (v: boolean) => void
   showNav: boolean
   onShowNav: (v: boolean) => void
+  showComments: boolean
+  onToggleComments: () => void
   commentCount: number
   /** unresolved root comments (drives the AI resolve-comments action) */
   openCommentCount: number
@@ -293,6 +306,7 @@ interface RibbonProps {
   onViewMode: (mode: ViewMode) => void
   readMode: boolean
   onReadMode: (v: boolean) => void
+  onFocusView: () => void
   showGrid: boolean
   onShowGrid: (v: boolean) => void
   splitView: boolean
@@ -359,9 +373,14 @@ const IN_TAB = new URLSearchParams(window.location.search).get('mode') === 'tab'
 
 const TABS = (
   IS_MAC
-    ? ['home', 'insert', 'draw', 'design', 'layout', 'references', 'review', 'view']
-    : ['file', 'home', 'insert', 'draw', 'design', 'layout', 'references', 'review', 'view']
+    ? ['home', 'insert', 'draw', 'design', 'layout', 'references', 'mailings', 'review', 'view']
+    : ['file', 'home', 'insert', 'draw', 'design', 'layout', 'references', 'mailings', 'review', 'view']
 ) as readonly string[]
+/** Word's top-right document mode: Viewing wins over Reviewing (read mode hides editing state) */
+export type DocMode = 'editing' | 'reviewing' | 'viewing'
+export const docModeOf = (readMode: boolean, trackChanges: boolean): DocMode =>
+  readMode ? 'viewing' : trackChanges ? 'reviewing' : 'editing'
+
 const TABLE_TABS = ['tableDesign', 'tableLayout'] as const
 const IMAGE_TABS = ['pictureFormat'] as const
 const SHAPE_TABS = ['shapeFormat'] as const
@@ -447,6 +466,7 @@ const TAB_LABEL_KEYS: Record<string, StringKey> = {
   design: 'ribbonTabDesign',
   layout: 'ribbonTabLayout',
   references: 'ribbonTabReferences',
+  mailings: 'ribbonTabMailings',
   review: 'ribbonTabReview',
   view: 'ribbonTabView',
   tableDesign: 'ribbonTabTableDesign',
@@ -470,7 +490,72 @@ const NOOP_CHAIN = new Proxy(
   { get: (_t, prop) => (prop === 'run' ? () => false : () => NOOP_CHAIN) },
 ) as ChainedCommands
 
-// (FONT_SIZES is imported from ../font-sizes with full Chinese scale support)
+// GenOffice 0688a850 renderer/i18n/ribbon labels in the supported locales.
+const TOGGLE_CASE_LABEL = {
+  'zh': '切换大小写',
+  'en': 'tOGGLE cASE',
+  'ja': '大文字と小文字を入れ替える',
+  'ko': '대/소문자 전환',
+  'fr': 'iNVERSER lA cASSE',
+  'de': 'gROSS-/kLEINSCHREIBUNG',
+  'es': 'aLTERNAR mAY/mIN',
+  'th': 'สลับตัวพิมพ์',
+  'id': 'bALIK hURUF bESAR/kECIL',
+  'ru': 'иЗМЕНИТЬ рЕГИСТР',
+  'ar': 'تبديل حالة الأحرف',
+  'pt': 'aLTERNAR mAIÚSCULAS/mINÚSCULAS',
+  'it': 'iNVERTI mAIUSCOLE/mINUSCOLE',
+  'pl': 'zAMIEŃ wIELKOŚĆ lITER',
+  'cs': 'pŘEPNOUT vELIKOST pÍSMEN',
+  'nl': 'hOOFDLETTERS wISSELEN',
+  'ms': 'tOGOL hURUF bESAR/kECIL',
+  'he': 'הפוך רישיות',
+  'hi': 'केस बदलें',
+  'zh-TW': '切換大小寫',
+} as const
+
+// GenOffice 0688a850 font-sizes.ts. Named rows and numeric steps have
+// different scales, e.g. 小三 (15pt) is not a step between 14 and 16.
+const SIZES_CJK_UI = [
+  5, 5.5, 6.5, 7.5, 8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72,
+]
+const SIZES_LATIN_UI = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72]
+const SIZES_JA_UI = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72]
+
+/** The numeric part of Word's size list for this UI language */
+function fontSizeList(lang: string): readonly number[] {
+  switch (lang) {
+    case 'zh':
+    case 'zh-TW':
+      return SIZES_CJK_UI
+    case 'ja':
+      return SIZES_JA_UI
+    default:
+      return SIZES_LATIN_UI
+  }
+}
+
+/**
+ * Increase / Decrease Font Size: walk the language's list; above its top go
+ * 80, 90, 100, ... by tens up to 1638; below its bottom move one point at a time
+ * down to 1.
+ */
+function stepSizeInList(base: number, dir: 1 | -1, lang: string): number {
+  const list = fontSizeList(lang)
+  const min = list[0]
+  const max = list[list.length - 1]
+  if (dir === 1) {
+    if (base >= max)
+      return Math.min(1638, base < 80 ? 80 : Math.floor(base / 10) * 10 + 10)
+    if (base < min) return Math.min(min, Math.floor(base) + 1)
+    return list.find((s) => s > base) ?? max
+  }
+  if (base > max) return base > 80 ? Math.ceil(base / 10) * 10 - 10 : max
+  if (base <= min) return Math.max(1, Math.ceil(base) - 1)
+  for (let i = list.length - 1; i >= 0; i -= 1) if (list[i] < base) return list[i]
+  return min
+}
+
 
 // A+/A- clicks closer together than this coalesce into one trailing apply;
 // must sit above burst-click spacing (~100-200ms) yet stay short enough that
@@ -686,8 +771,10 @@ function RibbonInner({
   onOpen,
   onSave,
   onSaveAs,
+  onPrint,
   section,
   onSection,
+  hfPosition,
   activeSection,
   onInsertSectionBreak,
   pageColor,
@@ -722,6 +809,7 @@ function RibbonInner({
   onHeader,
   onEditHeader,
   onPageNumFormat,
+  onTocSettings,
   onInsertField,
   footer,
   onFooter,
@@ -737,6 +825,8 @@ function RibbonInner({
   onShowRuler,
   showNav,
   onShowNav,
+  showComments,
+  onToggleComments,
   commentCount,
   openCommentCount,
   commentsView,
@@ -753,9 +843,14 @@ function RibbonInner({
   onSpellcheck,
   revisionDisplay,
   onRevisionDisplay,
+  balloonMode,
+  onBalloonMode,
+  markupFilter,
+  onToggleMarkupFilter,
   revisionCount,
-  onAcceptRevision,
-  onRejectRevision,
+  onRevisionScope,
+  onDeleteResolvedComments,
+  resolvedCommentCount,
   revisionAuthors,
   revisionAuthorFilter,
   onToggleRevisionAuthor,
@@ -771,6 +866,7 @@ function RibbonInner({
   onViewMode,
   readMode,
   onReadMode,
+  onFocusView,
   showGrid,
   onShowGrid,
   splitView,
@@ -781,8 +877,12 @@ function RibbonInner({
   hfEd,
 }: RibbonProps) {
   const { t, lang } = useI18n()
-  const collapse = useRibbonCollapse('aidocs.ribbonCollapsed')
+  const [compact, expand] = densityLabels[lang] ?? densityLabels.en
+  const collapse = useRibbonDensity('aidocs.ribbonCollapsed', {
+    collapse: t('ribbonCollapse'), compact, expand,
+  })
   const docEmpty = !hasDoc || fs.docEmpty
+  const mailPreview = useMailPreview(editor, hasDoc, filePath)
   const [tab, setTab] = useState<RibbonTab>('home')
   const [dropdown, setDropdown] = useState<string | null>(null)
   // null = Automatic: the pen button clears the run colour instead of writing one
@@ -798,9 +898,6 @@ function RibbonInner({
     head: number
     doc: PMNode | null
   }>({ pending: null, applied: null, timer: null, anchor: -1, head: -1, doc: null })
-  /** Enter pressed in a font combobox: the coming blur is an explicit commit,
-   *  which applies even an unchanged value (normalizes mixed selections, r121) */
-  const fontCommitRef = useRef(false)
   const lastRegularTab = useRef<(typeof TABS)[number]>('home')
   const wasInTable = useRef(false)
   const wasInImage = useRef(false)
@@ -845,7 +942,13 @@ function RibbonInner({
   const ed = sub ?? hfEd ?? editor
   // read-only (Restrict Editing / Read Mode): every edit command is fenced here,
   // button disabled states are only the visual layer on top
-  const canEdit = hasDoc && fs.editable
+  const canEdit = hasDoc && fs.editable && !readMode
+  // The format snapshot can stay identical across a selection change.
+  const hasRange = useEditorState({
+    editor: sub ?? editor,
+    selector: ({ editor: current }) => !!current && !current.state.selection.empty,
+  })
+  const canCopy = hasDoc && (hfEd ? !window.getSelection()?.isCollapsed : hasRange)
   const chain = () => (canEdit ? ed.chain().focus() : NOOP_CHAIN)
   /** alignment hits the HF surface while header/footer editing (HF rich);
    *  setSelectionAlign cannot run against the format shim */
@@ -857,9 +960,8 @@ function RibbonInner({
 
   useEffect(() => {
     if (inTable && !wasInTable.current) {
+      // GenOffice Docs Ribbon.tsx 819–832: existing tables only expose contextual tabs.
       wasInTable.current = true
-      setDropdown(null)
-      setTab('tableLayout')
     } else if (!inTable && wasInTable.current) {
       wasInTable.current = false
       setDropdown(null)
@@ -1089,25 +1191,63 @@ function RibbonInner({
       .run()
   }
 
-  /** Set the image display size proportionally (cm input; either side drives the other) */
-  const setPictureSizeCm = (dim: 'w' | 'h', cm: number) => {
-    if (!canEdit) return
-    const attrs = editor.getAttributes('docProtected')
-    const w = Number(attrs?.imageWidthPx)
-    const h = Number(attrs?.imageHeightPx)
-    if (attrs?.blockType !== 'image' || !w || !h || !(cm > 0)) return
-    const px = clampPictureCm(cm) * PX_PER_CM
-    const next =
-      dim === 'w'
-        ? {
-            imageWidthPx: Math.max(1, Math.round(px)),
-            imageHeightPx: Math.max(1, Math.round((px * h) / w)),
-          }
-        : {
-            imageWidthPx: Math.max(1, Math.round((px * w) / h)),
-            imageHeightPx: Math.max(1, Math.round(px)),
-          }
-    editor.chain().focus().updateAttributes('docProtected', next).run()
+  // DW-001 WRAP-03: keep subpixel dimensions until the DOCX writer converts to EMU.
+  const sizeTarget = useRef<NodeSelection | null>(null)
+  const pictureSizeInput = (dim: 'w' | 'h', label: string) => {
+    const px = dim === 'w' ? fs.imageWidthPx : fs.imageHeightPx
+    const display = px === null ? '' : (px / PX_PER_CM).toFixed(2)
+    return (
+      <label>
+        {label}
+        <input
+          type="number"
+          aria-label={label}
+          disabled={!canEdit}
+          min={PICTURE_CM_MIN}
+          max={PICTURE_CM_MAX}
+          step={0.01}
+          defaultValue={display}
+          onFocus={() => {
+            const sel = editor.state.selection
+            sizeTarget.current = sel instanceof NodeSelection ? sel : null
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 ||
+                (e.key !== 'Enter' && e.key !== 'Escape')) return
+            e.preventDefault()
+            e.stopPropagation()
+            if (e.repeat) return
+            if (e.key === 'Escape') sizeTarget.current = null
+            // Commit once on blur. Synchronous focus avoids stealing the next field's click.
+            e.currentTarget.blur()
+            if (!editor.isDestroyed) editor.view.focus()
+          }}
+          onBlur={(e) => {
+            const input = e.currentTarget
+            const cm = input.valueAsNumber
+            const target = sizeTarget.current
+            sizeTarget.current = null
+            const unchanged = input.value === display
+            input.value = display
+            if (unchanged || !target || !Number.isFinite(cm) || cm <= 0 || !canEdit ||
+                editor.isDestroyed || !editor.isEditable || editor.view.composing ||
+                target.$from.doc !== editor.state.doc || !target.eq(editor.state.selection) ||
+                target.node.type.name !== 'docProtected' || target.node.attrs.blockType !== 'image') return
+            const w = Number(target.node.attrs.imageWidthPx)
+            const h = Number(target.node.attrs.imageHeightPx)
+            if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return
+            const value = clampPictureCm(cm) * PX_PER_CM
+            const scale = value / (dim === 'w' ? w : h)
+            if (!Number.isFinite(scale) || Math.abs(scale - 1) < 1e-12) return
+            const imageWidthPx = dim === 'w' ? value : w * scale
+            const imageHeightPx = dim === 'h' ? value : h * scale
+            if (!Number.isFinite(imageWidthPx) || !Number.isFinite(imageHeightPx)) return
+            editor.commands.updateAttributes('docProtected', { imageWidthPx, imageHeightPx })
+          }}
+        />
+        {t('ribbonCm')}
+      </label>
+    )
   }
 
   /** Reset to the image's natural size (shrunk to 620px when exceeding body width, matching insertion) */
@@ -1132,8 +1272,9 @@ function RibbonInner({
     }
   }
 
+  const canAlignCells = canEdit && !trackChanges && !trackChangesForced
   const runTableCommand = (command: Command) => {
-    if (!canEdit) return
+    if (!canEdit || !editor.isEditable || editor.view.composing) return
     editor.view.focus()
     command(editor.state, editor.view.dispatch)
   }
@@ -1141,12 +1282,18 @@ function RibbonInner({
   // ---- Table borders / vertical alignment / row height & column width ----
   const [borderColor, setBorderColor] = useState('000000')
   const [borderSz, setBorderSz] = useState(4) // 1/8 pt:4 = 0.5pt
-  const sectionContentWidthPx = section
-    ? Math.max(1, (section.pageWidth - section.marginLeft - section.marginRight) / 15)
-    : 624
-  const maxRowHeightCm = section
-    ? (Math.max(1, section.pageHeight - section.marginTop - section.marginBottom) / 1440) * 2.54
-    : 23.28
+  const columnLimit = section ? (section.pageWidth - section.marginLeft - section.marginRight) / 15 : 0
+  const sectionContentWidthPx = section ? Math.max(1, columnLimit) : 624
+  const canInsertTablePart = (where: Parameters<typeof insertRowsOrColumns>[1]) =>
+    canEdit && !trackChanges && !trackChangesForced && !editor.isDestroyed && editor.isEditable &&
+    !editor.view.composing && !editor.storage.trackChanges?.enabled &&
+    (where === 'above' || where === 'below' || (Number.isFinite(columnLimit) && columnLimit > 0))
+  const insertTablePart = (where: Parameters<typeof insertRowsOrColumns>[1]) => {
+    if (canInsertTablePart(where)) runTableCommand(insertRowsOrColumns(1, where, columnLimit))
+  }
+  const maxRowHeightTwips = section
+    ? Math.max(1, section.pageHeight - section.marginTop - section.marginBottom)
+    : 13200
 
   type BorderSide = { style: string; szEighths?: number; color?: string }
   /** Apply borders to selected cells: all/outer/inner compute the four sides per cell from selection geometry; none clears explicitly.
@@ -1231,13 +1378,13 @@ function RibbonInner({
     view.dispatch(tr)
   }
 
-  /** Set row height for selected rows (cm; 0/empty = clear) */
-  const applyRowHeight = (cm: number | null) => {
+  /** Set row height for selected rows (twips; 0/empty = clear) */
+  const applyRowHeight = (height: number | null) => {
     if (!canEdit || !isInTable(editor.state)) return
     editor.view.focus()
     const { state, view } = editor
     const rect = selectedRect(state)
-    const twips = cm && cm > 0 ? Math.round((Math.min(cm, maxRowHeightCm) / 2.54) * 1440) : null
+    const twips = height && height > 0 ? Math.min(height, maxRowHeightTwips) : null
     let tr = state.tr
     rect.table.forEach((rowNode, offset, idx) => {
       if (idx < rect.top || idx >= rect.bottom) return
@@ -1249,11 +1396,11 @@ function RibbonInner({
     view.dispatch(tr)
   }
 
-  /** Set column width for selected columns (cm): writes the matching colwidth slot of every cell in the column */
-  const applyColumnWidth = (cm: number | null) => {
-    if (!canEdit || !isInTable(editor.state) || !cm || cm <= 0) return
+  /** Set column width for selected columns (twips): writes the matching colwidth slot of every cell in the column */
+  const applyColumnWidth = (twips: number | null) => {
+    if (!canEdit || !isInTable(editor.state) || !twips || twips <= 0) return
     editor.view.focus()
-    const px = Math.round((cm / 2.54) * 96)
+    const px = Math.max(1, Math.round(twipsToPx(twips)))
     setSelectedColumnWidth(px, sectionContentWidthPx)(editor.state, editor.view.dispatch)
   }
 
@@ -1263,8 +1410,8 @@ function RibbonInner({
       ? null
       : {
           key: fs.cellKey,
-          heightCm: fs.cellHeightCm,
-          widthCm: fs.cellWidthCm,
+          heightTwips: fs.cellHeightTwips,
+          widthTwips: fs.cellWidthPx === null ? null : pxToTwips(fs.cellWidthPx),
           vAlign: fs.cellVAlign,
         }
 
@@ -1404,39 +1551,54 @@ function RibbonInner({
             ? 'char:__preset_emphasis'
             : 'p'
 
-  // Style gallery overflow: cards that don't fit wrap onto a second row that
-  // the fixed-height gallery clips (whole cards only, never a half-cut one),
-  // and a "more styles" expander appears whenever cards are hidden. The
-  // gallery is then capped right after the last visible card so the expander
-  // hugs it instead of floating at the group's far edge.
-  const styleGalleryRef = useRef<HTMLDivElement | null>(null)
-  const [styleGalleryOverflow, setStyleGalleryOverflow] = useState(false)
-  useLayoutEffect(() => {
-    const el = styleGalleryRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const check = () => {
-      // measure the natural (uncapped) layout at the current wrapper width
-      el.style.maxWidth = ''
-      const cards = Array.from(el.children) as HTMLElement[]
-      const firstRow = cards.filter((c) => c.offsetTop === cards[0]?.offsetTop)
-      const overflow = firstRow.length < cards.length
-      if (overflow) {
-        const last = firstRow[firstRow.length - 1]
-        el.style.maxWidth = `${last.offsetLeft - firstRow[0].offsetLeft + last.offsetWidth}px`
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [inlineStyles, setInlineStyles] = useState(0)
+  const [edges, setEdges] = useState(0)
+  const lastFit = useRef({ width: 0, cards: 0, previous: -1 })
+  const syncEdges = () => {
+    const body = bodyRef.current
+    if (!body) return
+    const left = Math.abs(body.scrollLeft)
+    const next = (left > 1 ? 1 : 0) | (body.scrollWidth - left > body.clientWidth + 1 ? 2 : 0)
+    setEdges(old => old === next ? old : next)
+  }
+  const fitBody = () => {
+    const body = bodyRef.current
+    if (!body || !body.clientWidth) return
+    wrapBigCaptions(body)
+    fitRibbon(body)
+    let room = styleCardRoom(body)
+    const last = lastFit.current
+    if (room == null) last.previous = -1
+    else if (room !== last.cards) {
+      if (room === last.previous && body.clientWidth === last.width) room = Math.min(room, last.cards)
+      if (room !== last.cards) {
+        lastFit.current = { cards: room, width: body.clientWidth, previous: last.cards }
+        setInlineStyles(room)
       }
-      setStyleGalleryOverflow(overflow)
     }
-    check()
-    const ro = new ResizeObserver(check)
-    // observe the wrapper, not the gallery: once capped, the gallery no longer
-    // resizes with the window, so it would never re-trigger the observer
-    ro.observe(el.parentElement ?? el)
-    return () => ro.disconnect()
-    // re-check when the card set can change, and after the expander mounts or
-    // unmounts (it takes row width, which can change how many cards fit)
-  }, [tab, charStyleItems.length, lang, styleGalleryOverflow])
+    syncEdges()
+  }
+  const latestFit = useRef(fitBody)
+  latestFit.current = fitBody
+  useLayoutEffect(() => { if (bodyRef.current) bodyRef.current.scrollLeft = 0 }, [tab])
+  useLayoutEffect(() => latestFit.current())
+  useEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    const resize = new ResizeObserver(() => latestFit.current())
+    resize.observe(body)
+    return () => resize.disconnect()
+  }, [])
+  const scrollBand = (amount: number) => {
+    const body = bodyRef.current
+    if (body) body.scrollBy({ left: amount * body.clientWidth * 0.7, behavior: 'instant' })
+  }
 
   const currentSize = fs.fontSizePt
+  const sizeNames = lang.startsWith('zh') ? Object.entries(CHINESE_FONT_SIZE_MAP)
+    .map(([name, pt]) => [lang === 'zh-TW' ? name.replace('号', '號') : name, pt] as const) : []
+  const sizeLabel = sizeNames.find(([, pt]) => pt === currentSize)?.[0] ?? formatFontSizeDisplay(currentSize, lang)
   const currentFont = fs.fontFamily
   // The "(Body)" entry means "no explicit run font — inherit the document's body
   // font", so it has to name that font rather than a fixed one: docDefaults is what
@@ -1457,6 +1619,31 @@ function RibbonInner({
   const setTextStyle = (patch: Record<string, unknown>) => {
     chain().setMark('docTextStyle', patch).run()
     setDropdown(null)
+  }
+
+  // GenOffice 0688a850: blur cancels a draft. Enter explicitly applies it,
+  // including an unchanged value across mixed formatting.
+  const comboKey = (event: import('react').KeyboardEvent<HTMLInputElement>, commit: (raw: string) => void) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+        (event.key !== 'Enter' && event.key !== 'Escape')) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.repeat) return
+    const raw = event.currentTarget.value.trim()
+    event.currentTarget.blur()
+    setDropdown(null)
+    if (event.key === 'Enter' && canEdit) commit(raw)
+    else chain().run()
+  }
+  const commitSize = (text: string) => {
+    const raw = text.normalize('NFKC')
+    const pt = sizeNames.find(([name]) => name === raw)?.[1]
+      ?? Number(raw.replace(/\s*(pt|磅)$/i, ''))
+    if (!Number.isFinite(pt) || pt <= 0) {
+      chain().run()
+      return
+    }
+    setTextStyle({ sizeHalfPoints: Math.round(Math.min(1638, Math.max(1, pt)) * 2) })
   }
 
   /** font picks target only their script's rFonts slot (Word never flattens the other one) */
@@ -1502,14 +1689,14 @@ function RibbonInner({
   }
 
   /** Style cards, shared by the inline gallery and its overflow menu */
-  const renderStyleCards = (inMenu: boolean) => {
+  const renderStyleCards = (inMenu: boolean, limit = Infinity) => {
     const apply = (key: string) => {
       applyStyle(key)
       if (inMenu) setDropdown(null)
     }
     return (
       <>
-        {STYLE_GALLERY.map((s) => (
+        {STYLE_GALLERY.slice(0, limit).map((s) => (
           <button
             key={s.key}
             className={`style-card ${activeStyleKey === s.key ? 'active' : ''}`}
@@ -1520,7 +1707,7 @@ function RibbonInner({
             <span className="style-card-label">{t(s.labelKey)}</span>
           </button>
         ))}
-        {charStyleItems.map((s) => (
+        {charStyleItems.slice(0, Math.max(0, limit - STYLE_GALLERY.length)).map((s) => (
           <button
             key={s.key}
             className={`style-card style-card-char ${activeStyleKey === s.key ? 'active' : ''}`}
@@ -1581,7 +1768,15 @@ function RibbonInner({
     // size. `pending` also covers fs.fontSizePt lagging the last apply within
     // the window.
     const st = fontStepRef.current
+    if (!canEdit || (!hfEd && (!ed.isEditable || ed.view.composing))) return
+    if (st.timer !== null && (st.doc !== ed.state.doc ||
+        st.anchor !== ed.state.selection.anchor || st.head !== ed.state.selection.head)) {
+      window.clearTimeout(st.timer)
+      st.timer = null
+      st.pending = null
+    }
     const next = step(st.pending ?? currentSize)
+    if (next === (st.pending ?? currentSize)) return
     st.pending = next
     if (st.timer === null) {
       st.applied = next
@@ -1601,7 +1796,8 @@ function RibbonInner({
       st.timer = null
       const pending = st.pending
       st.pending = null
-      if (pending === null || pending === st.applied || !canEdit) return
+      if (pending === null || pending === st.applied || !canEdit || target.isDestroyed) return
+      if (!hfEd && (!target.isEditable || target.view.composing || !target.view.dom.isConnected)) return
       if (
         target.state.selection.anchor !== st.anchor ||
         target.state.selection.head !== st.head ||
@@ -1619,17 +1815,7 @@ function RibbonInner({
 
   /** A+/A- and ⇧⌘. / ⇧⌘,: walk Word's preset size list */
   const stepFontSize = (dir: 1 | -1) =>
-    applyFontStep((base) => {
-      const idx = FONT_SIZES.findIndex((s) => s >= base)
-      if (dir === 1)
-        return FONT_SIZES[
-          Math.min(
-            idx === -1 ? FONT_SIZES.length : idx + (FONT_SIZES[idx] === base ? 1 : 0),
-            FONT_SIZES.length - 1,
-          )
-        ]
-      return FONT_SIZES[Math.max(idx === -1 ? FONT_SIZES.length - 1 : idx - 1, 0)]
-    })
+    applyFontStep((base) => stepSizeInList(base, dir, lang))
 
   /** Word's ⌘] / ⌘[: exactly one point, within Word's 1–1638pt range */
   const nudgeFontSize = (dir: 1 | -1) =>
@@ -1907,11 +2093,14 @@ function RibbonInner({
   }, [painter, editor])
 
   const changeCase = (mode: CaseMode) => {
-    if (!canEdit) return
+    if (!canEdit || hfEd || !ed.isEditable || ed.view.composing) return
     applyCase(ed, mode)
     setDropdown(null)
+    // Closing the menu removes its focused button before the next frame.
+    ed.view.focus()
   }
 
+  const [pasteDialog, setPasteDialog] = useState<'special' | 'defaults' | null>(null)
   const clipboard = async (action: 'cut' | 'copy' | 'paste') => {
     if (action !== 'copy' && !canEdit) return
     if (action === 'paste') {
@@ -1933,74 +2122,22 @@ function RibbonInner({
               item && item.types.includes('text/plain')
                 ? await (await item.getType('text/plain')).text()
                 : ''
-            if (html || text) {
+            if ((html || text) && document.activeElement === surface && surface.isConnected) {
               document.execCommand(html ? 'insertHTML' : 'insertText', false, html || text)
             }
           } catch {
             const text = await navigator.clipboard.readText().catch(() => '')
-            if (text) document.execCommand('insertText', false, text)
+            if (text && document.activeElement === surface && surface.isConnected) document.execCommand('insertText', false, text)
           }
         }
         return
       }
-      // Same pipeline as Ctrl+V: pasteHTML/pasteText run the editor's full
-      // paste machinery, where readText + insertContent flattened everything
-      // to plain text (r127). The synthesized event carries a real
-      // clipboardData so App's handlePaste branches (empty-paragraph
-      // wholesale replace, markdown conversion, image priority) behave
-      // exactly as on a native paste.
-      const pasteEvent = (html: string | null, text: string): ClipboardEvent => {
-        const data = new DataTransfer()
-        if (html) data.setData('text/html', html)
-        if (text) data.setData('text/plain', text)
-        return new ClipboardEvent('paste', { clipboardData: data })
-      }
-      try {
-        for (const item of await navigator.clipboard.read()) {
-          const text = item.types.includes('text/plain')
-            ? await (await item.getType('text/plain')).text()
-            : ''
-          if (item.types.includes('text/html')) {
-            const html = await (await item.getType('text/html')).text()
-            if (html) {
-              // arm the foreign-paste handshake exactly like a Ctrl+V — the
-              // synthetic pasteHTML never fires the DOM paste handler, so
-              // ribbon pastes skipped the paste mode and the r181 fill
-              if (beginForeignPaste(html)) {
-                stashPastePayload({ html, text, mode: defaultPasteMode() })
-              }
-              ed.view.pasteHTML(html, pasteEvent(html, text))
-              ed.commands.focus()
-              return
-            }
-          }
-          // image priority mirrors Ctrl+V: an image wins over missing or
-          // whitespace-only plain text (OS clipboards often advertise an
-          // empty text/plain beside image/png)
-          const imageType = item.types.find((type) => type.startsWith('image/'))
-          if (imageType && !text.trim()) {
-            const blob = await item.getType(imageType)
-            const reader = new FileReader()
-            reader.onload = () => {
-              if (typeof reader.result === 'string') {
-                void insertImageFromDataUrl(ed, reader.result, 'Image (pasted)')
-              }
-            }
-            reader.readAsDataURL(blob)
-            return
-          }
-        }
-      } catch {
-        /* clipboard.read unavailable/denied: plain-text fallback below */
-      }
-      const text = await navigator.clipboard.readText()
-      if (text) {
-        ed.view.pasteText(text, pasteEvent(null, text))
-        ed.commands.focus()
-      }
+      await pasteFromClipboard(ed)
     } else {
+      if (!canCopy) return
+      if (hfEd) activeHfSurface()?.focus()
+      else ed.view.focus()
       document.execCommand(action)
-      ed.commands.focus()
     }
   }
 
@@ -2049,23 +2186,145 @@ function RibbonInner({
     </button>
   )
 
+  const zh = lang.startsWith('zh')
+  const modeLabels: Record<DocMode, string> = zh
+    ? { editing: '编辑', reviewing: '审阅', viewing: '查看' }
+    : { editing: 'Editing', reviewing: 'Reviewing', viewing: 'Viewing' }
+  const docMode = docModeOf(readMode, trackChanges)
+  const applyDocMode = (m: DocMode) => {
+    if (m === 'viewing') {
+      onReadMode(true)
+      return
+    }
+    if (readMode) onReadMode(false)
+    if (m === 'reviewing') {
+      if (!trackChanges) onTrackChanges(true)
+    } else if (trackChanges && !trackChangesForced) {
+      onTrackChanges(false)
+    }
+  }
+  // the tab row, in order: what ribbon-tab-fit may move into the more menu
+  const rowTabs: string[] = [
+    ...TABS.filter((name) => name !== 'file'),
+    ...(inTable ? TABLE_TABS : []),
+    ...(inImage ? IMAGE_TABS : []),
+    ...(inShape ? SHAPE_TABS : []),
+    ...(activeHfEditing || tab === 'headerFooter' ? HF_TABS : []),
+  ]
+  const tabsRowRef = useRef<HTMLDivElement>(null)
+  const [tabsOut, setTabsOut] = useState<string[]>([])
+  const tabFitKey = useRef('')
+  const tabRowState = `${lang}|${showComments}|${tab}|${docMode}|${rowTabs.map((name) => t(TAB_LABEL_KEYS[name])).join('|')}`
+  const fitTabs = () => {
+    const row = tabsRowRef.current
+    if (!row) return
+    const key = `${row.clientWidth}|${tabRowState}`
+    if (tabFitKey.current === key) return
+    tabFitKey.current = key
+    const out = fitTabRow(row, rowTabs, tab)
+    setTabsOut((prev) => (prev.join() === out.join() ? prev : out))
+  }
+  const fitTabsRef = useRef(fitTabs)
+  fitTabsRef.current = fitTabs
+  // every render: a contextual tab, a tab switch or a new language changes what fits
+  useLayoutEffect(() => fitTabsRef.current())
+  const focusTab = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (focusTab.current !== tab) return
+    focusTab.current = null
+    tabsRowRef.current?.querySelector<HTMLButtonElement>(`[data-tab="${tab}"]`)?.focus({ preventScroll: true })
+  }, [tab])
+  useEffect(() => {
+    const row = tabsRowRef.current
+    if (!row || typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(() => fitTabsRef.current())
+    watch.observe(row)
+    return () => watch.disconnect()
+  }, [])
+  // Keep menus within the embedded pane even when its width changes mid-command.
+  useLayoutEffect(() => {
+    const row = tabsRowRef.current
+    const menu = row?.parentElement?.querySelector<HTMLElement>('.file-menu, .style-gallery-menu, .table-picker, .layout-menu, .paste-menu, .case-menu, .nine-align-pop, .rb-font-size-menu, .rb-font-family-menu')
+    if (!row || !menu) return
+    const position = () => {
+      const host = row.getBoundingClientRect()
+      menu.style.translate = ''
+      menu.style.maxWidth = Math.max(0, host.width - 8) + 'px'
+      const rect = menu.getBoundingClientRect()
+      const x = Math.max(host.left + 4 - rect.left, Math.min(0, host.right - 4 - rect.right))
+      menu.style.translate = x + 'px'
+      menu.style.maxHeight = Math.max(0, Math.min(innerHeight - rect.top - 8, innerHeight * .8)) + 'px'
+      menu.style.overflowY = 'auto'
+    }
+    position()
+    const observer = new ResizeObserver(position)
+    observer.observe(row)
+    window.addEventListener('resize', position)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+    }
+  }, [dropdown, tabsOut])
+  // every tab back on the row: the » leaves, and its menu must not reopen with it later
+  useEffect(() => {
+    if (tabsOut.length === 0) setDropdown((v) => (v === 'tabsMore' ? null : v))
+  }, [tabsOut])
+  /** a tab picked from the more menu: the same as pressing it on the row */
+  const pickMenuTab = (name: string) => {
+    focusTab.current = name
+    collapse.onTabPress(false)
+    if ((TABS as readonly string[]).includes(name))
+      lastRegularTab.current = name as (typeof TABS)[number]
+    setTab(name as RibbonTab)
+    setDropdown(null)
+  }
+
   return (
     <div className={`ribbon ${collapse.rootClass}`} ref={collapse.rootRef}>
       <div
         className={`ribbon-tabs ${IN_TAB ? '' : IS_MAC ? 'ribbon-tabs-mac' : 'ribbon-tabs-win'}`}
+        ref={tabsRowRef}
+        onKeyDown={(event) => {
+          const target = event.target
+          if (!(target instanceof HTMLButtonElement)) return
+          const wrap = target.closest('.file-tab-wrap, .mode-menu-wrap')
+          if (!wrap) return
+          const trigger = wrap.querySelector<HTMLButtonElement>(':scope > button')
+          if (!trigger) return
+          const items = Array.from(wrap.querySelectorAll<HTMLButtonElement>('.file-menu button'))
+          if (!items.length && !['Enter', ' '].includes(event.key)) return
+          menuKey(event, target, items, () => {
+            setDropdown(null)
+            trigger.focus({ preventScroll: true })
+          })
+        }}
+        onClickCapture={(event) => {
+          const target = event.target
+          if (!(target instanceof Element)) return
+          const panel = target.closest('.file-menu')
+          if (panel && target.closest('button:enabled')) {
+            panel.parentElement?.querySelector<HTMLButtonElement>(':scope > button')?.focus({ preventScroll: true })
+          }
+        }}
+        onBlur={(event) => {
+          const wrap = event.target.closest('.file-tab-wrap, .mode-menu-wrap')
+          if (wrap && event.relatedTarget && !wrap.contains(event.relatedTarget)) setDropdown(null)
+        }}
         onDoubleClick={collapse.onTabsDoubleClick}
       >
         {!IS_MAC && (
           <div className="file-tab-wrap">
             <button
               className={`ribbon-tab ribbon-tab-file ${dropdown === 'file' ? 'open' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={dropdown === 'file'}
               onClick={() => setDropdown((v) => (v === 'file' ? null : 'file'))}
             >
               {t('ribbonTabFile')}
             </button>
             {dropdown === 'file' && (
-              <div data-rb-panel="" className="file-menu">
-                <button
+              <div data-rb-panel="" className="file-menu" role="menu">
+                <button role="menuitem"
                   onClick={() => {
                     setDropdown(null)
                     onOpen()
@@ -2073,7 +2332,7 @@ function RibbonInner({
                 >
                   {t('ribbonOpen')} <span className="file-menu-key">Ctrl+O</span>
                 </button>
-                <button
+                <button role="menuitem"
                   disabled={!hasDoc}
                   onClick={() => {
                     setDropdown(null)
@@ -2082,7 +2341,7 @@ function RibbonInner({
                 >
                   {t('ribbonSave')} <span className="file-menu-key">Ctrl+S</span>
                 </button>
-                <button
+                <button role="menuitem"
                   disabled={!hasDoc}
                   onClick={() => {
                     setDropdown(null)
@@ -2090,6 +2349,13 @@ function RibbonInner({
                   }}
                 >
                   {t('ribbonSaveAs')} <span className="file-menu-key">Ctrl+Shift+S</span>
+                </button>
+                <button role="menuitem" className="qa-name-with-ai" disabled
+                  title={zh ? '尚未启用 AI 命名' : 'AI naming is unavailable'}>
+                  {zh ? '以 AI 命名…' : 'Name with AI…'}
+                </button>
+                <button role="menuitem" disabled={!hasDoc} onClick={() => { setDropdown(null); onPrint() }}>
+                  {t('appPrintTitle')} <span className="file-menu-key">Ctrl+P</span>
                 </button>
                 {(() => {
                   const recents = getRecentWordFiles()
@@ -2103,7 +2369,7 @@ function RibbonInner({
                       {recents.slice(0, 8).map((fp) => {
                         const name = fp.split(/[\\/]/).pop() || fp
                         return (
-                          <button
+                          <button role="menuitem"
                             key={fp}
                             title={fp}
                             style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', padding: '5px 10px', width: '100%', textAlign: 'left' }}
@@ -2132,7 +2398,9 @@ function RibbonInner({
         {TABS.filter((tabName) => tabName !== 'file').map((tabName) => (
           <button
             key={tabName}
-            className={`ribbon-tab ${tab === tabName ? 'active' : ''}`}
+            data-tab={tabName}
+            className={`ribbon-tab ${collapse.tabClass(tab === tabName)}`}
+            data-tip={collapse.tabTip(tab === tabName)}
             onClick={() => {
               collapse.onTabPress(tab === tabName)
               lastRegularTab.current = tabName
@@ -2148,7 +2416,9 @@ function RibbonInner({
           TABLE_TABS.map((tableTab) => (
             <button
               key={tableTab}
-              className={`ribbon-tab ${tab === tableTab ? 'active' : ''}`}
+              data-tab={tableTab}
+              className={`ribbon-tab ${collapse.tabClass(tab === tableTab)}`}
+              data-tip={collapse.tabTip(tab === tableTab)}
               onClick={() => {
                 collapse.onTabPress(tab === tableTab)
                 setTab(tableTab)
@@ -2162,7 +2432,9 @@ function RibbonInner({
           IMAGE_TABS.map((imageTab) => (
             <button
               key={imageTab}
-              className={`ribbon-tab ${tab === imageTab ? 'active' : ''}`}
+              data-tab={imageTab}
+              className={`ribbon-tab ${collapse.tabClass(tab === imageTab)}`}
+              data-tip={collapse.tabTip(tab === imageTab)}
               onClick={() => {
                 collapse.onTabPress(tab === imageTab)
                 setTab(imageTab)
@@ -2176,7 +2448,9 @@ function RibbonInner({
           SHAPE_TABS.map((shapeTab) => (
             <button
               key={shapeTab}
-              className={`ribbon-tab ${tab === shapeTab ? 'active' : ''}`}
+              data-tab={shapeTab}
+              className={`ribbon-tab ${collapse.tabClass(tab === shapeTab)}`}
+              data-tip={collapse.tabTip(tab === shapeTab)}
               onClick={() => {
                 collapse.onTabPress(tab === shapeTab)
                 setTab(shapeTab)
@@ -2190,6 +2464,7 @@ function RibbonInner({
           HF_TABS.map((hfTab) => (
             <button
               key={hfTab}
+              data-tab={hfTab}
               className={`ribbon-tab ribbon-tab-contextual ${tab === hfTab ? 'active' : ''}`}
               onClick={() => {
                 collapse.onTabPress(tab === hfTab)
@@ -2200,11 +2475,160 @@ function RibbonInner({
               {t(TAB_LABEL_KEYS[hfTab])}
             </button>
           ))}
+        {/* tabs that do not fit the row (ribbon-tab-fit); shown only while one is out */}
+        <div className="mode-menu-wrap ribbon-tabs-more">
+          <button
+            type="button"
+            className={`ribbon-tabs-more-btn ${dropdown === 'tabsMore' ? 'open' : ''}`}
+            aria-label={zh ? '更多标签' : 'More tabs'}
+            data-tip={zh ? '更多标签' : 'More tabs'}
+            aria-haspopup="menu"
+            aria-expanded={dropdown === 'tabsMore'}
+            // command-exempt: opens the tab row's own overflow menu (UI state)
+            onClick={() => setDropdown((v) => (v === 'tabsMore' ? null : 'tabsMore'))}
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m3.5 4 4 4-4 4M8.5 4l4 4-4 4" />
+            </svg>
+          </button>
+          {dropdown === 'tabsMore' && (
+            <div data-rb-panel="" className="file-menu ribbon-tabs-more-menu" role="menu">
+              {tabsOut.map((name) => (
+                <button
+                  key={name}
+                  role="menuitem"
+                  // command-exempt: switches the ribbon tab, like pressing it on the row (UI state)
+                  onClick={() => pickMenuTab(name)}
+                >
+                  {t(TAB_LABEL_KEYS[name])}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <span className="ribbon-tabs-spacer" />
+        <div className="ribbon-mode-cluster">
+          <div className="ribbon-mode-split">
+            <button
+              type="button"
+              className={`ribbon-mode-btn ${showComments ? 'on' : ''}`}
+              disabled={!hasDoc}
+              aria-label={t('ribbonShowComments')}
+              aria-pressed={showComments}
+              data-tip={t('ribbonShowCommentsTip', { count: commentCount })}
+              onClick={onToggleComments}
+            >
+              <IconComments size={16} />
+              <span className="ribbon-mode-text">{t('ribbonShowComments')}</span>
+            </button>
+            <div className="mode-menu-wrap">
+              <button
+                type="button"
+                className={`ribbon-mode-btn ${dropdown === 'commentsMode' ? 'open' : ''}`}
+                disabled={!hasDoc}
+                aria-label={t('ribbonShowComments')}
+                aria-haspopup="menu"
+                aria-expanded={dropdown === 'commentsMode'}
+                onClick={() => setDropdown((v) => (v === 'commentsMode' ? null : 'commentsMode'))}
+              >
+                <span className="ribbon-mode-caret">
+                  <IconCaret size={8} />
+                </span>
+              </button>
+              {dropdown === 'commentsMode' && (
+                <div data-rb-panel="" className="file-menu mode-menu" role="menu">
+                  {(['contextual', 'list'] as const).map((m) => (
+                    <button
+                      key={m}
+                      role="menuitemradio"
+                      aria-checked={commentsView === m}
+                      onClick={() => {
+                        setDropdown(null)
+                        onCommentsView(m)
+                      }}
+                    >
+                      <span className="mode-menu-check">{commentsView === m ? '✓' : ''}</span>
+                      {t(m === 'list' ? 'ribbonCommentsList' : 'ribbonCommentsContextual')}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="mode-menu-wrap">
+            <button
+              type="button"
+              className={`ribbon-mode-btn ${dropdown === 'docMode' ? 'open' : ''}`}
+              disabled={!hasDoc}
+              aria-haspopup="menu"
+              aria-expanded={dropdown === 'docMode'}
+              onClick={() => setDropdown((v) => (v === 'docMode' ? null : 'docMode'))}
+            >
+              <span className="ribbon-mode-text">{modeLabels[docMode]}</span>
+              <span className="ribbon-mode-caret">
+                <IconCaret size={8} />
+              </span>
+            </button>
+            {dropdown === 'docMode' && (
+              <div data-rb-panel="" className="file-menu mode-menu" role="menu">
+                {(['editing', 'reviewing', 'viewing'] as const).map((m) => (
+                  <button
+                    key={m}
+                    role="menuitemradio"
+                    aria-checked={docMode === m}
+                    // Editing needs the recorder off (impossible under forced track changes);
+                    // Reviewing records changes, so it needs an editable document
+                    disabled={
+                      m === 'editing'
+                        ? !fs.editable || trackChangesForced
+                        : m === 'reviewing'
+                          ? !fs.editable
+                          : false
+                    }
+                    onClick={() => {
+                      setDropdown(null)
+                      applyDocMode(m)
+                    }}
+                  >
+                    <span className="mode-menu-check">{docMode === m ? '✓' : ''}</span>
+                    {modeLabels[m]}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
         {trailingActions}
       </div>
 
-      <div className="ribbon-body" data-ribbon-body="">
+      {!!(edges & 1) && <button className="dw-ribbon-edge start" aria-label={zh ? '向左滚动功能区' : 'Scroll ribbon left'}
+        onClick={() => scrollBand(-1)}>‹</button>}
+      {!!(edges & 2) && <button className="dw-ribbon-edge end" aria-label={zh ? '向右滚动功能区' : 'Scroll ribbon right'}
+        onClick={() => scrollBand(1)}>›</button>}
+      <div className="ribbon-body" data-ribbon-body="" ref={bodyRef} onScroll={syncEdges}
+        onKeyDown={(e) => {
+          if (!dropdown || !(e.target instanceof HTMLButtonElement)) return
+          const wrap = e.target.closest('.rb-split-wrap, .table-tool-group')
+          const panel = wrap?.querySelector<HTMLElement>(':scope > [data-rb-panel]')
+          if (!panel?.matches('.style-gallery-menu, .layout-menu, .paste-menu, .case-menu, .nine-align-pop, .rb-font-size-menu, .rb-font-family-menu')) return
+          const trigger = wrap?.querySelector<HTMLButtonElement>(':scope > button[aria-expanded=true], :scope > .table-tool-row > button[aria-expanded=true]')
+            ?? wrap?.querySelector<HTMLButtonElement>(':scope > button.rb-big')
+          if (e.target !== trigger && !panel.contains(e.target)) return
+          menuKey(e, e.target, Array.from(panel.querySelectorAll('button')), () => {
+            setDropdown(null)
+            trigger?.focus()
+          })
+        }}>
         {tab === 'headerFooter' ? (
           <div className="table-ribbon-body">
             {/* ---- Options: Different First Page / Different Odd & Even ---- */}
@@ -2241,45 +2665,30 @@ function RibbonInner({
 
             {/* ---- Position: Header from Top / Footer from Bottom ---- */}
             <div className="ribbon-group">
-              <div
-                className="ribbon-group-items"
-                style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 6 }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                  <span style={{ minWidth: 80 }}>{t('ribbonHeaderDistance')}:</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max="10"
-                    style={{ width: 55, height: 22, padding: '0 4px', fontSize: 12 }}
-                    value={((section?.headerDist ?? 720) / 567).toFixed(1)}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value)
-                      if (!isNaN(val) && section) {
-                        onSection({ ...section, headerDist: Math.round(val * 567) })
-                      }
-                    }}
-                  />
-                  <span>cm</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                  <span style={{ minWidth: 80 }}>{t('ribbonFooterDistance')}:</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    max="10"
-                    style={{ width: 55, height: 22, padding: '0 4px', fontSize: 12 }}
-                    value={((section?.footerDist ?? 720) / 567).toFixed(1)}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value)
-                      if (!isNaN(val) && section) {
-                        onSection({ ...section, footerDist: Math.round(val * 567) })
-                      }
-                    }}
-                  />
-                  <span>cm</span>
+              <div className="ribbon-group-items">
+                <div className="rb-col hf-distances">
+                  {(['headerDist', 'footerDist'] as const).map((key) => {
+                    const label = t(key === 'headerDist' ? 'ribbonHeaderDistance' : 'ribbonFooterDistance')
+                    const current = hfPosition?.settings ?? section
+                    return (
+                      <label className="layout-num hf-distance" data-tip={label} key={key}>
+                        <span>{label}</span>
+                        <LengthInput
+                          value={current?.[key] ?? 720}
+                          min={0}
+                          max={31680}
+                          ariaLabel={label}
+                          disabled={!canEdit || !current}
+                          onCommit={(twips) => {
+                            if (current && twips != null) {
+                              onSection({ ...current, [key]: twips }, hfPosition?.index)
+                            }
+                          }}
+                          onEnter={() => (document.activeElement as HTMLElement | null)?.blur()}
+                        />
+                      </label>
+                    )
+                  })}
                 </div>
               </div>
               <div className="ribbon-group-label">{t('ribbonGroupPosition')}</div>
@@ -2288,28 +2697,57 @@ function RibbonInner({
             {/* ---- Page Numbers & Date/Time (Word: HF tab Insert group) ---- */}
             <div className="ribbon-group">
               <div className="ribbon-group-items">
-                <button
-                  className="rb-big"
-                  onClick={onPageNumFormat}
-                  data-tip={t('ribbonPageNumber')}
-                >
-                  <span className="rb-big-icon">
-                    <IconPageNumber size={28} />
-                  </span>
-                  <span>{t('ribbonPageNumber')}</span>
-                </button>
-                {/* HF-03: inserts the {DATE} field token at the caret */}
-                <button
-                  className="rb-big"
-                  disabled={!activeHfEditing}
-                  data-tip={t('ribbonHfDateTimeTip')}
-                  onClick={() => insertHfToken(DATE_TOKEN)}
-                >
-                  <span className="rb-big-icon">
-                    <IconClock size={28} />
-                  </span>
-                  <span>{t('ribbonHfDateTime')}</span>
-                </button>
+                {(['hf-page', 'hf-datetime'] as const).map((name) => {
+                  const page = name === 'hf-page'
+                  const field = (token: string, label: string) => (
+                    <button
+                      role="menuitem"
+                      disabled={!activeHfEditing || !canEdit}
+                      onClick={() => {
+                        setDropdown(null)
+                        if (activeHfEditing && canEdit) insertHfToken(token)
+                      }}
+                    >
+                      {label}
+                    </button>
+                  )
+                  return (
+                    <div key={name} className="rb-split-wrap">
+                      <button
+                        className="rb-big"
+                        disabled={!activeHfEditing || !canEdit}
+                        aria-expanded={dropdown === name}
+                        aria-haspopup="menu"
+                        data-tip={t(page ? 'ribbonPageNumber' : 'ribbonHfDateTime')}
+                        onClick={() => setDropdown(v => v === name ? null : name)}
+                      >
+                        <span className="rb-big-icon">
+                          {page ? <IconPageNumber size={28} /> : <IconClock size={28} />}
+                          <IconCaret />
+                        </span>
+                        <span>{t(page ? 'ribbonPageNumber' : 'ribbonHfDateTime')}</span>
+                      </button>
+                      {dropdown === name && (
+                        <div data-rb-panel="" className="layout-menu" role="menu">
+                          {page ? (
+                            <>
+                              {field(PAGE_TOKEN, zh ? '当前位置' : 'Current Position')}
+                              {field(TOTAL_TOKEN, zh ? '总页数' : 'Number of Pages')}
+                              <button role="menuitem" onClick={() => { setDropdown(null); onPageNumFormat() }}>
+                                {t('ribbonPnFormat')}
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {field(DATE_TOKEN, zh ? '日期' : 'Date')}
+                              {field(TIME_TOKEN, zh ? '时间' : 'Time')}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
               <div className="ribbon-group-label">{t('ribbonGroupHeaderFooter')}</div>
             </div>
@@ -2513,7 +2951,7 @@ function RibbonInner({
                     onClick={() => rotatePicture(90)}
                   >
                     <IconRotateRight size={18} />
-                    <span>{t('ribbonRotateRight')}</span>
+                    <span className="rb-small-label">{t('ribbonRotateRight')}</span>
                   </button>
                   <button
                     className="rb-small"
@@ -2521,7 +2959,7 @@ function RibbonInner({
                     onClick={() => rotatePicture(-90)}
                   >
                     <IconRotateLeft size={18} />
-                    <span>{t('ribbonRotateLeft')}</span>
+                    <span className="rb-small-label">{t('ribbonRotateLeft')}</span>
                   </button>
                 </div>
                 <div className="rb-col">
@@ -2531,7 +2969,7 @@ function RibbonInner({
                     onClick={() => flipPicture('h')}
                   >
                     <IconFlipH size={18} />
-                    <span>{t('ribbonFlipH')}</span>
+                    <span className="rb-small-label">{t('ribbonFlipH')}</span>
                   </button>
                   <button
                     className={fs.imageFlipV ? 'rb-small active' : 'rb-small'}
@@ -2539,7 +2977,7 @@ function RibbonInner({
                     onClick={() => flipPicture('v')}
                   >
                     <IconFlipV size={18} />
-                    <span>{t('ribbonFlipV')}</span>
+                    <span className="rb-small-label">{t('ribbonFlipV')}</span>
                   </button>
                 </div>
               </div>
@@ -2559,12 +2997,7 @@ function RibbonInner({
                     label: t(opt.labelKey),
                   }))}
                   onPick={(v) => {
-                    if (!canEdit) return
-                    editor
-                      .chain()
-                      .focus()
-                      .updateAttributes('docProtected', { imageWrap: v || null })
-                      .run()
+                    if (canEdit) setSelectedWrap(editor, v || null)
                   }}
                 />
               </div>
@@ -2610,66 +3043,8 @@ function RibbonInner({
                 className="table-tool-row table-size-inputs"
                 key={`${fs.imageWidthPx ?? ''}x${fs.imageHeightPx ?? ''}`}
               >
-                <label>
-                  {t('ribbonPicHeight')}
-                  <input
-                    type="number"
-                    min={PICTURE_CM_MIN}
-                    max={PICTURE_CM_MAX}
-                    step={0.1}
-                    defaultValue={
-                      fs.imageHeightPx !== null ? (fs.imageHeightPx / PX_PER_CM).toFixed(2) : ''
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const v = parseFloat((e.target as HTMLInputElement).value)
-                        if (Number.isFinite(v) && v > 0) setPictureSizeCm('h', v)
-                      }
-                    }}
-                    onBlur={(e) => {
-                      const v = parseFloat(e.target.value)
-                      const cur = fs.imageHeightPx !== null ? fs.imageHeightPx / PX_PER_CM : null
-                      if (
-                        Number.isFinite(v) &&
-                        v > 0 &&
-                        (cur === null || Math.abs(v - cur) > 0.01)
-                      ) {
-                        setPictureSizeCm('h', v)
-                      }
-                    }}
-                  />
-                  {t('ribbonCm')}
-                </label>
-                <label>
-                  {t('ribbonPicWidth')}
-                  <input
-                    type="number"
-                    min={PICTURE_CM_MIN}
-                    max={PICTURE_CM_MAX}
-                    step={0.1}
-                    defaultValue={
-                      fs.imageWidthPx !== null ? (fs.imageWidthPx / PX_PER_CM).toFixed(2) : ''
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const v = parseFloat((e.target as HTMLInputElement).value)
-                        if (Number.isFinite(v) && v > 0) setPictureSizeCm('w', v)
-                      }
-                    }}
-                    onBlur={(e) => {
-                      const v = parseFloat(e.target.value)
-                      const cur = fs.imageWidthPx !== null ? fs.imageWidthPx / PX_PER_CM : null
-                      if (
-                        Number.isFinite(v) &&
-                        v > 0 &&
-                        (cur === null || Math.abs(v - cur) > 0.01)
-                      ) {
-                        setPictureSizeCm('w', v)
-                      }
-                    }}
-                  />
-                  {t('ribbonCm')}
-                </label>
+                {pictureSizeInput('h', t('ribbonPicHeight'))}
+                {pictureSizeInput('w', t('ribbonPicWidth'))}
               </div>
               <div className="table-tool-row">
                 <button data-tip={t('ribbonResetSizeTip')} onClick={() => void resetPictureSize()}>
@@ -2682,73 +3057,115 @@ function RibbonInner({
         ) : tab === 'tableDesign' ? (
           <div className="table-ribbon-body">
             <div className="table-tool-group">
-              <div className="table-style-gallery">
-                <button
-                  className="table-style-card"
-                  data-tip={t('ribbonRemoveTableStyleTip')}
-                  onClick={() => chain().updateAttributes('docTable', { tblStyleId: null }).run()}
-                >
-                  <span className="table-style-card-grid plain" />
-                  <span>{t('ribbonNoStyle')}</span>
-                </button>
-                {TABLE_PRESETS.map((preset) => (
+              <div className="table-tool-row">
+                <div className="table-style-gallery">
                   <button
-                    key={preset.label}
                     className="table-style-card"
-                    data-tip={t(preset.label)}
-                    onClick={() => runTableCommand(applyTablePreset(preset))}
+                    data-tip={t('ribbonRemoveTableStyleTip')}
+                    disabled={!canAlignCells}
+                    onClick={() => runTableCommand(clearTableStyle)}
                   >
-                    <span
-                      className="table-style-card-grid"
-                      style={
-                        preset.kind === 'threeLine'
-                          ? {
-                              borderTop: '2px solid #000',
-                              borderBottom: '2px solid #000',
-                              borderLeft: 'none',
-                              borderRight: 'none',
-                              background:
-                                'linear-gradient(to bottom, transparent 35%, #000 35%, #000 45%, transparent 45%)',
-                            }
-                          : {
-                              borderColor: `#${preset.borderColor}`,
-                              borderTopColor: `#${preset.headerFill ?? 'FFFFFF'}`,
-                              background: `repeating-linear-gradient(to bottom,#${preset.band1Fill ?? 'FFFFFF'} 0 50%,#${preset.band2Fill ?? preset.band1Fill ?? 'FFFFFF'} 50% 100%)`,
-                            }
-                      }
-                    />
-                    <span>{t(preset.label)}</span>
+                    <span className="table-style-card-grid plain" />
+                    <span>{t('ribbonNoStyle')}</span>
                   </button>
-                ))}
-                {[...(styles?.values() ?? [])]
-                  .filter((info) => info.type === 'table' && info.styleId !== 'TableNormal')
-                  .map((info) => (
+                  {TABLE_PRESETS.map((preset) => (
                     <button
-                      key={info.styleId}
-                      className={
-                        tableAttrs.tblStyleId === info.styleId
-                          ? 'table-style-card active'
-                          : 'table-style-card'
-                      }
-                      data-tip={t('ribbonApplyTableStyleTip', { name: info.name })}
-                      onClick={() =>
-                        chain().updateAttributes('docTable', { tblStyleId: info.styleId }).run()
-                      }
+                      key={preset.label}
+                      className="table-style-card"
+                      data-tip={t(preset.label)}
+                      onClick={() => runTableCommand(applyTablePreset(preset))}
                     >
                       <span
                         className="table-style-card-grid"
-                        style={{
-                          background: info.tableDisplay?.fill
-                            ? `#${info.tableDisplay.fill}`
-                            : undefined,
-                          borderTopColor: info.tableDisplay?.firstRow?.fill
-                            ? `#${info.tableDisplay.firstRow.fill}`
-                            : undefined,
-                        }}
+                        style={
+                          preset.kind === 'threeLine'
+                            ? {
+                                borderTop: '2px solid #000',
+                                borderBottom: '2px solid #000',
+                                borderLeft: 'none',
+                                borderRight: 'none',
+                                background:
+                                  'linear-gradient(to bottom, transparent 35%, #000 35%, #000 45%, transparent 45%)',
+                              }
+                            : {
+                                borderColor: `#${preset.borderColor}`,
+                                borderTopColor: `#${preset.headerFill ?? 'FFFFFF'}`,
+                                background: `repeating-linear-gradient(to bottom,#${preset.band1Fill ?? 'FFFFFF'} 0 50%,#${preset.band2Fill ?? preset.band1Fill ?? 'FFFFFF'} 50% 100%)`,
+                              }
+                        }
                       />
-                      <span>{info.name}</span>
+                      <span>{t(preset.label)}</span>
                     </button>
                   ))}
+                  {[...(styles?.values() ?? [])]
+                    .filter((info) => info.type === 'table' && info.styleId !== 'TableNormal')
+                    .map((info) => (
+                      <button
+                        key={info.styleId}
+                        className={
+                          tableAttrs.tblStyleId === info.styleId
+                            ? 'table-style-card active'
+                            : 'table-style-card'
+                        }
+                        data-tip={t('ribbonApplyTableStyleTip', { name: info.name })}
+                        onClick={() =>
+                          chain().updateAttributes('docTable', { tblStyleId: info.styleId }).run()
+                        }
+                      >
+                        <span
+                          className="table-style-card-grid"
+                          style={{
+                            background: info.tableDisplay?.fill
+                              ? `#${info.tableDisplay.fill}`
+                              : undefined,
+                            borderTopColor: info.tableDisplay?.firstRow?.fill
+                              ? `#${info.tableDisplay.firstRow.fill}`
+                              : undefined,
+                          }}
+                        />
+                        <span>{info.name}</span>
+                      </button>
+                    ))}
+                </div>
+                <div className="rb-split-wrap">
+                  <button
+                    className="style-gallery-more tbl-gallery-more"
+                    disabled={!canAlignCells}
+                    aria-expanded={dropdown === 'tableStyles'}
+                    aria-label={t('ribbonMoreStyles')}
+                    data-tip={t('ribbonMoreStyles')}
+                    onClick={() => setDropdown(v => v === 'tableStyles' ? null : 'tableStyles')}
+                  >
+                    <IconCaret />
+                  </button>
+                  {dropdown === 'tableStyles' && (
+                    <div data-rb-panel="" className="layout-menu tbl-gallery-panel">
+                      {TABLE_PRESETS.map(preset => (
+                        <button
+                          key={preset.label}
+                          disabled={!canAlignCells}
+                          onClick={() => {
+                            runTableCommand(applyTablePreset(preset))
+                            setDropdown(null)
+                          }}
+                        >
+                          {t(preset.label)}
+                        </button>
+                      ))}
+                      <button
+                        className="tbl-gallery-clear"
+                        disabled={!canAlignCells}
+                        data-tip={t('ribbonRemoveTableStyleTip')}
+                        onClick={() => {
+                          runTableCommand(clearTableStyle)
+                          setDropdown(null)
+                        }}
+                      >
+                        {t('ribbonGroupClear')}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="ribbon-group-label">{t('ribbonGroupTableStyles')}</div>
             </div>
@@ -2902,6 +3319,7 @@ function RibbonInner({
             <div className="table-tool-group table-tool-delete">
               <button
                 className="table-tool-button danger"
+                disabled={!canEdit}
                 onClick={() => runTableCommand(deleteTable)}
               >
                 <IconTableDelete />
@@ -2912,19 +3330,19 @@ function RibbonInner({
             <div className="ribbon-sep" />
             <div className="table-tool-group">
               <div className="table-tool-grid table-tool-grid-four">
-                <button onClick={() => runTableCommand(addRowBefore)}>
+                <button disabled={!canInsertTablePart('above')} onClick={() => insertTablePart('above')}>
                   <IconRowInsertAbove />
                   {t('ribbonInsertAbove')}
                 </button>
-                <button onClick={() => runTableCommand(addRowAfter)}>
+                <button disabled={!canInsertTablePart('below')} onClick={() => insertTablePart('below')}>
                   <IconRowInsertBelow />
                   {t('ribbonInsertBelow')}
                 </button>
-                <button onClick={() => runTableCommand(addColumnBefore)}>
+                <button disabled={!canInsertTablePart('left')} onClick={() => insertTablePart('left')}>
                   <IconColInsertLeft />
                   {t('ribbonInsertLeft')}
                 </button>
-                <button onClick={() => runTableCommand(addColumnAfter)}>
+                <button disabled={!canInsertTablePart('right')} onClick={() => insertTablePart('right')}>
                   <IconColInsertRight />
                   {t('ribbonInsertRight')}
                 </button>
@@ -2934,11 +3352,11 @@ function RibbonInner({
             <div className="ribbon-sep" />
             <div className="table-tool-group">
               <div className="table-tool-row">
-                <button disabled={!fs.canMergeCells} onClick={() => runTableCommand(mergeCells)}>
+                <button disabled={!canEdit || !fs.canMergeCells} onClick={() => runTableCommand(mergeCells)}>
                   <IconMergeCells />
                   {t('ribbonMergeCells')}
                 </button>
-                <button disabled={!fs.canSplitCell} onClick={() => runTableCommand(splitCell)}>
+                <button disabled={!canEdit || !fs.canSplitCell} onClick={() => runTableCommand(splitCell)}>
                   <IconSplitCells />
                   {t('ribbonSplitCells')}
                 </button>
@@ -2948,11 +3366,11 @@ function RibbonInner({
             <div className="ribbon-sep" />
             <div className="table-tool-group">
               <div className="table-tool-grid table-tool-grid-two">
-                <button onClick={() => runTableCommand(deleteRow)}>
+                <button disabled={!canEdit} onClick={() => runTableCommand(deleteRow)}>
                   <IconRowDelete />
                   {t('ribbonDeleteRow')}
                 </button>
-                <button onClick={() => runTableCommand(deleteColumn)}>
+                <button disabled={!canEdit} onClick={() => runTableCommand(deleteColumn)}>
                   <IconColDelete />
                   {t('ribbonDeleteColumn')}
                 </button>
@@ -2976,7 +3394,11 @@ function RibbonInner({
                         ? 'table-tool-button active'
                         : 'table-tool-button'
                     }
-                    onClick={() => runTableCommand(setCellAttr('vAlign', v === 'top' ? null : v))}
+                    disabled={!canAlignCells}
+                    onClick={() => {
+                      if (canAlignCells && !editor.storage.trackChanges?.enabled)
+                        runTableCommand(setCellAttr('vAlign', v === 'top' ? null : v))
+                    }}
                   >
                     <Icon />
                     {label}
@@ -2984,6 +3406,8 @@ function RibbonInner({
                 ))}
                 <button
                   className={`rb-icon ${dropdown === 'nineAlign' ? 'active' : ''}`}
+                  disabled={!canAlignCells}
+                  aria-expanded={dropdown === 'nineAlign'}
                   data-tip={t('ribbonNineAlign')}
                   aria-label={t('ribbonNineAlign')}
                   onClick={() => setDropdown(dropdown === 'nineAlign' ? null : 'nineAlign')}
@@ -3001,8 +3425,11 @@ function RibbonInner({
                         data-tip={`${t(
                           v === 'top' ? 'ribbonAlignTop' : v === 'center' ? 'ribbonAlignMiddle' : 'ribbonAlignBottom',
                         )} + ${t(h === 'left' ? 'appAlignLeft' : h === 'center' ? 'appAlignCenter' : 'appAlignRight')}`}
+                        disabled={!canAlignCells}
                         onClick={() => {
-                          setCellNineAlign(editor, { v, h })
+                          setDropdown(null)
+                          if (canAlignCells && setCellNineAlign(editor, { v, h }) === 'ok')
+                            editor.view.focus()
                         }}
                       >
                         <span className={`nine-dot nine-${v}-${h}`} />
@@ -3049,62 +3476,26 @@ function RibbonInner({
               >
                 <label>
                   {t('ribbonRowHeight')}
-                  <input
-                    type="number"
+                  <LengthInput
+                    value={activeCellInfo?.heightTwips ?? null}
                     min={0}
-                    max={maxRowHeightCm}
-                    step={0.1}
+                    max={maxRowHeightTwips}
+                    allowEmpty
                     placeholder={t('ribbonAuto')}
-                    defaultValue={
-                      activeCellInfo?.heightCm ? activeCellInfo.heightCm.toFixed(2) : ''
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const input = e.target as HTMLInputElement
-                        const v = parseFloat(input.value)
-                        const next =
-                          Number.isFinite(v) && v > 0 ? Math.min(v, maxRowHeightCm) : null
-                        if (next !== null) input.value = next.toFixed(2)
-                        applyRowHeight(next)
-                      }
-                    }}
-                    onBlur={(e) => {
-                      const v = parseFloat(e.target.value)
-                      const cur = activeCellInfo?.heightCm ?? null
-                      const next = Number.isFinite(v) && v > 0 ? Math.min(v, maxRowHeightCm) : null
-                      if (next !== null) e.target.value = next.toFixed(2)
-                      if (next !== cur && (next !== null || cur !== null)) applyRowHeight(next)
-                    }}
+                    ariaLabel={t('ribbonRowHeight')}
+                    onCommit={applyRowHeight}
                   />
-                  {t('ribbonCm')}
                 </label>
                 <label>
                   {t('ribbonColumnWidth')}
-                  <input
-                    type="number"
+                  <LengthInput
+                    value={activeCellInfo?.widthTwips ?? null}
                     min={0}
-                    max={(sectionContentWidthPx / 96) * 2.54}
-                    step={0.1}
+                    max={pxToTwips(sectionContentWidthPx)}
                     placeholder={t('ribbonAuto')}
-                    defaultValue={activeCellInfo?.widthCm ? activeCellInfo.widthCm.toFixed(2) : ''}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const v = parseFloat((e.target as HTMLInputElement).value)
-                        if (Number.isFinite(v) && v > 0) applyColumnWidth(v)
-                      }
-                    }}
-                    onBlur={(e) => {
-                      const v = parseFloat(e.target.value)
-                      if (
-                        Number.isFinite(v) &&
-                        v > 0 &&
-                        Math.abs(v - (activeCellInfo?.widthCm ?? 0)) > 0.01
-                      ) {
-                        applyColumnWidth(v)
-                      }
-                    }}
+                    ariaLabel={t('ribbonColumnWidth')}
+                    onCommit={applyColumnWidth}
                   />
-                  {t('ribbonCm')}
                 </label>
               </div>
               <div className="ribbon-group-label">{t('ribbonGroupCellSize')}</div>
@@ -3183,7 +3574,7 @@ function RibbonInner({
         ) : tab === 'home' ? (
           <>
             {/* ---- AI Quick Actions ---- */}
-            <div className="ribbon-group ribbon-group-ai">
+            <div className="ribbon-group ribbon-group-ai" data-tight="1002">
               <div className="ribbon-group-items">
                 <button
                   className="rb-big ai-entry"
@@ -3290,20 +3681,53 @@ function RibbonInner({
             {/* ---- Clipboard ---- */}
             <div className="ribbon-group">
               <div className="ribbon-group-items">
-                <button
-                  className="rb-big"
-                  disabled={!canEdit}
-                  onClick={() => void clipboard('paste')}
-                >
-                  <span className="rb-big-icon">
-                    <IconPaste size={28} />
-                  </span>
-                  <span>{t('ribbonPaste')}</span>
-                </button>
+                <div className="rb-split-wrap">
+                  <button className="rb-big" disabled={!canEdit} onClick={() => void clipboard('paste')}>
+                    <span className="rb-big-icon"><IconPaste size={28} /></span>
+                    <span>{t('ribbonPaste')}</span>
+                  </button>
+                  <button
+                    className="rb-caret"
+                    disabled={!canEdit || !!hfEd}
+                    aria-label={t('appPasteOptions')}
+                    aria-expanded={dropdown === 'paste'}
+                    aria-haspopup="menu"
+                    onClick={() => setDropdown(v => v === 'paste' ? null : 'paste')}
+                  >
+                    <IconCaret />
+                  </button>
+                  {dropdown === 'paste' && (
+                    <div data-rb-panel="" className="spacing-menu paste-menu" role="menu">
+                      {([
+                        ['source', t('appPasteKeepSource')],
+                        ['merge', t('appPasteMergeFormat')],
+                        ['text', t('appPasteTextOnly')],
+                        ['picture', zh ? '图片' : 'Picture'],
+                      ] as const).map(([mode, label]) => (
+                        <button key={mode} role="menuitem" disabled={!canEdit || !!hfEd}
+                          onClick={() => {
+                            setDropdown(null)
+                            void pasteFromClipboard(ed, mode)
+                          }}>
+                          {label}
+                        </button>
+                      ))}
+                      <div className="spacing-menu-sep" />
+                      <button role="menuitem" disabled={!canEdit || !!hfEd}
+                        onClick={() => { setDropdown(null); setPasteDialog('special') }}>
+                        {zh ? '选择性粘贴…' : 'Paste Special…'}
+                      </button>
+                      <button role="menuitem" disabled={!canEdit || !!hfEd}
+                        onClick={() => { setDropdown(null); setPasteDialog('defaults') }}>
+                        {zh ? '设置默认粘贴方式…' : 'Set Default Paste…'}
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <div className="rb-col">
                   <button
                     className="rb-small"
-                    disabled={!canEdit}
+                    disabled={!canEdit || !canCopy}
                     data-tip={t('ribbonCutTip')}
                     aria-label={t('ribbonCutTip')}
                     onClick={() => void clipboard('cut')}
@@ -3312,7 +3736,7 @@ function RibbonInner({
                   </button>
                   <button
                     className="rb-small"
-                    disabled={!hasDoc}
+                    disabled={!canCopy}
                     data-tip={t('ribbonCopyTip')}
                     aria-label={t('ribbonCopyTip')}
                     onClick={() => void clipboard('copy')}
@@ -3361,33 +3785,20 @@ function RibbonInner({
                       defaultValue={currentFont}
                       placeholder={t('ribbonFontBodyNamed', { font: bodyFontName })}
                       data-tip={t('ribbonFontFamilyTip')}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          fontCommitRef.current = true
-                          ;(e.target as HTMLInputElement).blur()
-                        }
-                      }}
-                      // focusing the input relocates the DOM selection into it,
-                      // hiding the document highlight — the decoration keeps the
-                      // target text visibly selected, like Word (r119)
+                      aria-label={t('ribbonFontFamilyTip')}
+                      onKeyDown={(event) => comboKey(event, (value) => setFont(value || null))}
                       onFocus={(e) => {
                         e.currentTarget.select()
                         setInactiveSelectionShown(ed, true)
                       }}
-                      onBlur={(e) => {
-                        const committed = fontCommitRef.current
-                        fontCommitRef.current = false
+                      onBlur={(event) => {
+                        event.currentTarget.value = currentFont || ''
                         setInactiveSelectionShown(ed, false)
-                        const v = e.target.value.trim()
-                        // Enter always applies, even an unchanged name: over a
-                        // mixed-font selection the shown value is just the first
-                        // run's font, and committing it must normalize the rest
-                        // (r121). Plain click-away keeps the no-op guard.
-                        if (v !== currentFont) setFont(v || null)
-                        else if (committed && v) setFont(v)
                       }}
                     />
                     <button
+                      aria-expanded={dropdown === 'fontFamily'}
+                      aria-haspopup="menu"
                       className="rb-caret rb-combo-caret"
                       disabled={!canEdit}
                       data-tip={t('ribbonFontFamilyTip')}
@@ -3400,7 +3811,7 @@ function RibbonInner({
                       <IconCaret />
                     </button>
                     {dropdown === 'fontFamily' && (
-                      <div data-rb-panel="" className="spacing-menu rb-font-family-menu">
+                      <div data-rb-panel="" className="spacing-menu rb-font-family-menu" role="menu">
                         <button
                           className={!currentFont ? 'active' : ''}
                           style={{ fontFamily: cssFontFamily(bodyFontName) }}
@@ -3451,32 +3862,22 @@ function RibbonInner({
                       type="text"
                       disabled={!canEdit}
                       key={`s:${currentSize}:${hasDoc}:${lang}`}
-                      defaultValue={formatFontSizeDisplay(currentSize, lang)}
+                      defaultValue={sizeLabel}
                       data-tip={t('ribbonFontSizeTip')}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          fontCommitRef.current = true
-                          ;(e.target as HTMLInputElement).blur()
-                        }
-                      }}
+                      aria-label={t('ribbonFontSizeTip')}
+                      onKeyDown={(event) => comboKey(event, commitSize)}
                       onFocus={(e) => {
                         e.currentTarget.select()
                         setInactiveSelectionShown(ed, true)
                       }}
-                      onBlur={(e) => {
-                        const committed = fontCommitRef.current
-                        fontCommitRef.current = false
+                      onBlur={(event) => {
+                        event.currentTarget.value = sizeLabel || ''
                         setInactiveSelectionShown(ed, false)
-                        const v = parseFontSizeInput(e.target.value)
-                        if (v == null || !Number.isFinite(v) || v <= 0) return
-                        const half = Math.round(Math.min(1638, Math.max(1, v)) * 2)
-                        // same r121 rule as the family box: Enter normalizes a
-                        // mixed-size selection to the shown value
-                        if (half !== Math.round(currentSize * 2) || committed)
-                          setTextStyle({ sizeHalfPoints: half })
                       }}
                     />
                     <button
+                      aria-expanded={dropdown === 'fontSize'}
+                      aria-haspopup="menu"
                       className="rb-caret rb-combo-caret"
                       disabled={!canEdit}
                       data-tip={t('ribbonFontSizeTip')}
@@ -3486,24 +3887,16 @@ function RibbonInner({
                       <IconCaret />
                     </button>
                     {dropdown === 'fontSize' && (
-                      <div data-rb-panel="" className="spacing-menu rb-font-size-menu">
-                        {FONT_SIZES.map((s) => {
-                          const zh =
-                            lang == null || lang.startsWith('zh')
-                              ? PT_TO_CHINESE_FONT_SIZE[s]
-                              : undefined
-                          return (
-                            <button
-                              key={s}
-                              className={
-                                Math.round(s * 2) === Math.round(currentSize * 2) ? 'active' : ''
-                              }
-                              onClick={() => setTextStyle({ sizeHalfPoints: Math.round(s * 2) })}
-                            >
-                              {zh ? `${zh} (${s})` : s}
-                            </button>
-                          )
-                        })}
+                      <div data-rb-panel="" className="spacing-menu rb-font-size-menu" role="menu">
+                        {[...sizeNames, ...fontSizeList(lang).map(pt => [String(pt), pt] as const)].map(([name, pt]) => (
+                          <button
+                            key={name}
+                            className={Math.round(pt * 2) === Math.round(currentSize * 2) ? 'active' : ''}
+                            onClick={() => setTextStyle({ sizeHalfPoints: Math.round(pt * 2) })}
+                          >
+                            {name}
+                          </button>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -3529,7 +3922,8 @@ function RibbonInner({
                   <div className="rb-split-wrap">
                     <button
                       className="rb-icon"
-                      disabled={!canEdit}
+                      disabled={!canEdit || !!hfEd}
+                      aria-expanded={dropdown === 'case'}
                       data-tip={t('ribbonChangeCase')}
                       onClick={() => setDropdown((v) => (v === 'case' ? null : 'case'))}
                     >
@@ -3546,6 +3940,13 @@ function RibbonInner({
                         <button onClick={() => changeCase('lower')}>{t('ribbonCaseLower')}</button>
                         <button onClick={() => changeCase('upper')}>{t('ribbonCaseUpper')}</button>
                         <button onClick={() => changeCase('title')}>{t('ribbonCaseTitle')}</button>
+                        <button onClick={() => changeCase('toggle')}>{TOGGLE_CASE_LABEL[lang]}</button>
+                        {(zh || lang === 'ja') && (
+                          <>
+                            <button onClick={() => changeCase('halfWidth')}>半角</button>
+                            <button onClick={() => changeCase('fullWidth')}>全角</button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -4016,12 +4417,26 @@ function RibbonInner({
                             style={{ background: `#${c.hex}` }}
                             data-tip={t(c.nameKey)}
                             aria-label={t(c.nameKey)}
-                            onClick={() => setParaAttr({ shadingFill: c.hex })}
+                            onClick={() =>
+                              setParaAttr({
+                                shadingFill: c.hex,
+                                shadingDisplay: null,
+                                shadingPattern: null,
+                                shadingClear: null,
+                              })
+                            }
                           />
                         ))}
                         <button
                           className="color-clear"
-                          onClick={() => setParaAttr({ shadingFill: null })}
+                          onClick={() =>
+                            setParaAttr({
+                              shadingFill: null,
+                              shadingDisplay: null,
+                              shadingPattern: null,
+                              shadingClear: true,
+                            })
+                          }
                         >
                           {t('ribbonNoShading')}
                         </button>
@@ -4072,25 +4487,26 @@ function RibbonInner({
             <div className="ribbon-sep" />
 
             {/* ---- Styles ---- */}
-            <div className="ribbon-group ribbon-group-styles">
+            <div className="ribbon-group ribbon-group-styles" data-tight="1001">
               <div className="ribbon-group-items rb-split-wrap style-gallery-wrap">
-                <div className="style-gallery" ref={styleGalleryRef}>
-                  {renderStyleCards(false)}
-                </div>
-                {/* clipped cards stay reachable through the expander grid */}
-                {styleGalleryOverflow && (
-                  <button
-                    className="style-gallery-more"
-                    data-tip={t('ribbonMoreStyles')}
-                    aria-label={t('ribbonMoreStyles')}
-                    aria-expanded={dropdown === 'styleGallery'}
-                    onClick={() =>
-                      setDropdown((v) => (v === 'styleGallery' ? null : 'styleGallery'))
-                    }
-                  >
-                    <IconCaret />
-                  </button>
+                {inlineStyles > 0 && (
+                  <div className="style-gallery-inline">{renderStyleCards(false, inlineStyles)}</div>
                 )}
+                <button
+                  className={inlineStyles ? 'style-gallery-more rb-styles-gallery' : 'rb-big rb-styles-gallery'}
+                  disabled={!canEdit}
+                  aria-expanded={dropdown === 'styleGallery'}
+                  aria-label={t('ribbonGroupStyles')}
+                  data-tip={t('ribbonMoreStyles')}
+                  onClick={() => setDropdown(v => v === 'styleGallery' ? null : 'styleGallery')}
+                >
+                  {inlineStyles ? <IconCaret /> : (
+                    <>
+                      <span className="rb-big-icon"><i aria-hidden="true">Aa</i><IconCaret /></span>
+                      <span>{t('ribbonGroupStyles')}</span>
+                    </>
+                  )}
+                </button>
                 {dropdown === 'styleGallery' && (
                   <div data-rb-panel="" className="style-gallery-menu">
                     {renderStyleCards(true)}
@@ -4114,6 +4530,7 @@ function RibbonInner({
           />
         ) : tab === 'insert' ? (
           <InsertTab
+            onInserted={() => { setDropdown(null); setTab('tableDesign') }}
             editor={editor}
             hasDoc={canEdit}
             dropdown={dropdown}
@@ -4122,6 +4539,7 @@ function RibbonInner({
             onHeader={onHeader}
             onEditHeader={onEditHeader}
             onPageNumFormat={onPageNumFormat}
+            onTocSettings={onTocSettings}
             onInsertField={onInsertField}
             footer={footer}
             onFooter={onFooter}
@@ -4164,6 +4582,7 @@ function RibbonInner({
           />
         ) : tab === 'references' ? (
           <ReferencesTab
+            styles={styles}
             editor={editor}
             hasDoc={canEdit}
             blocks={blocks}
@@ -4175,6 +4594,8 @@ function RibbonInner({
             onAddSource={onAddSource}
             headingPages={headingPages}
           />
+        ) : tab === 'mailings' ? (
+          <MailingsTab {...mailPreview} />
         ) : tab === 'review' ? (
           <ReviewTab
             editor={editor}
@@ -4201,9 +4622,14 @@ function RibbonInner({
             onSpellcheck={onSpellcheck}
             revisionDisplay={revisionDisplay}
             onRevisionDisplay={onRevisionDisplay}
+            balloonMode={balloonMode}
+            onBalloonMode={onBalloonMode}
+            markupFilter={markupFilter}
+            onToggleMarkupFilter={onToggleMarkupFilter}
             revisionCount={revisionCount}
-            onAcceptRevision={onAcceptRevision}
-            onRejectRevision={onRejectRevision}
+            onRevisionScope={onRevisionScope}
+            onDeleteResolvedComments={onDeleteResolvedComments}
+            resolvedCommentCount={resolvedCommentCount}
             onGotoRevision={onGotoRevision}
             isProtected={isProtected}
             commentsAllowed={commentsAllowed}
@@ -4229,6 +4655,7 @@ function RibbonInner({
             onViewMode={onViewMode}
             readMode={readMode}
             onReadMode={onReadMode}
+            onFocusView={onFocusView}
             showGrid={showGrid}
             onShowGrid={onShowGrid}
             splitView={splitView}
@@ -4237,10 +4664,6 @@ function RibbonInner({
           />
         )}
       </div>
-      <RibbonCollapseButton
-        state={collapse}
-        labels={{ collapse: t('ribbonCollapse'), pin: t('ribbonPin') }}
-      />
 
       {pictureDialog === 'cutout' && imageDataUrl && (
         <CutoutDialog
@@ -4277,6 +4700,9 @@ function RibbonInner({
           }}
           onClose={() => setListDialog(false)}
         />
+      )}
+      {pasteDialog && canEdit && !hfEd && (
+        <PasteSpecial editor={ed} defaults={pasteDialog === 'defaults'} onClose={() => setPasteDialog(null)} />
       )}
       {tablePropertiesOpen && (
         <TablePropertiesDialog

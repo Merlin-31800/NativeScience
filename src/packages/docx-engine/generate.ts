@@ -1,3 +1,8 @@
+// GenOffice © 2026 Mainfunc, Inc. Apache-2.0. Modified by Native Science for DW-001 DOCX integrity.
+import { decodeSymbolText } from './symbol-fonts'
+import { patchAlignedText } from './anchored-text'
+import { applyRevisionResolutions, type RevisionResolution } from './revision-xml'
+import { unsafeRoundtrip } from './package-integrity'
 import { sdtCheckboxGlyphs, sdtCheckboxIsChecked, syncSdtCheckbox } from './checkbox-control'
 import type {
   CharIndents,
@@ -84,13 +89,29 @@ export function patchImageParagraphXml(xml: string, patch: ImagePatch): string {
       }
     }
   }
-  if (patch.widthPx && patch.heightPx) {
-    const cx = Math.max(1, Math.round(patch.widthPx * EMU_PER_PX))
-    const cy = Math.max(1, Math.round(patch.heightPx * EMU_PER_PX))
-    const resize = (tag: string) =>
-      tag.replace(/cx="\d+"/, `cx="${cx}"`).replace(/cy="\d+"/, `cy="${cy}"`)
-    out = out.replace(/<wp:extent[^>]*\/?>/, resize)
-    out = out.replace(/<a:ext[^>]*\/>/, resize)
+  if (patch.widthPx !== undefined || patch.heightPx !== undefined) {
+    // Retain fractional CSS pixels until this single conversion back to EMUs.
+    // a:extLst/a:ext is extension metadata, not a picture transform.
+    const cx = Math.round(Number(patch.widthPx) * EMU_PER_PX)
+    const cy = Math.round(Number(patch.heightPx) * EMU_PER_PX)
+    if (![cx, cy].every((v) => Number.isSafeInteger(v) && v > 0 && v <= 27273042316900))
+      unsafeRoundtrip('图片尺寸超出范围')
+    if ((out.match(/<wp:extent\b/g) ?? []).length !== 1 ||
+        (out.match(/<pic:pic\b/g) ?? []).length > 1 ||
+        (out.match(/<w:drawing\b/g) ?? []).length > 1)
+      unsafeRoundtrip('无法唯一定位原图片')
+    const resize = (tag: string) => {
+      if (!/\scx="\d+"/.test(tag) || !/\scy="\d+"/.test(tag))
+        unsafeRoundtrip('原图片尺寸无法映射')
+      return tag.replace(/(\s)cx="\d+"/, '$1cx="' + cx + '"')
+        .replace(/(\s)cy="\d+"/, '$1cy="' + cy + '"')
+    }
+    out = out.replace(/<wp:extent\b[^>]*>/, resize)
+    out = out.replace(/<pic:spPr\b[^>]*>[\s\S]*?<\/pic:spPr>/, (shape) =>
+      shape.replace(/<a:xfrm\b[^>]*>[\s\S]*?<\/a:xfrm>/, (transform) =>
+        transform.replace(/<a:ext\b[^>]*>/, resize),
+      ),
+    )
   }
   // Word lays the drawing out against the unrotated wp:extent plus
   // wp:effectExtent: a 90°/270° turn of a non-square picture needs the extra
@@ -230,19 +251,28 @@ export function applyImageWrap(
       `<wp:positionH relativeFrom="column"><wp:align>${hAlign}</wp:align></wp:positionH>` +
       '<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>'
   }
-  const keepKind = wrap.startsWith('tight-')
+  const contourKind = wrap.startsWith('tight-')
     ? 'wp:wrapTight'
     : wrap.startsWith('through-')
       ? 'wp:wrapThrough'
       : null
-  const wrapElement =
-    keepKind && existingWrap?.startsWith(`<${keepKind}`)
-      ? existingWrap
-      : isSide
-        ? '<wp:wrapSquare wrapText="bothSides"/>'
-        : wrap === 'topBottom'
-          ? '<wp:wrapTopAndBottom/>'
-          : '<wp:wrapNone/>'
+  let wrapElement: string
+  if (contourKind) {
+    // Tight and Through share a polygon model. Preserve custom paths across
+    // mode changes. New pictures use the full frame in Word's 21600-unit space.
+    wrapElement = existingWrap?.includes('<wp:wrapPolygon')
+      ? existingWrap.replace(/(<\/?)(wp:wrapTight|wp:wrapThrough)\b/g, `$1${contourKind}`)
+      : `<${contourKind} wrapText="bothSides"><wp:wrapPolygon edited="0">` +
+        '<wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/>' +
+        '<wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/>' +
+        `<wp:lineTo x="0" y="0"/></wp:wrapPolygon></${contourKind}>`
+  } else {
+    wrapElement = isSide
+      ? '<wp:wrapSquare wrapText="bothSides"/>'
+      : wrap === 'topBottom'
+        ? '<wp:wrapTopAndBottom/>'
+        : '<wp:wrapNone/>'
+  }
   const anchorOpen =
     `<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0"` +
     ` relativeHeight="${251658240 + (zOrder ?? 0)}" behindDoc="${behind}" locked="0" layoutInCell="1" allowOverlap="1">`
@@ -402,7 +432,17 @@ export function patchFieldParagraphXml(xml: string, patch: FieldTextPatch): stri
     lastTab === -1 ? nodes : nodes.filter((node) => node.start > leftFrom && node.start < lastTab)
   const rightNodes = lastTab === -1 ? [] : nodes.filter((node) => node.start > lastTab)
   if (patch.left !== undefined && leftNodes.length === 0) return xml
-  if (patch.right !== undefined && rightNodes.length === 0) return xml
+  if (patch.right !== undefined && rightNodes.length === 0) {
+    // generateTocFieldXml deliberately leaves out the page run until layout.
+    // Only fill its exact empty result slot, never an arbitrary tab or field.
+    const suffix = xml.slice(lastTab)
+    const tab = /^<w:tab\/><\/w:r>(?=(?:<w:r><w:fldChar w:fldCharType="end"\/><\/w:r>)?<\/w:p>$)/.exec(suffix)
+    if (!tab || !patch.right || !/<w:pStyle w:val="(?:TOC[1-9]|TableofFigures)"\/>/.test(xml))
+      return xml
+    const at = lastTab + tab[0].length
+    const run = '<w:r><w:rPr><w:noProof/></w:rPr><w:t>' + escapeXmlText(patch.right) + '</w:t></w:r>'
+    return patchFieldParagraphXml(xml.slice(0, at) + run + xml.slice(at), patch)
+  }
 
   const replacements: Array<{ node: XmlTextNode; text: string }> = []
   if (patch.left !== undefined) {
@@ -493,7 +533,8 @@ function patchCellXml(tcXml: string, paras: readonly CellParaPatch[]): string | 
   const openTag = /^<w:tc(?: [^>]*)?>/.exec(tcXml)?.[0]
   if (!openTag) return null
   const tcPr = /<w:tcPr[\s\S]*?<\/w:tcPr>|<w:tcPr[^>]*\/>/.exec(tcXml)?.[0] ?? ''
-  const originals = xmlSegments(tcXml, 'w:p', openTag.length, tcXml.length).map((seg) =>
+  const spans = xmlSegments(tcXml, 'w:p', openTag.length, tcXml.length)
+  const originals = spans.map((seg) =>
     tcXml.slice(seg.start, seg.end),
   )
   const pPrOf = (pXml: string) => /<w:pPr[\s\S]*?<\/w:pPr>|<w:pPr[^>]*\/>/.exec(pXml)?.[0] ?? ''
@@ -544,6 +585,25 @@ function patchCellXml(tcXml: string, paras: readonly CellParaPatch[]): string | 
       .join('')
   }
   const aligned = paras.length === originals.length
+  if (aligned && paras.every(p => p === null || (typeof p !== 'string' && p.originalRuns))) {
+    let cursor = 0
+    let output = ''
+    for (const [i, entry] of paras.entries()) {
+      if (entry === null) continue
+      const xml = originals[i]
+      if (typeof entry === 'string' || !entry.originalRuns) break
+      const patched = patchAlignedText(xml, entry.originalRuns, entry.runs)
+      if (patched === null) {
+        if (/<w:(?:bookmarkStart|commentRangeStart|fldChar|hyperlink|sdt|ins|del|object|footnoteReference)\b/.test(xml))
+          unsafeRoundtrip('表格中的标记无法无损重建')
+        break
+      }
+      output += tcXml.slice(cursor, spans[i].start) + patched
+      cursor = spans[i].end
+    }
+    if (paras.every((entry,i) => entry === null || spans[i].end <= cursor))
+      return output + tcXml.slice(cursor)
+  }
   const body = paras
     .map((entry, i) => {
       if (entry === null) return originals[i] ?? ''
@@ -587,7 +647,8 @@ function cellRunContentXml(text: string): string {
 }
 
 /** one cell paragraph: control-char text (legacy first-run-rPr rebuild), rich runs, or null = keep the original paragraph bytes */
-export type CellParaPatch = string | { runs: Run[] } | null
+/** originalRuns is supplied only when the editor confirmed identical cell formatting. */
+export type CellParaPatch = string | { runs: Run[]; originalRuns?: Run[] } | null
 
 /** per-cell patch: paragraph patches, or nested-table cell texts by nested index */
 export type CellTextsPatch =
@@ -969,6 +1030,27 @@ export interface ShapeStylePatch {
   fillHex?: string | null
   /** outline color hex without '#'; null = no outline; undefined = keep */
   borderHex?: string | null
+  /** Degrees clockwise. Zero clears the turn, undefined preserves it. */
+  rotDeg?: number | null
+}
+
+// GenOffice Docs 0688a850 (Apache-2.0), Mainfunc, Inc.
+function patchShapeRotation(spPr: string, rotDeg: number | null): string {
+  const norm = rotDeg == null ? 0 : ((rotDeg % 360) + 360) % 360
+  // 360deg wraps to 0: never write a full turn
+  const emu = Math.round(norm * 60000) % 21600000
+  const xfrm = /<a:xfrm\b[^>]*>/.exec(spPr)
+  if (!xfrm) {
+    if (emu === 0) return spPr
+    return spPr.replace(/^(<(?:wps|pic):spPr\b[^>]*>)/, `$1<a:xfrm rot="${emu}"/>`)
+  }
+  const tag =
+    emu === 0
+      ? xfrm[0].replace(/\s+rot="[^"]*"/, '')
+      : /\brot="/.test(xfrm[0])
+        ? xfrm[0].replace(/\brot="[^"]*"/, `rot="${emu}"`)
+        : xfrm[0].replace(/^<a:xfrm\b/, `<a:xfrm rot="${emu}"`)
+  return spPr.replace(xfrm[0], tag)
 }
 
 /** Replace the first fill slot (a:solidFill/a:noFill) inside an XML slice. */
@@ -986,8 +1068,9 @@ export function patchShapeStyles(
   paragraphXml: string,
   styles: ReadonlyArray<ShapeStylePatch | null | undefined>,
 ): string {
-  if (styles.every((s) => s == null || (s.fillHex === undefined && s.borderHex === undefined)))
-    return paragraphXml
+  const untouched = (s: ShapeStylePatch | null | undefined) =>
+    !s || (s.fillHex === undefined && s.borderHex === undefined && s.rotDeg === undefined)
+  if (styles.every(untouched)) return paragraphXml
   const drawings = xmlSegments(paragraphXml, 'w:drawing', 0, paragraphXml.length)
   let out = ''
   let cursor = 0
@@ -997,8 +1080,8 @@ export function patchShapeStyles(
     if (!isBoxDrawing(drawingXml)) continue
     boxIndex++
     const style = styles[boxIndex]
-    if (!style || (style.fillHex === undefined && style.borderHex === undefined)) continue
-    const spPrMatch = /<wps:spPr>[\s\S]*?<\/wps:spPr>/.exec(drawingXml)
+    if (!style || untouched(style)) continue
+    const spPrMatch = /<wps:spPr\b[^>]*>[\s\S]*?<\/wps:spPr>/.exec(drawingXml)
     if (spPrMatch) {
       let spPr = spPrMatch[0]
       const lnStart = spPr.search(/<a:ln[\s>]/)
@@ -1019,6 +1102,8 @@ export function patchShapeStyles(
           )
         }
       }
+      if (style.rotDeg !== undefined && (style.rotDeg === null || Number.isFinite(style.rotDeg)))
+        spPr = patchShapeRotation(spPr, style.rotDeg)
       drawingXml = drawingXml.replace(spPrMatch[0], spPr)
     }
     out += paragraphXml.slice(cursor, drawing.start) + drawingXml
@@ -1205,7 +1290,9 @@ function formatPPrChildren(format: ParaFormat | undefined): PPrChild[] {
         declared?.spacePt !== undefined
           ? Math.min(31, Math.max(0, Math.round(declared.spacePt)))
           : space
-      return `<w:${side} w:val="single" w:sz="${sz}" w:space="${sp}" w:color="${color}"/>`
+      const val = escapeXmlAttr(declared?.val ?? 'single')
+      const flags = (declared?.shadow ? ' w:shadow="1"' : '') + (declared?.frame ? ' w:frame="1"' : '')
+      return `<w:${side} w:val="${val}" w:sz="${sz}" w:space="${sp}" w:color="${color}"${flags}/>`
     }
     const sides: string[] = []
     // schema order inside pBdr: top, left, bottom, right
@@ -1215,11 +1302,12 @@ function formatPPrChildren(format: ParaFormat | undefined): PPrChild[] {
     if (format.borders.includes('r')) sides.push(line('right', 'r'))
     if (sides.length > 0) out.push({ name: 'w:pBdr', xml: `<w:pBdr>${sides.join('')}</w:pBdr>` })
   }
-  if (format.shadingFill) {
-    out.push({
-      name: 'w:shd',
-      xml: `<w:shd w:val="clear" w:color="auto" w:fill="${escapeXmlAttr(format.shadingFill)}"/>`,
-    })
+  if (format.shadingFill || format.shadingPattern) {
+    const pattern = format.shadingPattern
+    const val = pattern ? escapeXmlAttr(pattern.val) : 'clear'
+    const color = pattern?.color ? escapeXmlAttr(pattern.color) : 'auto'
+    const fill = format.shadingFill ? escapeXmlAttr(format.shadingFill) : 'auto'
+    out.push({ name: 'w:shd', xml: `<w:shd w:val="${val}" w:color="${color}" w:fill="${fill}"/>` })
   }
   if (format.bidi) out.push({ name: 'w:bidi', xml: '<w:bidi/>' })
   // autospace flags serialize only when explicitly off (Word's own on-state is
@@ -1228,6 +1316,8 @@ function formatPPrChildren(format: ParaFormat | undefined): PPrChild[] {
     out.push({ name: 'w:autoSpaceDE', xml: '<w:autoSpaceDE w:val="0"/>' })
   if (format.autoSpaceDN === false)
     out.push({ name: 'w:autoSpaceDN', xml: '<w:autoSpaceDN w:val="0"/>' })
+  if (format.snapToGrid !== undefined)
+    out.push({ name: 'w:snapToGrid', xml: format.snapToGrid ? '<w:snapToGrid/>' : '<w:snapToGrid w:val="0"/>' })
   const spacing = paraSpacingXml(format)
   if (spacing) out.push({ name: 'w:spacing', xml: spacing })
   const indAttrs: string[] = []
@@ -1247,7 +1337,8 @@ function formatPPrChildren(format: ParaFormat | undefined): PPrChild[] {
   if (format.align) {
     let jc: string = format.align === 'justify' ? 'both' : format.align
     // convert visual value back to Word's logical value (inverse of the parse side)
-    if (format.bidi && (jc === 'left' || jc === 'right')) jc = jc === 'left' ? 'right' : 'left'
+    if ((format.bidi || format.bidiInherited) && (jc === 'left' || jc === 'right'))
+      jc = jc === 'left' ? 'right' : 'left'
     out.push({ name: 'w:jc', xml: `<w:jc w:val="${jc}"/>` })
   }
   // rel stops (w:ptab mirrors) and style-inherited stops are display-only: never written into w:tabs
@@ -1307,6 +1398,7 @@ const FORMAT_MANAGED_TAGS = new Set([
   'w:pBdr',
   'w:shd',
   'w:bidi',
+  'w:snapToGrid',
   'w:spacing',
   'w:ind',
   'w:jc',
@@ -1403,6 +1495,8 @@ function rawIndUnchanged(raw: string | undefined, f: ParaFormat): boolean {
   )
 }
 
+const rawOn = (v: string | undefined): boolean => v === '1' || v === 'true' || v === 'on'
+
 function rawPBdrUnchanged(raw: string | undefined, f: ParaFormat): boolean {
   let rawBorders = ''
   const rawLines: NonNullable<ParaFormat['borderLines']> = {}
@@ -1428,8 +1522,10 @@ function rawPBdrUnchanged(raw: string | undefined, f: ParaFormat): boolean {
       if (Number.isFinite(sz) && sz > 0) line.szPt = sz / 8
       const space = parseInt(rawAttr(el.xml, 'w:space') ?? '', 10)
       if (Number.isFinite(space) && space > 0) line.spacePt = space
-      if (line.color !== undefined || line.szPt !== undefined || line.spacePt !== undefined)
-        rawLines[ch] = line
+      if (val && val !== 'single') line.val = val
+      if (rawOn(rawAttr(el.xml, 'w:shadow'))) line.shadow = true
+      if (rawOn(rawAttr(el.xml, 'w:frame'))) line.frame = true
+      if (Object.keys(line).length > 0) rawLines[ch] = line
     }
   }
   const norm = (s: string | undefined) => (s ? [...new Set(s)].sort().join('') : '')
@@ -1440,6 +1536,9 @@ function rawPBdrUnchanged(raw: string | undefined, f: ParaFormat): boolean {
         lines?.[ch]?.color ?? null,
         lines?.[ch]?.szPt ?? null,
         lines?.[ch]?.spacePt ?? null,
+        lines?.[ch]?.val ?? null,
+        !!lines?.[ch]?.shadow,
+        !!lines?.[ch]?.frame,
       ]),
     )
   return normLines(rawLines) === normLines(f.borderLines)
@@ -1531,11 +1630,15 @@ function pprGroupUnchanged(
     case 'w:jc': {
       const val = rawAttr(raw, 'w:val')
       let rawAlign = val ? JC_TO_ALIGN[val] : undefined
-      if (f.bidi && (rawAlign === 'left' || rawAlign === 'right')) {
+      if ((f.bidi || f.bidiInherited) && (rawAlign === 'left' || rawAlign === 'right')) {
         rawAlign = rawAlign === 'left' ? 'right' : 'left'
       }
       return rawAlign === f.align
     }
+    case 'w:snapToGrid':
+      // Keep unknown raw flags on unrelated edits. Only reset a modeled opt-out.
+      if (f.snapToGrid === undefined) return original?.snapToGrid === undefined
+      return raw !== undefined && rawBool(raw) === f.snapToGrid
     case 'w:spacing':
       return rawSpacingUnchanged(raw, f)
     case 'w:ind':
@@ -1550,7 +1653,14 @@ function pprGroupUnchanged(
       return rawPBdrUnchanged(raw, f)
     case 'w:shd': {
       const fill = rawAttr(raw, 'w:fill')
-      return (fill && fill !== 'auto' ? fill : undefined) === f.shadingFill
+      const val = rawAttr(raw, 'w:val')
+      const pattern = val && val !== 'clear' && val !== 'nil' ? val : undefined
+      const color = pattern ? rawAttr(raw, 'w:color')?.replace(/^#/, '') : undefined
+      return (
+        (fill && fill !== 'auto' ? fill : undefined) === f.shadingFill &&
+        pattern === f.shadingPattern?.val &&
+        (color && color !== 'auto' ? color : undefined) === f.shadingPattern?.color
+      )
     }
     case 'w:tabs':
       return rawTabsUnchanged(raw, f.tabStops ?? [])
@@ -1726,11 +1836,12 @@ export function generateParagraphXml(block: GeneratedBlock, ctx: GenerateContext
         `<w:r><w:commentReference w:id="${escapeXmlAttr(id)}"/></w:r>`,
     )
     .join('')
+  const equation = numberedEquationRuns(block)
   const content =
     bookmarksXml(block.hiddenBookmarks) +
-    bookmarksXml(block.bookmarks) +
+    (equation ? '' : bookmarksXml(block.bookmarks)) +
     crossStarts +
-    generateRunsXml(block.runs, ctx) +
+    runsXml(equation?.runs ?? block.runs, ctx.allocateHyperlinkRel, equation?.name) +
     crossEnds
   if (block.rawPPr !== undefined) return `<w:p>${block.rawPPr}${content}</w:p>`
 
@@ -2061,7 +2172,18 @@ export function generateTableModelXml(model: TableModel, originalTableXml?: stri
         .join('') +
       '</w:tblCellMar>'
     : ''
-  const grid = `<w:tblGrid>${widths.map((width) => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>`
+  // Retain producer attributes on a row-only edit when every column agrees.
+  const originalGrid = originalTableXml?.split(/<w:tr\b/, 1)[0]
+    .match(/<w:tblGrid\b[^>]*>[\s\S]*?<\/w:tblGrid>/)?.[0]
+  const originalWidths = originalGrid
+    ? splitXmlChildren(originalGrid.slice(originalGrid.indexOf('>') + 1, -'</w:tblGrid>'.length))
+        .filter((c) => c.name === 'w:gridCol')
+        .map((c) => Number(/\bw:w=["'](\d+)["']/.exec(c.xml)?.[1]))
+    : []
+  const grid = originalGrid && originalWidths.length === widths.length &&
+      widths.every((w, i) => w === originalWidths[i])
+    ? originalGrid
+    : `<w:tblGrid>${widths.map((width) => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>`
   const rows = model.rows
     .map((row, ri) => {
       let gridColumn = 0
@@ -2345,8 +2467,23 @@ export function generateIndexFieldXml(terms: string[]): string[] {
   })
 }
 
-function generateRunsXml(runs: Run[], ctx: GenerateContext): string {
-  return runsXml(runs, ctx.allocateHyperlinkRel)
+// Only the native numbered-equation template has a range bookmark. A Word
+// REF must return "(chapter-number)", excluding both tabs and the math atom.
+function numberedEquationRuns(block: GeneratedBlock): { runs: Run[]; name: string } | undefined {
+  const runs = block.runs
+  if (block.bookmarks?.length !== 1 || runs[0]?.text !== '\t' || !runs[1]?.math) return
+  const field = runs.at(-2)
+  const chapter = /^SEQ NSeqEq(\d+)(?: \\r \d+)?$/.exec(field?.instrField ?? '')?.[1]
+  if (!chapter || runs.at(-1)?.text !== ')') return
+  const name = block.bookmarks[0]
+  const prefix = '(' + chapter + '-'
+  if (runs.length === 6 && runs[2].text === '\t' && runs[3].text === prefix) return { runs, name }
+  if (runs.length !== 5 || runs[2].text !== '\t' + prefix) return
+  const [tab, math, opening, number, closing] = runs
+  return {
+    name,
+    runs: [tab, math, { ...opening, text: '\t' }, { ...opening, text: prefix }, number, closing],
+  }
 }
 
 /** OOXML runs without relationship allocation (header/footer parts, ...) */
@@ -2359,7 +2496,11 @@ export function inlineRunsXml(runs: Run[]): string {
  * pass null where no relationship allocation is possible (textbox patches) —
  * links without an existing rId then degrade to plain runs.
  */
-function runsXml(runs: Run[], allocate: ((href: string) => string) | null): string {
+function runsXml(
+  runs: Run[],
+  allocate: ((href: string) => string) | null,
+  equationName?: string,
+): string {
   // comment ranges: re-emit start/end/reference markers around the first..last
   // run each id covers, so editing a commented paragraph keeps its comments
   const firstOf = new Map<string, number>()
@@ -2370,7 +2511,11 @@ function runsXml(runs: Run[], allocate: ((href: string) => string) | null): stri
       lastOf.set(id, i)
     }
   })
+  const equationId = equationName && bookmarkIdOf(equationName)
   const startsAt = (i: number) =>
+    (equationName && i === 3
+      ? '<w:bookmarkStart w:id="' + equationId + '" w:name="' + escapeXmlAttr(equationName) + '"/>'
+      : '') +
     [...firstOf]
       .filter(([, at]) => at === i)
       .map(([id]) => `<w:commentRangeStart w:id="${escapeXmlAttr(id)}"/>`)
@@ -2383,7 +2528,8 @@ function runsXml(runs: Run[], allocate: ((href: string) => string) | null): stri
           `<w:commentRangeEnd w:id="${escapeXmlAttr(id)}"/>` +
           `<w:r><w:commentReference w:id="${escapeXmlAttr(id)}"/></w:r>`,
       )
-      .join('')
+      .join('') +
+    (equationName && i === runs.length - 1 ? '<w:bookmarkEnd w:id="' + equationId + '"/>' : '')
 
   const parts: string[] = []
 
@@ -2398,8 +2544,17 @@ function runsXml(runs: Run[], allocate: ((href: string) => string) | null): stri
         const group: Run[] = []
         const groupStart = i
         const href = run.link.href
+        const { anchor, history, targetFrame, docLocation } = run.link
         let rId = run.link.rId
-        while (i < to && runs[i].link && runs[i].link!.href === href) {
+        while (
+          i < to &&
+          runs[i].link?.href === href &&
+          runs[i].link?.anchor === anchor &&
+          runs[i].link?.tooltip === run.link.tooltip &&
+          runs[i].link?.history === history &&
+          runs[i].link?.targetFrame === targetFrame &&
+          runs[i].link?.docLocation === docLocation
+        ) {
           const next = runs[i].link!.rId
           if (group.length > 0 && next !== undefined && rId !== undefined && next !== rId) break
           rId = rId ?? next
@@ -2410,17 +2565,24 @@ function runsXml(runs: Run[], allocate: ((href: string) => string) | null): stri
         for (let j = groupStart; j < i; j++) parts.push(startsAt(j))
         const tooltip = group[0]?.link?.tooltip
         const tipAttr = tooltip ? ` w:tooltip="${escapeXmlAttr(tooltip)}"` : ''
+        const frameAttr =
+          targetFrame === undefined ? '' : ` w:tgtFrame="${escapeXmlAttr(targetFrame)}"`
+        const locationAttr =
+          docLocation === undefined ? '' : ` w:docLocation="${escapeXmlAttr(docLocation)}"`
         if (href.startsWith('#')) {
           const inner = group.map((r) => runFragmentXml(r, true)).join('')
           parts.push(
-            `<w:hyperlink w:anchor="${escapeXmlAttr(href.slice(1))}"${tipAttr}>${inner}</w:hyperlink>`,
+            `<w:hyperlink w:anchor="${escapeXmlAttr(href.slice(1))}"${tipAttr}${frameAttr}${locationAttr}>${inner}</w:hyperlink>`,
           )
         } else {
           const finalRId = rId ?? allocate?.(href)
           if (finalRId) {
+            const anchorAttr = anchor === undefined ? '' : ` w:anchor="${escapeXmlAttr(anchor)}"`
+            const historyAttr =
+              history === undefined ? '' : ` w:history="${escapeXmlAttr(history)}"`
             const inner = group.map((r) => runFragmentXml(r, true)).join('')
             parts.push(
-              `<w:hyperlink r:id="${escapeXmlAttr(finalRId)}"${tipAttr}>${inner}</w:hyperlink>`,
+              `<w:hyperlink r:id="${escapeXmlAttr(finalRId)}"${anchorAttr}${tipAttr}${historyAttr}${frameAttr}${locationAttr}>${inner}</w:hyperlink>`,
             )
           } else {
             parts.push(group.map((r) => runFragmentXml(r, false)).join(''))
@@ -2501,9 +2663,12 @@ function splitGlyphRuns(
 }
 
 export function runFragmentXml(run: Run, insideLink: boolean = false): string {
+  // Retain the field boundaries, split code sizing and any cached result.
+  if (run.eqLayout) return run.eqLayout.xml
   // atomic inline formula: the stored <m:oMath> fragment is already valid
   // paragraph content (patch.ts adds the xmlns:m declaration when missing)
-  if (run.math) return run.math.omml
+  if (run.mathTypeFieldXml !== undefined) return run.mathTypeFieldXml
+  if (run.math) return run.math.oleRunXml ?? run.math.omml
   // atomic phonetic guide: the exact <w:ruby> fragment re-wrapped in a run
   if (run.ruby) return `<w:r>${run.ruby.xml}</w:r>`
   // atomic cell picture: the exact <w:drawing> fragment re-wrapped in a run
@@ -2519,10 +2684,11 @@ export function runFragmentXml(run: Run, insideLink: boolean = false): string {
   }
   if (run.noteRef) {
     const tag = run.noteRef.kind === 'footnote' ? 'w:footnoteReference' : 'w:endnoteReference'
-    return (
-      '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr>' +
-      `<${tag} w:id="${escapeXmlAttr(run.noteRef.id)}"/></w:r>`
-    )
+    const { id, customMark } = run.noteRef
+    const rPr = run.rawRPr ?? '<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>'
+    const end = customMark === undefined ? '/>' :
+      ' w:customMarkFollows="1"/><w:t xml:space="preserve">' + escapeXmlText(customMark) + '</w:t>'
+    return '<w:r>' + rPr + '<' + tag + ' w:id="' + escapeXmlAttr(id) + '"' + end + '</w:r>'
   }
   if (run.refField !== undefined) {
     // cross-reference: full REF field, run text is the cached display result;
@@ -2613,7 +2779,13 @@ export function runFragmentXml(run: Run, insideLink: boolean = false): string {
     )
   }
   let xml = run.text === '' ? '' : generateRunXml(run, insideLink)
-  if (run.xeTerm !== undefined) {
+  if (run.tcField !== undefined || run.taField !== undefined) {
+    const instruction = run.tcField !== undefined ? 'TC ' + run.tcField : 'TA ' + run.taField
+    xml +=
+      '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+      '<w:r><w:instrText xml:space="preserve"> ' + escapeXmlText(instruction) + ' </w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+  } else if (run.xeTerm !== undefined) {
     // embedded quotes would break the field instruction syntax; drop them
     const term = run.xeTerm.replace(/"/g, '')
     xml +=
@@ -2780,7 +2952,7 @@ function revisionRPrChangeXml(run: Run): string | null {
 function modelRPrChildren(run: Run, insideLink: boolean): PPrChild[] {
   const out: PPrChild[] = []
   // a link run keeps the document's own character style (localized ids like "ae")
-  const styleId = run.styleId ?? (insideLink ? 'Hyperlink' : undefined)
+  const styleId = run.styleId ?? (insideLink && !run.link?.plain ? 'Hyperlink' : undefined)
   if (styleId) out.push({ name: 'w:rStyle', xml: `<w:rStyle w:val="${escapeXmlAttr(styleId)}"/>` })
   if (run.font || run.fontAscii || run.fontCs) {
     out.push({ name: 'w:rFonts', xml: freshRFontsXml(run.font, run.fontAscii, run.fontCs) })
@@ -2864,7 +3036,9 @@ export function mergeRPrModel(rawRPr: string, run: Run, insideLink: boolean): st
         const raw = rawAttr(rawOf('w:rStyle'), 'w:val')
         if (run.styleId) return raw === run.styleId
         // a run that already sat in the document's hyperlink (rId) stays unstyled if it was unstyled
-        return raw === undefined ? !insideLink || !!run.link?.rId : raw === 'Hyperlink'
+        return raw === undefined
+          ? !insideLink || !!run.link?.rId || !!run.link?.plain
+          : raw === 'Hyperlink'
       }
       case 'rFonts': {
         // mirrors the parse side: primary = eastAsia ?? ascii ?? hAnsi, latin = ascii ?? hAnsi,
@@ -3428,6 +3602,17 @@ function runRPrXml(run: Run, insideLink: boolean): string {
 }
 
 export function generateRunXml(run: Run, insideLink: boolean = false): string {
+  // A formatting edit can regenerate the whole paragraph. Only restore the
+  // source codes if neither the displayed glyphs nor their face was edited.
+  const src = run.symbolSource
+  if (
+    src &&
+    !run.font &&
+    !run.fontAscii &&
+    decodeSymbolText(src.fontAscii ?? src.font, src.text, { textGlyphsOnly: true }) === run.text
+  ) {
+    run = { ...run, text: src.text, font: src.font, fontAscii: src.fontAscii, fontCs: src.fontCs }
+  }
   const rPr = runRPrXml(run, insideLink)
 
   // Translate embedded control characters back to OOXML elements.
@@ -3466,4 +3651,29 @@ export function generateRunXml(run: Run, insideLink: boolean = false): string {
   }
   flush()
   return `<w:r>${rPr}${segments.join('')}</w:r>`
+}
+
+/** Keep the original drawing, unknown children, layout and other boxes byte-identical. */
+export function patchTextboxRevisions(
+  xml: string, decisions: ReadonlyMap<number,readonly RevisionResolution[]>,
+): string {
+  const segments = xmlSegments(xml, 'w:txbxContent', 0, xml.length)
+  const fallback = [...xml.matchAll(/<mc:Fallback\b[^>]*>[\s\S]*?<\/mc:Fallback>/g)]
+  let index = -1
+  const found = new Set<number>()
+  let cursor = 0
+  let out = ''
+  for (const seg of segments) {
+    const twin = fallback.some(m => m.index! <= seg.start && seg.start < m.index! + m[0].length)
+    if (!twin) index++
+    const list = decisions.get(index)
+    if (!list) continue
+    const raw = xml.slice(seg.start,seg.end)
+    if (raw.indexOf('<w:txbxContent',1) !== -1) unsafeRoundtrip('嵌套文本框无法唯一定位')
+    out += xml.slice(cursor,seg.start) + applyRevisionResolutions(raw,list)
+    cursor = seg.end
+    found.add(index)
+  }
+  if (found.size !== decisions.size) unsafeRoundtrip('文本框修订锚点已失效')
+  return out + xml.slice(cursor)
 }

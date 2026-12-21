@@ -1,0 +1,191 @@
+'use strict'
+const fs = require('fs'),
+  p = require('path')
+module.exports = async ({ wc, root, check, trace: bus }) => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+  const read = (s) => wc.executeJavaScript(s)
+  await wait(2200)
+  const assert = require('node:assert/strict')
+  const info = JSON.parse(fs.readFileSync(p.join(root, 'launch.json')))
+  const id = (k) => '[data-testid="' + k + '"]'
+  const click = async (sel) => {
+    check()
+    const hit = await read(
+      '(()=>{const e=[...document.querySelectorAll(' +
+        JSON.stringify(sel) +
+        ')].find(e=>e.offsetWidth&&!e.disabled);if(!e)return;const r=e.getBoundingClientRect();const x=Math.round(r.left+Math.min(115,r.width/2)),y=Math.round(r.top+Math.min(15,r.height/2));return {x,y,hit:e.contains(document.elementFromPoint(x,y))}})()',
+    )
+    assert(hit?.hit, 'unavailable ' + sel + ' ' + JSON.stringify(hit))
+    fs.appendFileSync(
+      p.join(root, 'hits.jsonl'),
+      JSON.stringify({ sel, ...hit, ms: performance.now() }) + '\n',
+    )
+    for (const type of ['mouseDown', 'mouseUp'])
+      wc.sendInputEvent({
+        type,
+        x: hit.x,
+        y: hit.y,
+        button: 'left',
+        clickCount: 1,
+      })
+    await wait(310)
+  }
+  try {
+    await click(id('workspace-new'))
+    await click('.ns-ws-dialog .ns-ws-line button')
+    await click('.ns-ws-dialog form .ns-ws-primary')
+    await wait(1350)
+    await click('button.m-auto')
+    await wait(1000)
+    const until = async (fn, max = 120) => {
+      for (let i = 0; i < max; i++) {
+        if (await fn()) return
+        if (
+          bus.some(
+            (e) =>
+              e.kind === 'probe' &&
+              (e.type === 'error' ||
+                (e.type === 'status_change' &&
+                  e.status === 'completed' &&
+                  !bus.some(
+                    (r) => r.type === 'tool_call_start' && r.intended,
+                  ))),
+          )
+        )
+          throw Error('Agent failure')
+        await wait(125)
+      }
+      throw Error('Timed out')
+    }
+    let model, modelCount
+    {
+      await click(id('desktop-settings'))
+      await click(id('settings-appearance') + ' + button')
+      await click('nav button[title^="Codex"]')
+      for (let i = 0; i < 5; i++) {
+        await until(
+          () => read('!!document.querySelector(".mp-login[data-signed-in]")'),
+          360,
+        )
+        if (
+          await read(
+            '!!document.querySelector(".mp-login[data-signed-in=true]")',
+          )
+        )
+          break
+        await click('.mp-codex .mp-caption button')
+        await wait(500)
+      }
+      const models = await read(
+        'Array.from(document.querySelectorAll(".mp-codex button[aria-label^=使用]"),el=>el.ariaLabel.slice(3))',
+      )
+      model = models[0]
+      modelCount = models.length
+      assert(model && /^[\w.-]+$/.test(model))
+      const chooseModel = '.mp-codex button[aria-label="使用 ' + model + '"]'
+      await read(
+        'document.querySelector(' +
+          JSON.stringify(chooseModel) +
+          ').scrollIntoView({block:"center"})',
+      )
+      await wait(220)
+      await click(chooseModel)
+      await until(() =>
+        read('!!document.querySelector(".mp-codex .mp-selected")'),
+      )
+      const config = await read('window.electronAPI.getProviderConfig()')
+      const active = config.providers.find((t) => t.id === 'codex')
+      assert(
+        active.enabled &&
+          !active.apiKey &&
+          active.apiFormat === 'codex_app_server',
+      )
+      assert.equal(config.activeProviderId, 'codex')
+      assert.equal(config.activeModelId, model)
+      await click(id('desktop-settings-panel') + ' button:first-of-type')
+    }
+
+    if (info.manual) {
+      const input = '[data-testid^="composer-drop-"] textarea'
+      await click(input)
+      assert.equal(await read('document.querySelector(' + JSON.stringify(input) + ').value'), '')
+      fs.writeFileSync(p.join(root, 'manual-ready.json'), JSON.stringify({ model, modelCount }))
+      return
+    }
+    const rows = (k) => bus.filter((e) => e.kind === 'probe' && e.type === k)
+    const began = performance.now()
+    await click('[data-testid^="composer-drop-"] textarea')
+    await wc.insertText(info.prompt)
+    await wait(250)
+    await click('button[title="发送"]')
+    let last = ''
+    for (let i = 0; i < 10800; i++) {
+      await wait(250)
+      const status = rows('status_change').at(-1)?.status
+      if (status !== last) {
+        last = status
+        console.log(status)
+      }
+
+      if (i % 4 === 0) {
+        const frame = await read(`(() => {
+          const pane = document.querySelector('[data-testid="word-pane"]')
+          if (!pane || !pane.offsetWidth) return
+          const rect = pane.getBoundingClientRect()
+          const chat = document.querySelector('[data-testid^="composer-drop-"] textarea')
+          const editor = pane.querySelector('[data-word-host] .ProseMirror')
+          return {
+            right: !!chat && rect.left >= chat.getBoundingClientRect().right - 2,
+            width: rect.width,
+            editable: !!editor?.isContentEditable,
+            ribbon: !!pane.querySelector('.ribbon')?.offsetWidth,
+            characters: editor?.textContent?.length || 0,
+            blocks: window.__aidocs?.editor?.state?.doc?.childCount,
+            dirty: window.__aidocs?.hasUnsavedChanges?.(),
+            target: window.__aidocs?.getFilePath?.()?.endsWith('终稿.docx') === true,
+            extraPreview: !!document.querySelector('[data-testid="word-follow-pane"]')
+          }
+        })()`)
+        if (frame) fs.appendFileSync(p.join(root,'editor.jsonl'), JSON.stringify({at:Date.now(),...frame})+'\n')
+      }
+      if (status === 'awaiting_confirmation') {
+        const q = bus.filter(
+          (e) =>
+            e.type === 'approval_required' &&
+            !bus.some(
+              (done) => done.type === 'tool_call_complete' && done.id === e.id,
+            ),
+        )
+        if (
+          q.length &&
+          q.every((e) => e.permitted) &&
+          (await read(
+            '!!document.querySelector("[data-testid=approval-option-allow]")',
+          ))
+        ) {
+          await click('[data-testid=approval-option-allow]')
+          await wait(380)
+        }
+      }
+      if (
+        rows('turn_started').length &&
+        ['completed', 'idle', 'error'].includes(status)
+      )
+        break
+      if (rows('error').length) break
+    }
+    await wait(1500)
+    fs.writeFileSync(
+      p.join(root, 'result.json'),
+      JSON.stringify({
+        model,
+        modelCount,
+        status: last,
+        errors: rows('error').length,
+        elapsedMs: performance.now() - began,
+      }),
+    )
+  } catch (e) {
+    throw e
+  }
+}

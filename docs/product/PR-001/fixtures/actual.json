@@ -1,0 +1,704 @@
+{
+  "task": "task_eca4261deab7",
+  "scope": "standalone PDF.js legacy, Chrome, no application",
+  "hashes": {
+    "expected.json": "022580d0b0d59cb972c3050a86a00fef6d34c9b6f1775f3bb98fa2e070ae3049",
+    "ink.json": "cf61bca48f3b7c444799e20ee242fc43da0c746c0964ccc232b90fda67100496",
+    "layout.pdf": "d08f650dce56ca6d9e6929949c1e57887a02b5501bd0ec8b8416cadbbe488485"
+  },
+  "started": "2026-12-18T18:19:08.588Z",
+  "chrome": "159.0.8154.108",
+  "node": "v20.19.1",
+  "electron": "34.5.8",
+  "pdfLib": "1.17.1",
+  "playwright": "1.65.0",
+  "localRequests": [
+    "",
+    "web/pdf_viewer.css",
+    "build/pdf.mjs",
+    "web/pdf_viewer.mjs",
+    "layout.pdf",
+    "build/pdf.worker.min.mjs"
+  ],
+  "blocked": [],
+  "errors": [],
+  "drags": [
+    {
+      "id": "columns",
+      "reverse": false,
+      "points": [
+        [
+          59,
+          125.53125
+        ],
+        [
+          100.65187072753906,
+          155.53125
+        ]
+      ],
+      "expected": "LEFT1\nLEFT2",
+      "raw": "LEFT1 RIGHT1\nLEFT2",
+      "parts": [
+        [
+          [
+            30,
+            236.46875,
+            73.65187072753906,
+            252.46875
+          ],
+          [
+            78,
+            236.46875,
+            86,
+            252.46875
+          ],
+          [
+            78,
+            236.46875,
+            86,
+            252.46875
+          ],
+          [
+            230,
+            236.46875,
+            282.3822326660156,
+            252.46875
+          ],
+          [
+            230,
+            236.46875,
+            282.3822326660156,
+            252.46875
+          ],
+          [
+            30,
+            206.46875,
+            73.65187072753906,
+            222.46875
+          ]
+        ],
+        []
+      ],
+      "foreign": [
+        "RIGHT1"
+      ],
+      "exactText": false,
+      "independent": {
+        "pixels": 67,
+        "miss": 2,
+        "foreign": 29,
+        "overlaps": {
+          "LEFT1": 31,
+          "RIGHT1": 29,
+          "LEFT2": 34
+        },
+        "covered": false
+      }
+    },
+    {
+      "id": "columns",
+      "reverse": true,
+      "points": [
+        [
+          100.65187072753906,
+          155.53125
+        ],
+        [
+          59,
+          125.53125
+        ]
+      ],
+      "expected": "LEFT1\nLEFT2",
+      "raw": "LEFT1 RIGHT1\nLEFT2",
+      "parts": [
+        [
+          [
+            30,
+            236.46875,
+            73.65187072753906,
+            252.46875
+          ],
+          [
+            78,
+            236.46875,
+            86,
+            252.46875
+          ],
+          [
+            78,
+            236.46875,
+            86,
+            252.46875
+          ],
+          [
+            230,
+            236.46875,
+            282.3822326660156,
+            252.46875
+          ],
+          [
+            230,
+            236.46875,
+            282.3822326660156,
+            252.46875
+          ],
+          [
+            30,
+            206.46875,
+            73.65187072753906,
+            222.46875
+          ]
+        ],
+        []
+      ],
+      "foreign": [
+        "RIGHT1"
+      ],
+      "exactText": false,
+      "independent": {
+        "pixels": 67,
+        "miss": 2,
+        "foreign": 29,
+        "overlaps": {
+          "LEFT1": 31,
+          "RIGHT1": 29,
+          "LEFT2": 34
+        },
+        "covered": false
+      }
+    },
+    {
+      "id": "first-column",
+      "reverse": false,
+      "points": [
+        [
+          59,
+          215.5625
+        ],
+        [
+          83.19111633300781,
+          245.546875
+        ]
+      ],
+      "expected": "A11\nC21",
+      "raw": "A11 B12\nC21",
+      "parts": [
+        [
+          [
+            30,
+            146.4375,
+            56.19111633300781,
+            162.4375
+          ],
+          [
+            58.796875,
+            146.4375,
+            66.796875,
+            162.4375
+          ],
+          [
+            58.796875,
+            146.4375,
+            66.796875,
+            162.4375
+          ],
+          [
+            230,
+            146.4375,
+            256.1911315917969,
+            162.4375
+          ],
+          [
+            230,
+            146.4375,
+            256.1911315917969,
+            162.4375
+          ],
+          [
+            30,
+            116.453125,
+            56.19111633300781,
+            132.453125
+          ]
+        ],
+        []
+      ],
+      "foreign": [
+        "B12"
+      ],
+      "exactText": false,
+      "independent": {
+        "pixels": 30,
+        "miss": 0,
+        "foreign": 17,
+        "overlaps": {
+          "A11": 12,
+          "B12": 17,
+          "C21": 18
+        },
+        "covered": false
+      }
+    },
+    {
+      "id": "first-column",
+      "reverse": true,
+      "points": [
+        [
+          83.19111633300781,
+          245.546875
+        ],
+        [
+          59,
+          215.5625
+        ]
+      ],
+      "expected": "A11\nC21",
+      "raw": "A11 B12\nC21",
+      "parts": [
+        [
+          [
+            30,
+            146.4375,
+            56.19111633300781,
+            162.4375
+          ],
+          [
+            58.796875,
+            146.4375,
+            66.796875,
+            162.4375
+          ],
+          [
+            58.796875,
+            146.4375,
+            66.796875,
+            162.4375
+          ],
+          [
+            230,
+            146.4375,
+            256.1911315917969,
+            162.4375
+          ],
+          [
+            230,
+            146.4375,
+            256.1911315917969,
+            162.4375
+          ],
+          [
+            30,
+            116.453125,
+            56.19111633300781,
+            132.453125
+          ]
+        ],
+        []
+      ],
+      "foreign": [
+        "B12"
+      ],
+      "exactText": false,
+      "independent": {
+        "pixels": 30,
+        "miss": 0,
+        "foreign": 17,
+        "overlaps": {
+          "A11": 12,
+          "B12": 17,
+          "C21": 18
+        },
+        "covered": false
+      }
+    },
+    {
+      "id": "cross",
+      "reverse": false,
+      "points": [
+        [
+          59,
+          340.546875
+        ],
+        [
+          126.84298706054688,
+          425.53125
+        ]
+      ],
+      "expected": "ENDONE\nSTARTTWO",
+      "raw": "ENDONE\nSTARTTWO",
+      "parts": [
+        [
+          [
+            30,
+            21.453125,
+            82.38224029541016,
+            37.453125
+          ]
+        ],
+        [
+          [
+            30,
+            306.46875,
+            99.84298706054688,
+            322.46875
+          ]
+        ]
+      ],
+      "foreign": [],
+      "exactText": true,
+      "independent": {
+        "pixels": 90,
+        "miss": 8,
+        "foreign": 0,
+        "overlaps": {
+          "ENDONE": 34,
+          "STARTTWO": 48
+        },
+        "covered": false
+      }
+    },
+    {
+      "id": "cross",
+      "reverse": true,
+      "points": [
+        [
+          126.84298706054688,
+          425.53125
+        ],
+        [
+          59,
+          340.546875
+        ]
+      ],
+      "expected": "ENDONE\nSTARTTWO",
+      "raw": "ENDONE\nSTARTTWO",
+      "parts": [
+        [
+          [
+            30,
+            21.453125,
+            82.38224029541016,
+            37.453125
+          ]
+        ],
+        [
+          [
+            30,
+            306.46875,
+            99.84298706054688,
+            322.46875
+          ]
+        ]
+      ],
+      "foreign": [],
+      "exactText": true,
+      "independent": {
+        "pixels": 90,
+        "miss": 8,
+        "foreign": 0,
+        "overlaps": {
+          "ENDONE": 34,
+          "STARTTWO": 48
+        },
+        "covered": false
+      }
+    }
+  ],
+  "environment": {
+    "pdfjs": "4.10.38",
+    "dpr": 1,
+    "width": 1100,
+    "height": 900,
+    "textLayer": [
+      "ALPHA",
+      "BRAVO",
+      "LEFT1",
+      " ",
+      "RIGHT1",
+      "LEFT2",
+      " ",
+      "RIGHT2",
+      "A11",
+      " ",
+      "B12",
+      "C21",
+      " ",
+      "D22",
+      "ENDONE",
+      "STARTTWO",
+      " ",
+      "GUARD"
+    ]
+  },
+  "sourceGeometry": [
+    {
+      "id": "columns",
+      "parts": [
+        [
+          [
+            30,
+            236,
+            78,
+            252
+          ],
+          [
+            30,
+            205.99999999999997,
+            78,
+            221.99999999999997
+          ]
+        ],
+        []
+      ],
+      "independent": {
+        "pixels": 67,
+        "miss": 0,
+        "foreign": 0,
+        "overlaps": {
+          "LEFT1": 31,
+          "LEFT2": 36
+        },
+        "covered": true
+      }
+    },
+    {
+      "id": "first-column",
+      "parts": [
+        [
+          [
+            20,
+            141,
+            210,
+            173
+          ],
+          [
+            20,
+            110.99999999999999,
+            210,
+            141
+          ]
+        ],
+        []
+      ],
+      "independent": {
+        "pixels": 30,
+        "miss": 0,
+        "foreign": 0,
+        "overlaps": {
+          "A11": 12,
+          "C21": 18
+        },
+        "covered": true
+      }
+    },
+    {
+      "id": "cross",
+      "parts": [
+        [
+          [
+            30,
+            21,
+            87.6,
+            37
+          ]
+        ],
+        [
+          [
+            30,
+            306,
+            106.80000000000001,
+            322
+          ]
+        ]
+      ],
+      "independent": {
+        "pixels": 90,
+        "miss": 0,
+        "foreign": 0,
+        "overlaps": {
+          "ENDONE": 37,
+          "STARTTWO": 53
+        },
+        "covered": true
+      }
+    }
+  ],
+  "projections": [
+    {
+      "id": "ENDONE",
+      "page0": 0,
+      "expected": [
+        42,
+        60,
+        74,
+        175.2
+      ],
+      "control": {
+        "mode": "control",
+        "pdfRect": [
+          30,
+          21,
+          87.6,
+          37
+        ],
+        "css": [
+          42,
+          60,
+          74,
+          175.1875
+        ],
+        "hit": "ENDONE",
+        "domDelta": 10.423019409179688,
+        "cssDelta": 0.012499999999988631,
+        "normalized": 0,
+        "geometry": true,
+        "visible": true,
+        "independent": {
+          "pixels": 375,
+          "miss": 0,
+          "beyond1": 0,
+          "maxOutside": 0,
+          "foreign": 0,
+          "covered": true
+        },
+        "canvas": {
+          "pixels": 437,
+          "miss": 0,
+          "beyond1": 0,
+          "maxOutside": 0,
+          "foreign": 0,
+          "covered": true
+        }
+      },
+      "native": {
+        "mode": "native",
+        "pdfRect": [
+          30,
+          21.453125,
+          82.38224029541016,
+          37.453125
+        ],
+        "css": [
+          42.90625,
+          60,
+          74.90625,
+          164.75
+        ],
+        "hit": "ENDONE",
+        "domDelta": 0.0144805908203125,
+        "cssDelta": 10.449999999999989,
+        "normalized": 0.013044399261474576,
+        "geometry": false,
+        "visible": true,
+        "independent": {
+          "pixels": 375,
+          "miss": 31,
+          "beyond1": 28,
+          "maxOutside": 7.75,
+          "foreign": 0,
+          "covered": false
+        },
+        "canvas": {
+          "pixels": 437,
+          "miss": 35,
+          "beyond1": 32,
+          "maxOutside": 7.75,
+          "foreign": 0,
+          "covered": false
+        }
+      }
+    },
+    {
+      "id": "STARTTWO",
+      "page0": 1,
+      "expected": [
+        612,
+        60,
+        644,
+        213.6
+      ],
+      "control": {
+        "mode": "control",
+        "pdfRect": [
+          30,
+          306,
+          106.8,
+          322
+        ],
+        "css": [
+          612,
+          60,
+          644,
+          213.59375
+        ],
+        "hit": "STARTTWO",
+        "domDelta": 13.90777587890625,
+        "cssDelta": 0.006249999999994316,
+        "normalized": 0,
+        "geometry": true,
+        "visible": true,
+        "independent": {
+          "pixels": 453,
+          "miss": 0,
+          "beyond1": 0,
+          "maxOutside": 0,
+          "foreign": 0,
+          "covered": true
+        },
+        "canvas": {
+          "pixels": 535,
+          "miss": 0,
+          "beyond1": 0,
+          "maxOutside": 0,
+          "foreign": 0,
+          "covered": true
+        }
+      },
+      "native": {
+        "mode": "native",
+        "pdfRect": [
+          30,
+          306.46875,
+          99.84298706054688,
+          322.46875
+        ],
+        "css": [
+          612.9375,
+          60,
+          644.9375,
+          199.671875
+        ],
+        "hit": "STARTTWO",
+        "domDelta": 0.015625,
+        "cssDelta": 13.928124999999994,
+        "normalized": 0.017392532348632833,
+        "geometry": false,
+        "visible": true,
+        "independent": {
+          "pixels": 453,
+          "miss": 33,
+          "beyond1": 31,
+          "maxOutside": 11.828125,
+          "foreign": 0,
+          "covered": false
+        },
+        "canvas": {
+          "pixels": 535,
+          "miss": 42,
+          "beyond1": 39,
+          "maxOutside": 11.828125,
+          "foreign": 0,
+          "covered": false
+        }
+      }
+    }
+  ],
+  "reproduced": {
+    "mixedColumn": true,
+    "mixedCell": true,
+    "crossText": true,
+    "control": true,
+    "hitWithLoss": true
+  },
+  "elapsedMs": 1746
+}
